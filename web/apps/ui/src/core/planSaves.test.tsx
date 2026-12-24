@@ -2,7 +2,7 @@ import { QueryClient, QueryClientProvider, useMutation } from "@tanstack/react-q
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, expect, it } from "vitest";
-import { planScope, usePlanHold } from "./planNetwork";
+import { planScope, usePlanSaving } from "./planSaves";
 
 afterEach(cleanup);
 
@@ -15,7 +15,7 @@ it("holds an action until the last queued save of a Plan is done, and for no oth
   );
   const { result } = renderHook(
     () => ({
-      off: usePlanHold("Apply"),
+      off: usePlanSaving("Apply"),
       save: useMutation({ mutationFn, scope: planScope(2) }),
       other: useMutation({ mutationFn }),
     }),

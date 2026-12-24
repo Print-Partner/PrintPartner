@@ -244,6 +244,7 @@ const ACCEPT_REFUSALS: Record<string, string> = {
 /** Draft saves preview nothing, so their stale refusals say what to redo instead. */
 const SAVE_REFUSALS: Record<string, string> = {
   ...REFUSALS,
+  not_sent: "The Plan could not be read after the save before it, so it was not sent.",
   draft_changed:
     "The draft changed somewhere else. The latest draft is shown; make the change again.",
   base_changed:

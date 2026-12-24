@@ -5,9 +5,11 @@
 // then. A finger or a mouse button that is down while the queue is read again, and the row
 // changes, does nothing when it is lifted, nor does a second press right after it. Neither does
 // the second of two taps when the row moved in between, or a finger that went down on an empty
-// place which a button has taken when it is lifted. A tap after that works. Synthetic data only.
-// Run `npm run build` first. Standalone:
-// `node test/browser/send-now.browser.mjs`. Exits 77 without Chromium.
+// place which a button has taken when it is lifted, also because the browser scrolled the page. A
+// tap just beside a button counts as one on it, as a phone does. A tap after that works.
+// Synthetic data only. Run `npm run build` first. Standalone:
+// `node test/browser/send-now.browser.mjs`, with part of a name to run only those. Exits 77
+// without Chromium.
 import { log } from "node:console";
 import process from "node:process";
 import { chromium } from "playwright-core";
@@ -54,6 +56,7 @@ function core(pathname, request) {
 async function open(browser, origin, width, change) {
   const start = change === "stale question";
   items = [send("going", "sending"), { ...send("moving", "queued"), start }];
+  if (change === "long list") items = [send("older", "queued"), ...items];
   writes = [];
   const viewport = { width, height: 940 };
   const context = await browser.newContext({ viewport, hasTouch: true, reducedMotion: "reduce" });
@@ -83,14 +86,48 @@ async function ends(button) {
   ];
 }
 
-async function doubleTap(browser, origin, width, reversed, edge) {
+/** Where the two taps go, from the box of Send now. */
+const TAPS = {
+  "end to end": ({ left, right, middle }) => [
+    [left + 6, middle],
+    [right - 6, middle],
+  ],
+  "back to front": ({ left, right, middle }) => [
+    [right - 6, middle],
+    [left + 6, middle],
+  ],
+  "to the top edge": ({ left, right, middle, top }) => [
+    [left + 6, middle],
+    [right - 6, Math.ceil(top)],
+  ],
+  "to the bottom edge": ({ left, right, middle, bottom }) => [
+    [left + 6, middle],
+    [right - 6, Math.floor(bottom)],
+  ],
+  // A phone still gives these to the button.
+  "to just above its start": ({ left, middle, top }) => [
+    [left + 15, middle],
+    [left + 15, top - 4],
+  ],
+  "to just above its middle": ({ left, middle, top }) => [
+    [left + 65, middle],
+    [left + 65, top - 4],
+  ],
+  "both just above": ({ left, top }) => [
+    [left + 65, top - 4],
+    [left + 65, top - 4],
+  ],
+  "both just above its start": ({ left, top }) => [
+    [left + 15, top - 4],
+    [left + 15, top - 4],
+  ],
+};
+
+async function doubleTap(browser, origin, width, where) {
   const { page, context, button, down, up, move } = await open(browser, origin, width);
-  const points = await ends(button("Send now"));
-  const [first, second] = reversed ? points.reverse() : points;
-  if (edge) {
-    const { y, height } = await button("Send now").boundingBox();
-    second[1] = edge === "top" ? Math.ceil(y) : Math.floor(y + height);
-  }
+  const { x, y, width: across, height } = await button("Send now").boundingBox();
+  const box = { left: x, right: x + across, top: y, bottom: y + height, middle: y + height / 2 };
+  const [first, second] = TAPS[where](box);
   move();
   await down(...first);
   await up();
@@ -230,6 +267,44 @@ async function touchOnEmptyPlace(browser, origin, width, name) {
   return problems;
 }
 
+/**
+ * A finger goes down just below a button near the end of the page. A file further down is removed
+ * elsewhere, so the page gets shorter and the browser scrolls it, which moves the button there.
+ */
+async function touchAcrossScroll(browser, origin, name) {
+  const { page, context, button, down, up } = await open(browser, origin, 1380, "long list");
+  const problems = [];
+  // The list is read again while the finger is down, and not before.
+  let release;
+  let arrived;
+  const released = new Promise((done) => (release = done));
+  const first = new Promise((done) => (arrived = done));
+  await page.route(`**${QUEUE}`, async (route) => {
+    arrived();
+    await released;
+    await route.continue().catch(() => {});
+  });
+  await first;
+  await page.evaluate(() => globalThis.scrollTo(0, globalThis.document.body.scrollHeight));
+  const before = await button(name).boundingBox();
+  const point = [before.x + 20, before.y + before.height + 30];
+  await down(...point);
+  items = items.filter(({ id }) => id !== "older");
+  release();
+  await page.getByText("plate-older.gcode").first().waitFor({ state: "detached" });
+  await page.waitForTimeout(100);
+  const isUnder = await button(name).evaluate(
+    (element, [left, top]) => element.contains(globalThis.document.elementFromPoint(left, top)),
+    point,
+  );
+  if (!isUnder) problems.push("the button did not move under the finger");
+  await up();
+  await page.waitForTimeout(400);
+  if (writes.length) problems.push(`${name} got a touch that began beside it: ${writes}`);
+  await context.close();
+  return problems;
+}
+
 const executablePath = chromiumExecutable();
 if (!executablePath) {
   log("send-now: SKIP, no Chromium found.");
@@ -241,8 +316,11 @@ const browser = await chromium.launch({ executablePath });
 try {
   const checks = [];
   for (const width of [900, 960, 1380]) {
-    checks.push([`double tap at ${width}`, () => doubleTap(browser, origin, width, false)]);
-    checks.push([`double tap back at ${width}`, () => doubleTap(browser, origin, width, true)]);
+    for (const where of ["end to end", "back to front"])
+      checks.push([
+        `double tap ${where} at ${width}`,
+        () => doubleTap(browser, origin, width, where),
+      ]);
   }
   for (const width of [960, 1380])
     for (const name of ["Send now", "Remove"])
@@ -251,10 +329,18 @@ try {
           `${name} across a read at ${width}${isMouse ? ", mouse" : ""}`,
           () => tapAcrossRead(browser, origin, width, name, isMouse),
         ]);
-  for (const edge of ["top", "bottom"])
+  for (const where of ["to the top edge", "to the bottom edge"])
+    checks.push([`double tap ${where}`, () => doubleTap(browser, origin, 1024, where)]);
+  for (const width of [900, 1024])
+    for (const where of Object.keys(TAPS).filter((name) => name.includes("just above")))
+      checks.push([
+        `double tap ${where} at ${width}`,
+        () => doubleTap(browser, origin, width, where),
+      ]);
+  for (const name of ["Send now", "Remove"])
     checks.push([
-      `double tap on the ${edge} edge`,
-      () => doubleTap(browser, origin, 1024, false, edge),
+      `${name} scrolled by the browser to a finger`,
+      () => touchAcrossScroll(browser, origin, name),
     ]);
   for (const width of [900, 1024])
     for (const change of ["stale question", "file added above"])
@@ -268,7 +354,8 @@ try {
         `${name} under a finger from an empty place at ${width}`,
         () => touchOnEmptyPlace(browser, origin, width, name),
       ]);
-  for (const [name, run] of checks) {
+  const wanted = process.argv[2] ?? "";
+  for (const [name, run] of checks.filter(([name]) => name.includes(wanted))) {
     const problems = await run();
     log(`send-now: ${problems.length ? "FAIL" : "ok"} ${name}${problems.map((p) => `; ${p}`)}`);
     if (problems.length) process.exitCode = 1;

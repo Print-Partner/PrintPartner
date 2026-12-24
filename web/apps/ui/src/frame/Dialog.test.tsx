@@ -374,9 +374,37 @@ describe("in a dialog whose buttons stay", () => {
 
   it("does not refuse the button that the user scrolled there", () => {
     clickAt(button("Less"), 100);
+    fireEvent.wheel(button("Less"));
     document.querySelector(".pp-backdrop")!.scrollLeft = 40;
     layOut(40);
     expect(clickAt(button("More"), 100)).toBe(true);
+  });
+
+  it("refuses the button that the browser scrolled there by itself", () => {
+    clickAt(button("Less"), 100);
+    document.querySelector(".pp-backdrop")!.scrollLeft = 40;
+    layOut(40);
+    expect(clickAt(button("More"), 100)).toBe(false);
+  });
+
+  it("refuses a second tap just beside the pressed button, but not a button that stayed", () => {
+    clickAt(button("Less"), 84);
+    places.set("Less", 200);
+    // 26 px away, and 10 px beyond the end of what was pressed.
+    expect(clickAt(document.body, 130)).toBe(false);
+    vi.advanceTimersByTime(1000);
+    layOut(80);
+    clickAt(button("Less"), 84);
+    places.set("Less", 200);
+    expect(clickAt(button("More"), 130)).toBe(true);
+  });
+
+  it("guards a button that a phone gave a tap beside it", () => {
+    fireEvent.pointerDown(document.body, { ...at, clientX: 75 });
+    fireEvent.pointerUp(document.body, { ...at, clientX: 75 });
+    expect(fireEvent.click(button("Less"), { ...at, clientX: 75, detail: 1 })).toBe(true);
+    layOut(35);
+    expect(clickAt(button("More"), 76)).toBe(false);
   });
 });
 

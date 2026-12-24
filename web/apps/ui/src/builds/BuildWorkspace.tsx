@@ -67,7 +67,8 @@ export function BuildWorkspace({ plan }: { plan: (id: number, active: boolean) =
   return (
     <>
       {plan(id, planActive)}
-      <Outlet context={{ id } satisfies WorkspaceContext} />
+      {/* Keyed, so nothing a tab still has to send for one Build can go to the next one. */}
+      <Outlet key={`tab-${id}`} context={{ id } satisfies WorkspaceContext} />
     </>
   );
 }

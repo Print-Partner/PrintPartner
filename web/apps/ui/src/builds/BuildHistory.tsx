@@ -5,6 +5,7 @@ import { Link, useNavigate, useOutletContext } from "react-router";
 import { CoreError, RedirectedRead, RedirectedWrite } from "../core/client";
 import { PLAN_NETWORK, usePlanHold } from "../core/planNetwork";
 import { readCore, writeCore } from "../core/rust";
+import { LeftScreen, useHere, whileHere } from "../core/whileHere";
 import { isAutoRetryableLostSend, lostSend, newKey } from "../core/writes";
 import { useConnection } from "../frame/connection";
 import { UndoOutcome, useBurstUndo } from "../screen/BurstUndo";
@@ -232,32 +233,34 @@ function useRestore(id: number) {
   const navigate = useNavigate();
   const inFlight = useRef(false);
   const pending = useRef(new Map<string, PendingRestore>());
+  const here = useHere();
+  const send = async (entry: Entry) => {
+    let restore = pending.current.get(entry.link.id);
+    if (!restore) {
+      // The base and draft the restore names are read now, not from an older screen.
+      const plan = await client
+        .fetchQuery({ ...planQuery(id), staleTime: 0 })
+        .catch((error: Error) => {
+          // A missing Build still answers 404, so the tab shows Not found.
+          throw error instanceof CoreError ? error : new PlanReadError(error);
+        });
+      if (!here.current) throw new LeftScreen();
+      restore = {
+        key: newKey(),
+        body: {
+          mode: "draft",
+          expected_base: plan.base,
+          expected_draft: plan.draft ? identityOf(plan.draft.workspace.draft) : null,
+        },
+      };
+      pending.current.set(entry.link.id, restore);
+    }
+    const snapshot = { id, snapshot_id: Number(entry.link.id) };
+    return writeCore("restoreSnapshotAsDraft", snapshot, restore.body, restore.key);
+  };
   const mutation = useMutation({
     ...PLAN_NETWORK,
-    mutationFn: async (entry: Entry) => {
-      let restore = pending.current.get(entry.link.id);
-      if (!restore) {
-        // The base and draft the restore names are read now, not from an older screen.
-        const plan = await client
-          .fetchQuery({ ...planQuery(id), staleTime: 0 })
-          .catch((error: Error) => {
-            // A missing Build still answers 404, so the tab shows Not found.
-            throw error instanceof CoreError ? error : new PlanReadError(error);
-          });
-        restore = {
-          key: newKey(),
-          body: {
-            mode: "draft",
-            expected_base: plan.base,
-            expected_draft: plan.draft ? identityOf(plan.draft.workspace.draft) : null,
-          },
-        };
-        pending.current.set(entry.link.id, restore);
-      }
-      const snapshot = { id, snapshot_id: Number(entry.link.id) };
-      return writeCore("restoreSnapshotAsDraft", snapshot, restore.body, restore.key);
-    },
-    retry: shouldRetryRestoreDraft,
+    ...whileHere(here, send, shouldRetryRestoreDraft),
     onSuccess: (workspace, entry) => {
       pending.current.delete(entry.link.id);
       // A replay answers the draft the first restore made, which may since be accepted or
@@ -266,6 +269,8 @@ function useRestore(id: number) {
         setClosed(entry.summary);
         return;
       }
+      // The user has gone elsewhere, and must not be pulled back. The Plan tab has the draft.
+      if (!here.current) return void client.invalidateQueries({ queryKey: planKey(id) });
       // The Plan tab reads the restored draft fresh rather than the draft it last showed.
       client.removeQueries({ queryKey: planKey(id) });
       const state: RestoredState = {
@@ -274,6 +279,8 @@ function useRestore(id: number) {
       void navigate(`/builds/${id}/plan`, { state });
     },
     onError: (error, entry) => {
+      // The draft may be there all the same, and the user may be looking at the Plan by now.
+      if (!here.current) void client.invalidateQueries({ queryKey: planKey(id) });
       // A refusal ends the key and may mean the snapshot changed, so History reloads. A lost
       // answer keeps the key, so Restore again replays it.
       if (restoreLost(error)) return;

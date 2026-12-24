@@ -14,6 +14,7 @@ import { redirectServers } from "../core/redirectServers.test-utils";
 import { clickAt, newPlace } from "../frame/clickAt.test-utils";
 import { OFFLINE_REASON } from "../frame/connection";
 import { routes } from "../routes";
+import { ACCEPT_ANSWER_MS } from "./BuildPlan";
 import { DRAFT_OPEN, NO_DRAFT, PLATES_CLEARED } from "./planCopy";
 
 const json = (body: unknown, status = 200) =>
@@ -253,6 +254,7 @@ describe("Plan refresh after Source changes", () => {
     const original = core();
     let currentSuccessor = refreshed;
     let madeSuccessor = false;
+    let successorOpen = true;
     let originalHeaderVersion = 1;
     const fetchMock = vi.fn(async (path: string, init?: RequestInit) => {
       if (path === savePath) {
@@ -280,7 +282,7 @@ describe("Plan refresh after Source changes", () => {
         return json({ source_draft_id: 9, successor_draft_id: 17 });
       }
       if (path === `${draftsPath}/9/header`) return json(draftHeader(originalHeaderVersion));
-      if (path === draftsPath && madeSuccessor) {
+      if (path === draftsPath && madeSuccessor && successorOpen) {
         return json({ profile_id: 2, drafts: [{ ...DRAFT, draft_id: 88 }, successor] });
       }
       if (path === `${draftsPath}/17`) return readSuccessor?.() ?? json(currentSuccessor);
@@ -293,6 +295,9 @@ describe("Plan refresh after Source changes", () => {
       fetchMock,
       changeHeader: () => {
         originalHeaderVersion = 8;
+      },
+      closeSuccessor: () => {
+        successorOpen = false;
       },
     };
   }
@@ -354,6 +359,17 @@ describe("Plan refresh after Source changes", () => {
     expect(
       fetchMock.mock.calls.some(([path]) => /accept-preview|reconciliation|\/apply$/.test(path)),
     ).toBe(false);
+  });
+
+  it("shows the draft that took the refreshed one's place, as after a restore", async () => {
+    const { client, closeSuccessor } = setup(() => undefined);
+    await staleSave();
+    click("Refresh from Sources");
+    await screen.findByRole("textbox", { name: /Quantity of renamed-bracket/ });
+    closeSuccessor();
+    await act(() => client.refetchQueries({ queryKey: ["core", "plan", 2] }));
+    expect(await screen.findByRole("textbox", { name: /Quantity of bracket/ })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Review and accept" })).toBeTruthy();
   });
 
   it("keeps the old workspace and pending values when a saved choice cannot carry", async () => {
@@ -2172,6 +2188,279 @@ describe("GRE-1276 the Accept gate matches printed units first", () => {
     const applies = writes(fetchMock).filter((sent) => sent.path.endsWith("/apply"));
     expect(applies).toHaveLength(2);
     expect(applies[1]!.key).not.toBe(applies[0]!.key);
+  });
+});
+
+describe("GRE-2505 Accept belongs to the draft and the gate it was pressed in", () => {
+  const APPLY = "/api/v2/plans/2/drafts/9/apply";
+  const RECONCILE = "/api/v2/plans/2/drafts/9/reconciliation";
+  const settled = () => act(() => new Promise((done) => setTimeout(done, 50)));
+  const lost = () => new TypeError("Failed to fetch");
+  /** A core that holds each answer to `path` until the test gives it. */
+  const holding = (path: string, rest: Core = {}) => {
+    const held: { land: (answer: Response) => void; lose: () => void }[] = [];
+    const fetchMock = core({
+      ...rest,
+      write: (sent) =>
+        sent === path
+          ? new Promise<Response>((land, reject) =>
+              held.push({ land, lose: () => reject(lost()) }),
+            )
+          : undefined,
+    });
+    return { fetchMock, held };
+  };
+  const openGate = async () => {
+    fireEvent.click(await screen.findByRole("button", { name: "Review and accept" }));
+    return screen.findByRole("dialog", { name: "Accept this draft" });
+  };
+  const pressAccept = async (gate: HTMLElement) => {
+    const accept = within(gate).getByRole("button", { name: "Accept" });
+    await waitFor(() => expect(accept.getAttribute("aria-disabled")).toBeNull());
+    fireEvent.click(accept);
+  };
+  const leaving: [string, (gate: HTMLElement) => void][] = [
+    ["Cancel", (gate) => fireEvent.click(within(gate).getByRole("button", { name: "Cancel" }))],
+    ["leaving the Build", () => fireEvent.click(document.querySelector('a[href="/builds"]')!)],
+  ];
+
+  it.each(leaving)("sends no second Accept after %s", async (_, leave) => {
+    const { fetchMock, held } = holding(APPLY);
+    renderAt(fetchMock);
+    const gate = await openGate();
+    await pressAccept(gate);
+    await waitFor(() => expect(held).toHaveLength(1));
+    leave(gate);
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    held[0]!.lose();
+    await settled();
+    expect(writes(fetchMock)).toHaveLength(1);
+  });
+
+  it("still shows an Accept that lands after Cancel", async () => {
+    const { fetchMock, held } = holding(APPLY);
+    renderAt(fetchMock);
+    const gate = await openGate();
+    await pressAccept(gate);
+    await waitFor(() => expect(held).toHaveLength(1));
+    leaving[0]![1](gate);
+    held[0]!.land(json(RECEIPT));
+    expect(await screen.findByText(/Accepted\. The Plan is now version/)).toBeTruthy();
+  });
+
+  it.each(leaving)("sends no second match after %s", async (_, leave) => {
+    const { fetchMock, held } = holding(RECONCILE, {
+      draft: () => ({ ...workspace(), reconciliation: { kind: "unresolved", conflicts: [] } }),
+      preview: () => problem(409, "reconciliation_required"),
+    });
+    renderAt(fetchMock);
+    const gate = await openGate();
+    await waitFor(() => expect(held).toHaveLength(1));
+    leave(gate);
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    held[0]!.lose();
+    await settled();
+    expect(writes(fetchMock)).toHaveLength(1);
+  });
+
+  /** The Plan, whose draft 9 another window can replace with draft 17. */
+  const replaceable = (preview17: () => Response) => {
+    const other = { ...DRAFT, draft_id: 17, snapshot_digest: "b".repeat(64) };
+    const { fetchMock, held } = holding(APPLY);
+    let replaced = false;
+    const both = vi.fn((path: string, init?: RequestInit) => {
+      if (!replaced) return fetchMock(path, init);
+      if (path === "/api/v2/plans/2/drafts") {
+        return Promise.resolve(json({ profile_id: 2, drafts: [other] }));
+      }
+      if (path.endsWith("/17")) return Promise.resolve(json(workspace(other)));
+      if (path.endsWith("/17/header")) {
+        return Promise.resolve(json({ ...draftHeader(1), draft_id: 17 }));
+      }
+      if (path.endsWith("/17/accept-preview")) return Promise.resolve(preview17());
+      return fetchMock(path, init);
+    });
+    const queryClient = renderAt(both);
+    const replace = () => {
+      replaced = true;
+      return act(() => queryClient.invalidateQueries({ queryKey: ["core", "plan", 2] }));
+    };
+    return { fetchMock: both, held, replace };
+  };
+
+  it("keeps to its draft when another one replaces it", async () => {
+    const { fetchMock, held, replace } = replaceable(() =>
+      problem(409, "reconciliation_required"),
+    );
+    const gate = await openGate();
+    await pressAccept(gate);
+    await waitFor(() => expect(held).toHaveLength(1));
+    await replace();
+    await within(gate).findByText(/^This draft is no longer open/);
+    for (let send = 0; send < 3; send += 1) {
+      await waitFor(() => expect(held).toHaveLength(send + 1));
+      held[send]!.lose();
+    }
+    await within(gate).findByText(
+      "The core could not confirm whether Accept went through. History lists every accepted revision.",
+    );
+    const sent = writes(fetchMock);
+    expect(sent).toHaveLength(3);
+    for (const again of sent) expect(again).toEqual(sent[0]);
+    expect(sent[0]!.body.expected_snapshot_digest).toBe(DIGEST);
+    const accept = within(gate).getByRole("button", { name: "Accept" });
+    expect(document.getElementById(accept.getAttribute("aria-describedby")!)?.textContent).toBe(
+      "This draft is no longer open.",
+    );
+    fireEvent.click(within(gate).getByRole("button", { name: "Cancel" }));
+    // Opened again, the gate is for the new draft.
+    expect(within(await openGate()).queryByText(/no longer open/)).toBeNull();
+  });
+
+  it("does not close the gate of another draft when an earlier Accept lands", async () => {
+    const { held, replace } = replaceable(() => json(preview(1)));
+    const first = await openGate();
+    await pressAccept(first);
+    await waitFor(() => expect(held).toHaveLength(1));
+    leaving[0]![1](first);
+    await replace();
+    const second = await openGate();
+    held[0]!.land(json(RECEIPT));
+    expect(await screen.findByText(/Accepted\. The Plan is now version/)).toBeTruthy();
+    expect(second.isConnected).toBe(true);
+  });
+
+  /** Presses Accept, loses its first answer after 55 seconds, and stops just after a minute. */
+  const acceptForAMinute = async () => {
+    const { fetchMock, held } = holding(APPLY);
+    renderAt(fetchMock);
+    const gate = await openGate();
+    await within(gate).findByText(/saves a snapshot/);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    fireEvent.click(within(gate).getByRole("button", { name: "Accept" }));
+    await act(() => vi.advanceTimersByTimeAsync(ACCEPT_ANSWER_MS - 5_000));
+    held[0]!.lose();
+    await act(() => vi.advanceTimersByTimeAsync(4_000));
+    expect(held).toHaveLength(2);
+    expect(within(gate).queryByRole("alert")).toBeNull();
+    await act(() => vi.advanceTimersByTimeAsync(2_000));
+    return { gate, held };
+  };
+
+  it.each([
+    ["with the gate still open", () => {}],
+    ["after Cancel", leaving[0]![1]],
+  ])("says it cannot tell after a minute, and takes a later answer %s", async (_, then) => {
+    const { gate, held } = await acceptForAMinute();
+    expect(within(gate).getByRole("alert").textContent).toBe(
+      "The core has not answered yet, so it is not known whether Accept went through. This still waits for the answer. History lists every accepted revision.",
+    );
+    then(gate);
+    held[1]!.land(json(RECEIPT));
+    await act(() => vi.advanceTimersByTimeAsync(10));
+    vi.useRealTimers();
+    expect(await screen.findByText(/Accepted\. The Plan is now version/)).toBeTruthy();
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("after a lost answer sends what was accepted, not a preview that is newer", async () => {
+    let version = 1;
+    const { fetchMock, held } = holding(APPLY, { preview: () => json(preview(version)) });
+    const queryClient = renderAt(fetchMock);
+    const gate = await openGate();
+    await pressAccept(gate);
+    for (let send = 0; send < 3; send += 1) {
+      await waitFor(() => expect(held).toHaveLength(send + 1));
+      held[send]!.lose();
+    }
+    await within(gate).findByText(/could not confirm whether Accept went through/);
+    // Another window edits the draft, and a reconnect reads the preview again.
+    version = 2;
+    await act(() => queryClient.invalidateQueries({ queryKey: ["core", "accept-preview"] }));
+    await pressAccept(gate);
+    await waitFor(() => expect(held).toHaveLength(4));
+    const sent = writes(fetchMock);
+    expect(sent[3]).toEqual(sent[0]);
+    // The core refuses it, so the next Accept is for what the gate shows now.
+    held[3]!.land(problem(409, "draft_changed"));
+    await within(gate).findByText(/draft changed/i);
+    await pressAccept(gate);
+    await waitFor(() => expect(held).toHaveLength(5));
+    const last = writes(fetchMock)[4]!;
+    expect(last.body.expected_header_version).toBe(2);
+    expect(last.key).not.toBe(sent[0]!.key);
+  });
+
+  it("sends one Accept for two clicks that come before the first is on screen", async () => {
+    const { fetchMock, held } = holding(APPLY);
+    renderAt(fetchMock);
+    const gate = await openGate();
+    await within(gate).findByText(/saves a snapshot/);
+    const accept = within(gate).getByRole("button", { name: "Accept" });
+    act(() => {
+      accept.click();
+      accept.click();
+    });
+    await settled();
+    expect(writes(fetchMock)).toHaveLength(1);
+    held[0]!.land(json(RECEIPT));
+    expect(await screen.findByText(/Accepted\. The Plan is now version/)).toBeTruthy();
+  });
+
+  it("a match made meanwhile neither ends an Accept with no answer nor its message", async () => {
+    let matched = true;
+    const { fetchMock, held } = holding(APPLY, {
+      draft: () => ({
+        ...workspace(),
+        reconciliation: matched
+          ? { kind: "ready", reused_units: 1, new_units: 0, surplus_units: 0 }
+          : { kind: "unresolved", conflicts: [] },
+      }),
+      preview: () => (matched ? json(preview(1)) : problem(409, "reconciliation_required")),
+    });
+    const both = vi.fn((path: string, init?: RequestInit) => {
+      if (path !== RECONCILE) return fetchMock(path, init);
+      matched = true;
+      return Promise.resolve(json(workspace()));
+    });
+    const queryClient = renderAt(both as unknown as typeof fetchMock);
+    const gate = await openGate();
+    await pressAccept(gate);
+    for (let send = 0; send < 3; send += 1) {
+      await waitFor(() => expect(held).toHaveLength(send + 1));
+      held[send]!.lose();
+    }
+    await within(gate).findByText(/could not confirm whether Accept went through/);
+    // Checkoff changed elsewhere, so the gate matches the printed units again by itself.
+    matched = false;
+    await act(() => queryClient.invalidateQueries({ queryKey: ["core", "accept-preview"] }));
+    await waitFor(() => expect(writes(both).map((sent) => sent.path)).toContain(RECONCILE));
+    await within(gate).findByText(/saves a snapshot/);
+    expect(within(gate).getByText(/could not confirm whether Accept went through/)).toBeTruthy();
+    await pressAccept(gate);
+    await waitFor(() => expect(held).toHaveLength(4));
+    const accepts = writes(both).filter((sent) => sent.path === APPLY);
+    expect(accepts[3]).toEqual(accepts[0]);
+  });
+
+  it("does not accept a new preview with Space held since before it", async () => {
+    let version = 1;
+    const asked = (version: number) => {
+      const answer = preview(version);
+      answer.changes.header = [{ field: "name", old: "Bracket kit", new: `Bracket v${version}` }];
+      return answer;
+    };
+    const queryClient = renderAt(core({ preview: () => json(asked(version)) }));
+    const gate = await openGate();
+    await within(gate).findByText(/Bracket v1/);
+    const accept = within(gate).getByRole("button", { name: "Accept" });
+    accept.focus();
+    fireEvent.keyDown(accept, { key: " ", code: "Space" });
+    version = 2;
+    await act(() => queryClient.invalidateQueries({ queryKey: ["core", "accept-preview"] }));
+    await within(gate).findByText(/Bracket v2/);
+    // The browser clicks a button when Space is let go, unless the page stops that.
+    expect(fireEvent.keyUp(accept, { key: " ", code: "Space" })).toBe(false);
   });
 });
 

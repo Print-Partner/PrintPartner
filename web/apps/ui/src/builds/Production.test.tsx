@@ -12,6 +12,7 @@ import {
   printer,
   problem,
   PRINTING,
+  READY,
   renderAt,
   UNREACHABLE,
   writes,
@@ -89,7 +90,7 @@ describe("Production tab", () => {
       "2",
     ]);
     expect(dispatch![0]).toBe("/api/v2/printer-send-queue/q1/dispatch");
-    expect(JSON.parse(String(dispatch![1]!.body))).toEqual({ printer_id: "p1" });
+    expect(JSON.parse(String(dispatch![1]!.body))).toEqual({ printer_id: "p1", connection: null });
     const table = await screen.findByRole("table", { name: "Sends" });
     await waitFor(() => expect(table.textContent).toContain("Sent"), { timeout: 8_000 });
     expect(writes(fetchMock)).toHaveLength(2);
@@ -114,6 +115,24 @@ describe("Production tab", () => {
     const form = writes(fetchMock)[0]![1]!.body as FormData;
     expect([form.get("start"), form.get("wait_for_idle")]).toEqual(["true", "true"]);
     expect(JSON.stringify(fetchMock.mock.calls)).not.toContain("force");
+  });
+
+  it("a printer whose connection changed during the question starts nothing", async () => {
+    const printers = [printer("p1", "Micron", READY)];
+    const { fetchMock, queue } = fakeCore({ printers });
+    const { queryClient } = renderAt(fetchMock);
+    const sheet = await openSheet();
+    fireEvent.click(within(sheet).getByRole("radio", { name: "Upload and start print" }));
+    fireEvent.click(within(sheet).getByRole("button", { name: "Send" }));
+    const confirm = await screen.findByRole("dialog", { name: "Start this print?" });
+    printers[0]!.integration!.connection = "other-machine";
+    await act(() => queryClient.invalidateQueries({ queryKey: ["core"] }));
+    fireEvent.click(within(confirm).getByRole("button", { name: "Start print" }));
+    await screen.findByText(/^Not sent: The core says that this printer's connection changed/);
+    const [, dispatch] = writes(fetchMock);
+    const body = { printer_id: "p1", connection: "p1-machine" };
+    expect(JSON.parse(String(dispatch![1]!.body))).toEqual(body);
+    expect(queue.map(({ state }) => state)).toEqual(["queued"]);
   });
 
   it.each([

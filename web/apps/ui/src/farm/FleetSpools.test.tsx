@@ -30,7 +30,7 @@ const micron = (loaded: Slot[] = []): FarmPrinter => ({
   id: "p1",
   name: "Micron",
   model: "Micron",
-  integration: { id: "int-p1", kind: "moonraker" },
+  integration: { id: "int-p1", kind: "moonraker", connection: "c0de" },
   state: { execution: "idle", bed_clear: "clear", display: "ready" },
   reason: null,
   last_heard_at: null,

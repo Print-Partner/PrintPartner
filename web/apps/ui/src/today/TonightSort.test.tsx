@@ -49,7 +49,7 @@ const printer = (
   id,
   name,
   model: "Voron 2.4",
-  integration: { id: "sim-moonraker", kind: "moonraker" },
+  integration: { id: "sim-moonraker", kind: "moonraker", connection: "c0de" },
   state: {
     execution: EXECUTION[display],
     bed_clear: display === "bed_to_clear" ? "needs_clearing" : "clear",

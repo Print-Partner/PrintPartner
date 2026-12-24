@@ -19,7 +19,7 @@ const printer = (id: string, name: string, extra: Partial<FarmPrinter> = {}): Fa
   id,
   name,
   model: "Voron 2.4",
-  integration: { id: `int-${id}`, kind: "moonraker" },
+  integration: { id: `int-${id}`, kind: "moonraker", connection: "c0de" },
   state: { execution: "idle", bed_clear: "clear", display: "ready" },
   reason: null,
   last_heard_at: HEARD,
@@ -46,7 +46,7 @@ const FLEET: FarmPrinter[] = [
   }),
   printer("h2d", "Bambu H2D", {
     model: "H2D",
-    integration: { id: "int-bambu", kind: "bambu" },
+    integration: { id: "int-bambu", kind: "bambu", connection: "c0de" },
     state: { execution: "manual", bed_clear: "unknown", display: "manual" },
     reason: "monitoring_not_supported",
     last_heard_at: null,

@@ -248,6 +248,13 @@ pub const MOVED: Reply = Reply::Refused {
     detail: "This file moved to another printer, so nothing was sent.",
     code: Some("send_moved"),
 };
+/// The printer's connection leads to another host than the one the user
+/// confirmed.
+pub const CONNECTION_CHANGED: Reply = Reply::Refused {
+    status: 409,
+    detail: "This printer's connection changed after the page read it, so nothing was sent. Check the printer before you send this file.",
+    code: Some("send_connection_changed"),
+};
 /// Another item is `sending` to the item's printer.
 const CHANGED: Reply = Reply::Refused {
     status: 409,

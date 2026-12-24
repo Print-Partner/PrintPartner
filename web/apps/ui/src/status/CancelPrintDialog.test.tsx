@@ -59,7 +59,7 @@ const printer = (id: string, name: string, state: Printer["state"]) =>
     id,
     name,
     model: "Synthetic",
-    integration: { id: `${id}-host`, kind: "moonraker" },
+    integration: { id: `${id}-host`, kind: "moonraker", connection: "c0de" },
     state,
     reason: null,
     last_heard_at: null,
@@ -697,7 +697,7 @@ describe("GRE-2228 Cancel print on the screens", () => {
   it("offers Cancel print on Tonight's running printers, disabled with the reason on Bambu", async () => {
     const bambu = {
       ...printer("p2", "X1C", PRINTING),
-      integration: { id: "p2-host", kind: "bambu" as const },
+      integration: { id: "p2-host", kind: "bambu" as const, connection: "c0de" },
     };
     app("/today", [printer("p1", "Micron", PRINTING), bambu], [watching("p1"), watching("p2")]);
     const list = await screen.findByRole("list", { name: "Tonight's printers" });

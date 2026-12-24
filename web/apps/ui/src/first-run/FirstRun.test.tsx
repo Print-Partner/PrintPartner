@@ -63,7 +63,7 @@ const build = (id: number, name: string): ProfileSummary => ({
   archived_at: null, last_used_at: null, customer: null, due_date: null,
 });
 const printer = (id: string, name: string): Printer => ({
-  id, name, model: "Voron 2.4", integration: { id: `int-${id}`, kind: "moonraker" },
+  id, name, model: "Voron 2.4", integration: { id: `int-${id}`, kind: "moonraker", connection: "c0de" },
   state: { execution: "idle", bed_clear: "clear", display: "ready" },
   reason: null, last_heard_at: null, progress_percent: null, loaded_filaments: [],
 });

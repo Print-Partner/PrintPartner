@@ -521,7 +521,7 @@ describe("missing restored credentials on /settings (GRE-2168)", () => {
           id: "p-mk4",
           name: "MK4",
           model: "Prusa MK4",
-          integration: { id: "i-mk4", kind: "prusalink" },
+          integration: { id: "i-mk4", kind: "prusalink", connection: "c0de" },
           state: { execution: "idle", bed_clear: "clear", display: "ready" },
           reason: null,
           last_heard_at: null,

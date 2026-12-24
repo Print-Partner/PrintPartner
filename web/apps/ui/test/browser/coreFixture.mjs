@@ -10,7 +10,7 @@ const printer = (id, name, kind, state, extra = {}) => ({
   id,
   name,
   model: name,
-  integration: kind ? { id: `int-${id}`, kind } : null,
+  integration: kind ? { id: `int-${id}`, kind, connection: `host-${id}` } : null,
   state,
   reason: null,
   last_heard_at: "2026-11-05T19:26:00Z",

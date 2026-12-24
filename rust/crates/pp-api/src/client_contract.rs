@@ -807,6 +807,7 @@ pub(crate) mod codegen {
             UnitRef, Unmappable,
         },
         plan_publication::{ApplyPlanDraftReceipt, ApplyRequest},
+        printer_hosts::HostIdentity,
         read_model::{
             build_workflow::{TaskFeed, UnavailableBuild, rank},
             farm::{
@@ -1308,6 +1309,7 @@ pub(crate) mod codegen {
                     integration: filled.then(|| PrinterIntegration {
                         id: format!("integration-{index}"),
                         kind: kinds[index % kinds.len()],
+                        connection: HostIdentity::new("fixture", UNICODE, "http://fixture.invalid"),
                     }),
                     state,
                     reason,

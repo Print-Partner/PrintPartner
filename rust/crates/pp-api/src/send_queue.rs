@@ -56,8 +56,8 @@ use pp_storage::{
     printer_hosts::HostIdentity,
     read_model::{ReadClient, farm::QueuedSend},
     send_queue::writes::{
-        BAD_UNITS, MOVED, NewItem, Reply, Request, SendQueueClient, may_have_written,
-        reflow::Availability,
+        BAD_UNITS, CONNECTION_CHANGED, MOVED, NewItem, Reply, Request, SendQueueClient,
+        may_have_written, reflow::Availability,
     },
 };
 use serde::{Deserialize, Serialize};
@@ -95,13 +95,22 @@ pub struct SendNowReceipt {
 }
 
 /// Send now's body. `printer_id` is the printer the user saw: an item that is
-/// on another one by now is refused (GRE-2551).
+/// on another one by now is refused (GRE-2551). `connection` is that printer's
+/// `integration.connection` from the read a start was confirmed on: a printer
+/// that leads to another host by now is refused too (GRE-2554).
 #[derive(Debug, Deserialize)]
 #[cfg_attr(feature = "codegen", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct SendNowRequest {
     #[cfg_attr(feature = "codegen", schemars(regex(pattern = r"\S")))]
     pub printer_id: String,
+    /// `None`, or left out, when nobody confirmed a host: the item then goes
+    /// to the printer's present one.
+    #[cfg_attr(
+        feature = "codegen",
+        schemars(with = "pp_storage::build_graph::wire::RequiredNullable<String>")
+    )]
+    pub connection: Option<HostIdentity>,
     /// Skips the idle check. The generated client leaves it out.
     #[serde(default)]
     #[cfg_attr(feature = "codegen", schemars(skip))]
@@ -295,14 +304,19 @@ impl Writes<'_> {
 
     /// Send now: storage's own refusals first, so an unknown outcome is
     /// always `send_outcome_unknown`, then the printer, then the claim. It
-    /// sends to `printer_id` only, the printer the user or Send ready chose.
+    /// sends to `printer_id` only, the printer the user or Send ready chose,
+    /// and to `connection` only when the user confirmed that host.
     fn dispatch(
         &self,
         targets: &dyn SendTargets,
         id: String,
-        printer_id: String,
-        force: bool,
+        request: SendNowRequest,
     ) -> anyhow::Result<Reply> {
+        let SendNowRequest {
+            printer_id,
+            connection,
+            force,
+        } = request;
         let item = match self.apply(Request::Check { id: id.clone() })? {
             Reply::Item(item) => item,
             refused => return Ok(refused),
@@ -312,6 +326,10 @@ impl Writes<'_> {
         }
         let idle = item["wait_for_idle"] == true && !force;
         match targets.prepare(&item, idle) {
+            Prepared::Ready { host, .. } if connection.is_some_and(|shown| shown != host) => {
+                Ok(CONNECTION_CHANGED)
+            }
+            // The job carries `host`, and the worker sends to no other one.
             Prepared::Ready { host_name, host } => {
                 let reply = self.apply(Request::Dispatch {
                     id,
@@ -582,7 +600,7 @@ async fn dispatch(
     Path(id): Path<String>,
     body: Bytes,
 ) -> Response {
-    let Some(SendNowRequest { printer_id, force }) = send_now_request(&body) else {
+    let Some(request) = send_now_request(&body) else {
         return failure(
             StatusCode::BAD_REQUEST,
             "Send {\"printer_id\": the item's printer_id}",
@@ -591,7 +609,7 @@ async fn dispatch(
     let id = id.trim().to_owned();
     present(
         writes(&app, presented, move |writes, targets| {
-            writes.dispatch(targets, id, printer_id, force)
+            writes.dispatch(targets, id, request)
         })
         .await,
     )
@@ -686,7 +704,12 @@ async fn drain(
             if used.contains(printer) {
                 continue;
             }
-            let reply = match writes.dispatch(targets, id.to_owned(), printer.to_owned(), false) {
+            let request = SendNowRequest {
+                printer_id: printer.to_owned(),
+                connection: None,
+                force: false,
+            };
+            let reply = match writes.dispatch(targets, id.to_owned(), request) {
                 Ok(reply) => reply,
                 Err(error) => match error.downcast::<Refusal>() {
                     Ok(Refusal(status, _)) if status == StatusCode::CONFLICT => continue,
@@ -948,11 +971,18 @@ pub fn client_document(document: &mut Value) -> Result<(), serde_json::Error> {
                 binding: "f".repeat(64),
             })?,
         ),
-        send_now("printer", json!({"printer_id": "printer-0"})),
+        send_now(
+            "unconfirmed",
+            json!({"printer_id": "printer-0", "connection": null}),
+        ),
+        send_now(
+            "confirmed",
+            json!({"printer_id": "printer-0", "connection": "0".repeat(64)}),
+        ),
         send_now("no-printer", json!({})),
         send_now(
             "other-key",
-            json!({"printer_id": "printer-0", "printer": "p"}),
+            json!({"printer_id": "printer-0", "connection": null, "printer": "p"}),
         ),
         request("printed", json!({"printed": true, "job_id": "job-1"})),
         request("no-job", json!({"printed": false, "job_id": null})),

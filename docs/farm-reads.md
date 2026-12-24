@@ -121,12 +121,14 @@ provider file drift are not ported here.
 
 ## Printers
 
-Each `FarmPrinter` has `id`, `name`, `model`, `integration` (`{id, kind}` with
-kind `moonraker`, `prusalink` or `bambu`, or `null`), `state`, `reason`,
-`last_heard_at`, `progress_percent` and `loaded_filaments` (one row per slot,
+Each `FarmPrinter` has `id`, `name`, `model`, `integration` (`{id, kind,
+connection}` with kind `moonraker`, `prusalink` or `bambu`, or `null`), `state`,
+`reason`, `last_heard_at`, `progress_percent` and `loaded_filaments` (one row per slot,
 1 to 4, as Node's `ensureSlots` fills them). Bodies carry no host address, API
 key, file path or printer error text; only a send queue item carries the
-error of its own last send.
+error of its own last send. `connection` is a digest of the integration's type,
+id and address, which a confirmed Send now hands back
+([A start that was confirmed](send-queue.md#a-start-that-was-confirmed-gre-2554)).
 
 `state` is the generated `PrinterStateView`: `execution` and `bed_clear` are
 separate facts and `display` is `pp_domain::printer_display_state`'s summary of

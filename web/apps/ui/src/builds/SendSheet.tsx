@@ -29,24 +29,31 @@ type Mode = "upload" | "start";
 
 /**
  * Add, then Send now, for one file. A refusal or an uncertain answer is reported, never
- * retried: the queue is read again and the user decides.
+ * retried: the queue is read again and the user decides. `connection` is the one the start
+ * question was about, and null for Upload only.
  */
-async function send(
-  build: number,
-  printer: string,
-  file: File,
-  start: boolean,
-  binding: string | null,
-): Promise<SendOutcome> {
+async function send({
+  build,
+  printer,
+  file,
+  connection,
+  binding,
+}: {
+  build: number;
+  printer: string;
+  file: File;
+  connection: string | null;
+  binding: string | null;
+}): Promise<SendOutcome> {
   let id: string;
   try {
-    id = (await addSend(build, printer, file, start, binding)).item.id;
+    id = (await addSend(build, printer, file, connection !== null, binding)).item.id;
   } catch (error) {
     if (uncertain(error)) return { kind: "lost" };
     throw error;
   }
   try {
-    await writeCore("sendQueuedNow", { id }, { printer_id: printer });
+    await writeCore("sendQueuedNow", { id }, { printer_id: printer, connection });
     return { kind: "sent" };
   } catch (error) {
     if (uncertain(error)) return { kind: "lost" };
@@ -65,15 +72,12 @@ export function StartConfirm({
   file,
   printerName,
   bedToClear,
-  stateUnknown = false,
   onCancel,
   onStart,
 }: {
   file: string;
   printerName: string;
   bedToClear: boolean;
-  /** The printer's current state could not be read, so the bed may need clearing. */
-  stateUnknown?: boolean;
   onCancel: () => void;
   onStart: () => void;
 }) {
@@ -82,12 +86,6 @@ export function StartConfirm({
       {bedToClear && (
         <p className="pp-banner" data-kind="attention" role="note">
           The bed needs clearing. Clear it before you start this print.
-        </p>
-      )}
-      {stateUnknown && (
-        <p className="pp-banner" data-kind="attention" role="note">
-          Print Partner could not read this printer's current state. Check that the bed is clear
-          before you start this print.
         </p>
       )}
       <p>
@@ -290,7 +288,8 @@ export function SendSheet({
   const [printerId, setPrinterId] = useState("");
   // Upload only is selected every time the sheet opens.
   const [mode, setMode] = useState<Mode>("upload");
-  const [confirming, setConfirming] = useState(false);
+  /** The printer's connection when the start question opened, while it is open. */
+  const [confirming, setConfirming] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
   const ids = { file: useId(), printer: useId() };
@@ -308,16 +307,17 @@ export function SendSheet({
   const chosen: Mode = refusal ? "upload" : mode;
   const ready = Boolean(printer) && settled && !busy;
 
-  const run = async (start: boolean) => {
+  const run = async (connection: string | null) => {
     if (!file || !printer || busy) return;
     setBusy(true);
     setProblem(null);
     try {
-      onClose(await send(build, printer.id, file, start, linked?.binding ?? null));
+      const binding = linked?.binding ?? null;
+      onClose(await send({ build, printer: printer.id, file, connection, binding }));
     } catch (error) {
       // Add was refused: nothing is queued, so the sheet stays open with the reason.
       setProblem(error instanceof Error ? reason(error) : String(error));
-      setConfirming(false);
+      setConfirming(null);
       // The Build's units changed since the preview: read it again before another Send.
       if (error instanceof CoreError && error.code === UNITS_CHANGED) void preview.refetch();
     } finally {
@@ -326,14 +326,19 @@ export function SendSheet({
     }
   };
 
-  if (confirming && file && printer) {
+  const press = () => {
+    if (chosen === "upload") void run(null);
+    else if (printer?.integration) setConfirming(printer.integration.connection);
+  };
+
+  if (confirming !== null && file && printer) {
     return (
       <StartConfirm
         file={file.name}
         printerName={printer.name}
         bedToClear={printer.state.display === "bed_to_clear"}
-        onCancel={() => setConfirming(false)}
-        onStart={() => void run(true)}
+        onCancel={() => setConfirming(null)}
+        onStart={() => void run(confirming)}
       />
     );
   }
@@ -369,7 +374,7 @@ export function SendSheet({
         {ready || offline ? (
           <MutationButton
             primary
-            onClick={() => (chosen === "start" ? setConfirming(true) : void run(false))}
+            onClick={press}
           >
             Send
           </MutationButton>

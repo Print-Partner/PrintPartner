@@ -514,6 +514,12 @@ fn find_integration(items: &Value, id: &str) -> Option<StoredIntegration> {
     Some(stored(item, id))
 }
 
+/// The [`HostIdentity`] a send to the stored integration `id` is checked
+/// against, for a read that shows a printer before the send.
+pub(crate) fn stored_identity(items: &Value, id: &str) -> Option<HostIdentity> {
+    find_integration(items, id).map(|integration| integration.identity())
+}
+
 /// One stored integration row with id `id`, read as Node's adapters read it.
 fn stored(item: &Value, id: &str) -> StoredIntegration {
     let config = item["config"].as_object();

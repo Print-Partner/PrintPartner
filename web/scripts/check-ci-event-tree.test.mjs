@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { appendFileSync, chmodSync, copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import process from 'node:process';
@@ -246,6 +246,34 @@ test('replacement UI job lints, tests and builds the UI package', () => {
   assert.doesNotMatch(run, /@print-partner\/web/);
 });
 
+test('browser shards run each check exactly once and a failure beats a skip', t => {
+  const source = join(root, 'web/apps/ui/test/browser');
+  const directory = mkdtempSync(join(tmpdir(), 'ci-browser-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  copyFileSync(join(source, 'all.mjs'), join(directory, 'all.mjs'));
+  const checks = readdirSync(source).filter(name => name.endsWith('.browser.mjs')).sort();
+  for (const name of checks) {
+    writeFileSync(join(directory, name), `console.log('${name}');\n`);
+  }
+  const launch = (...args) => {
+    const result = spawnSync(process.execPath, ['all.mjs', ...args], { cwd: directory, encoding: 'utf8' });
+    return { code: result.status, checks: result.stdout.trim().split('\n') };
+  };
+  const webkit = launch('webkit');
+  const chromium = launch('chromium');
+  assert.equal(webkit.code, 0);
+  assert.equal(chromium.code, 0);
+  const every = [...webkit.checks, ...chromium.checks];
+  assert.deepEqual(every.toSorted(), checks);
+  assert.deepEqual(launch(), { code: 0, checks: every });
+
+  // A missing engine must neither stop the remaining checks nor hide their failures.
+  appendFileSync(join(directory, webkit.checks[0]), 'process.exitCode = 77;\n');
+  assert.deepEqual(launch('webkit'), { code: 77, checks: webkit.checks });
+  appendFileSync(join(directory, webkit.checks[1]), 'process.exitCode = 2;\n');
+  assert.deepEqual(launch('webkit'), { code: 2, checks: webkit.checks });
+});
+
 test('replacement UI package job checks rust-client, knip, and @print-partner/ui including test:browser on merge_group', t => {
   assert.ok(webCI.on.merge_group?.types?.includes('checks_requested'));
   const directory = mkdtempSync(join(tmpdir(), 'web-ci-merge-group-'));
@@ -282,7 +310,7 @@ test('replacement UI package job checks rust-client, knip, and @print-partner/ui
   const verifyStep = job.steps.find(step => step.name === 'Verify rust-client and knip');
   assert.equal(verifyStep?.env?.PLAYWRIGHT_CHROMIUM_EXECUTABLE, '/usr/bin/google-chrome');
   assert.match(verifyStep.run, /npm run typecheck -w @print-partner\/rust-client/);
-  assert.match(verifyStep.run, /npm test -w @print-partner\/rust-client/);
+  assert.doesNotMatch(verifyStep.run, /npm test -w @print-partner\/rust-client/);
   assert.match(verifyStep.run, /npm run lint:dead/);
 
   const chromium = webCI.jobs['ui-chromium'];

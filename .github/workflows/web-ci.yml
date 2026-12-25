@@ -122,7 +122,6 @@ jobs:
           PLAYWRIGHT_CHROMIUM_EXECUTABLE: /usr/bin/google-chrome
         run: |
           npm run typecheck -w @print-partner/rust-client
-          npm test -w @print-partner/rust-client
           npm run lint:dead
       # `ui` runs this package's lint and unit tests on the same commit. The build typechecks.
       - name: Build and browser-check @print-partner/ui

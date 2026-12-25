@@ -118,11 +118,10 @@ npm run build --workspace @print-partner/ui
 `ui-package` job installs WebKitGTK (`python3-gi`, `gir1.2-gtk-3.0`,
 `gir1.2-webkit2-4.1`, `xvfb`, `xauth`, `dbus-x11`, `libgl1-mesa-dri`) through
 `./.github/actions/linux-gui-deps`, sets `PLAYWRIGHT_CHROMIUM_EXECUTABLE=/usr/bin/google-chrome`,
-runs `npm run typecheck -w @print-partner/rust-client`,
-`npm test -w @print-partner/rust-client` (`client.mjs --verify`), and
+runs `npm run typecheck -w @print-partner/rust-client` and
 `npm run lint:dead` (`knip`), then runs `build` and
 `dbus-run-session -- xvfb-run -a -s '-screen 0 1280x1024x24' npm run test:browser --workspace @print-partner/ui -- webkit`.
-It leaves lint and the unit tests to `ui`, which runs on the same commits.
+It leaves lint, unit tests and the rust-client test (`client.mjs --verify`) to `ui`, which runs on the same commits.
 `ui-chromium` builds the UI and runs the other browser checks with
 `npm run test:browser --workspace @print-partner/ui -- chromium` (GRE-2590). They need no WebKitGTK.
 The local `ui-package` step of `just ci` runs `@print-partner/ui` `lint`, `test`, `build`, and `test:browser`.

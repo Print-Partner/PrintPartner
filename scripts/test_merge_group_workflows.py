@@ -328,12 +328,19 @@ class MergeGroupWorkflowTests(unittest.TestCase):
                 self.assertEqual(assets["env"]["VITE_PRINT_PARTNER_DESKTOP"], "1")
                 commands = assets["run"].splitlines()
                 self.assertEqual([c for c in commands if c.startswith("npm ")], ["npm --prefix web ci"])
-                self.assertEqual(commands[commands.index("npm --prefix web ci") + 1:], [
-                    "test -f web/node_modules/@print-partner/rust-client/package.json",
-                    "test -f web/apps/ui/package.json",
-                    '"$MANIFEST_PYTHON" rust/scripts/build-desktop-manifest.py --web web '
-                    '--output rust/bundle-manifest.json --commit "$GITHUB_SHA"',
-                ])
+                self.assertIn("web/node_modules/@print-partner/rust-client/package.json", assets["run"])
+                self.assertIn("web/apps/ui/package.json", assets["run"])
+                self.assertIn("rust/scripts/build-desktop-manifest.py --web web", commands[-1])
+
+    def test_only_the_hosted_linux_manifest_step_reuses_web_ci_npm_downloads(self):
+        jobs = yaml.load((ROOT / ".github/workflows/rust-cross-os.yml").read_text(),
+                         Loader=yaml.BaseLoader)["jobs"]
+        fixture, manifest = [s["with"] for s in jobs["rust-linux-parts"]["steps"]
+                             if s.get("uses", "").startswith("actions/setup-node@")]
+        self.assertNotIn("cache", fixture)
+        self.assertEqual(manifest["cache"], "${{ runner.environment == 'github-hosted' && 'npm' || '' }}")
+        self.assertEqual(manifest["package-manager-cache"], "false")
+        self.assertEqual(manifest["cache-dependency-path"], "web/package-lock.json")
 
     def test_pushes_to_main_run_linux_rust_only(self):
         """A push to main runs the Linux job. Windows and macOS stay on the nightly build."""

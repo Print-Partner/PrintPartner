@@ -3,7 +3,6 @@ import type {
   DraftAcceptPreview,
   DraftHeaderView,
   DraftWorkspace,
-  Health,
 } from "@print-partner/rust-client";
 import { focusManager, onlineManager, type QueryClient } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
@@ -11,6 +10,7 @@ import { createMemoryRouter } from "react-router";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { App, createQueryClient } from "../App";
 import { endRequests } from "../core/client";
+import { signedInHealth } from "../core/health.test-utils";
 import { build } from "../core/overview.test-utils";
 import { redirectServers } from "../core/redirectServers.test-utils";
 import { clickAt, newPlace } from "../frame/clickAt.test-utils";
@@ -32,27 +32,14 @@ const problem = (status: number, code: string) =>
     },
   );
 
-const health = (orders: "on" | "off"): Health => ({
-  ok: true,
-  authenticated: true,
-  authentication_required: true,
-  capabilities: [],
-  degraded_detail: null,
-  discord_oauth_configured: false,
-  github_oauth_configured: false,
-  multi_user: false,
-  owner_mapping_required: false,
-  registration_open: false,
-  single_user_auth: true,
-  single_user_setup_required: false,
-  modules: [
+const health = (orders: "on" | "off") =>
+  signedInHealth([
     orders === "on"
       ? { module: "orders", state: "on" }
       : { module: "orders", state: "off", reason: "default_off" },
     { module: "farm", state: "off", reason: "default_off" },
     { module: "spoolman", state: "off", reason: "default_off" },
-  ],
-});
+  ]);
 
 const DIGEST = "a".repeat(64);
 const BASE = { revision_id: 4, plan_version: 3 };

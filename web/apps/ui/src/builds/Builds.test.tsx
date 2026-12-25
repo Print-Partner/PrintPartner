@@ -4,6 +4,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { createMemoryRouter } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { App, createQueryClient } from "../App";
+import { signedInHealth } from "../core/health.test-utils";
 import { OFFLINE_REASON } from "../frame/connection";
 import { routes } from "../routes";
 import { firstStlPath } from "../screen/sourceThumb";
@@ -42,24 +43,12 @@ const BUILDS = [
   }),
 ];
 
-const health = (orders: "on" | "off"): Health => ({
-  ok: true,
-  authenticated: true,
-  authentication_required: true,
-  capabilities: [],
-  degraded_detail: null,
-  discord_oauth_configured: false,
-  github_oauth_configured: false,
-  multi_user: false,
-  owner_mapping_required: false,
-  registration_open: false,
-  single_user_auth: true,
-  single_user_setup_required: false,
-  modules:
+const health = (orders: "on" | "off") =>
+  signedInHealth(
     orders === "on"
       ? [{ module: "orders", state: "on" }]
       : [{ module: "orders", state: "off", reason: "default_off" }],
-});
+  );
 
 const action = (planId: number, kind: string, label: string, reason: string) => ({
   kind,

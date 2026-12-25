@@ -1,6 +1,5 @@
 import type {
   FarmPrinterList,
-  Health,
   SendQueue,
   SendUnitsPreview,
 } from "@print-partner/rust-client";
@@ -8,6 +7,7 @@ import { fireEvent, render, screen, waitFor, within } from "@testing-library/rea
 import { createMemoryRouter } from "react-router";
 import { expect, vi } from "vitest";
 import { App, createQueryClient } from "../App";
+import { signedInHealth } from "../core/health.test-utils";
 import { routes } from "../routes";
 
 // Test-only: the fake core the Production tab tests share. It records every request, so a
@@ -23,25 +23,12 @@ export const problem = (status: number, code: string, detail = `Refused: ${code}
     status,
   );
 
-export const health = (farm: "on" | "off"): Health => ({
-  ok: true,
-  authenticated: true,
-  authentication_required: true,
-  capabilities: [],
-  degraded_detail: null,
-  discord_oauth_configured: false,
-  github_oauth_configured: false,
-  multi_user: false,
-  owner_mapping_required: false,
-  registration_open: false,
-  single_user_auth: true,
-  single_user_setup_required: false,
-  modules: [
+export const health = (farm: "on" | "off") =>
+  signedInHealth([
     farm === "on"
       ? { module: "farm", state: "on" }
       : { module: "farm", state: "off", reason: "default_off" },
-  ],
-});
+  ]);
 
 export type Printer = FarmPrinterList["printers"][number];
 export type State = Printer["state"];

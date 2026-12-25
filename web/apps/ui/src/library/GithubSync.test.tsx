@@ -1,8 +1,9 @@
-import type { Health, JobSnapshot, SourceList } from "@print-partner/rust-client";
+import type { JobSnapshot, SourceList } from "@print-partner/rust-client";
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { createMemoryRouter } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App, createQueryClient } from "../App";
+import { signedInHealth } from "../core/health.test-utils";
 import { routes as appRoutes } from "../routes";
 import { syncFailure } from "./GithubSync";
 import { JOBS_KEY, readJobs } from "./libraryJobs";
@@ -11,21 +12,7 @@ import { IMPORT_POLL_MS as SYNC_POLL_MS } from "./ZipUpload";
 const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
 
-const health: Health = {
-  ok: true,
-  authenticated: true,
-  authentication_required: true,
-  capabilities: [],
-  degraded_detail: null,
-  discord_oauth_configured: false,
-  github_oauth_configured: false,
-  multi_user: false,
-  owner_mapping_required: false,
-  registration_open: false,
-  single_user_auth: true,
-  single_user_setup_required: false,
-  modules: [],
-};
+const health = signedInHealth([]);
 
 type Source = SourceList["sources"][number];
 

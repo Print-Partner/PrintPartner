@@ -2,13 +2,13 @@ import type {
   DeductionDetail,
   DeductionView,
   FilamentShortfalls,
-  Health,
   ProfileSummary,
 } from "@print-partner/rust-client";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { createMemoryRouter } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { App, createQueryClient } from "../App";
+import { signedInHealth } from "../core/health.test-utils";
 import { routes } from "../routes";
 
 // GRE-1757: an `unknown` deduction answered on the Farm log clears the Build Overview's
@@ -16,24 +16,10 @@ import { routes } from "../routes";
 const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
 
-const health: Health = {
-  ok: true,
-  authenticated: true,
-  authentication_required: true,
-  capabilities: [],
-  degraded_detail: null,
-  discord_oauth_configured: false,
-  github_oauth_configured: false,
-  multi_user: false,
-  owner_mapping_required: false,
-  registration_open: false,
-  single_user_auth: true,
-  single_user_setup_required: false,
-  modules: [
-    { module: "farm", state: "on" },
-    { module: "spoolman", state: "on" },
-  ],
-};
+const health = signedInHealth([
+  { module: "farm", state: "on" },
+  { module: "spoolman", state: "on" },
+]);
 
 const BUILD: ProfileSummary = {
   id: 2,

@@ -2,7 +2,6 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type {
   CheckoffResultList,
   FarmPrinterList,
-  Health,
   PrinterCancelReceipt,
 } from "@print-partner/rust-client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -10,6 +9,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import axe from "axe-core";
 import { createMemoryRouter } from "react-router";
 import { App, createQueryClient } from "../App";
+import { signedInHealth } from "../core/health.test-utils";
 import { ConnectionOverride, OFFLINE_REASON, type ConnectionStatus } from "../frame/connection";
 import { routes } from "../routes";
 import { QueueUndoBar } from "../screen/queueUndo";
@@ -34,21 +34,7 @@ const problem = (status: number, code: string, detail = `Refused: ${code}`) =>
     status,
     "application/problem+json",
   );
-const HEALTH: Health = {
-  modules: [{ module: "farm", state: "on" }],
-  ok: true,
-  single_user_auth: true,
-  single_user_setup_required: false,
-  authenticated: true,
-  authentication_required: true,
-  registration_open: false,
-  owner_mapping_required: false,
-  multi_user: false,
-  capabilities: [],
-  degraded_detail: null,
-  github_oauth_configured: false,
-  discord_oauth_configured: false,
-};
+const HEALTH = signedInHealth([{ module: "farm", state: "on" }]);
 const PRINTING: Printer["state"] = {
   execution: "printing",
   bed_clear: "needs_clearing",

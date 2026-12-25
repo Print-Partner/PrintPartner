@@ -1,9 +1,9 @@
-import type { Health } from "@print-partner/rust-client";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import axe from "axe-core";
 import { createMemoryRouter } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { App, createQueryClient } from "../App";
+import { signedInHealth } from "../core/health.test-utils";
 import { redirectServers } from "../core/redirectServers.test-utils";
 import { clickAt } from "../frame/clickAt.test-utils";
 import { typeOnPage } from "../frame/typedText.test-utils";
@@ -20,21 +20,7 @@ const problem = (status: number, detail: string, code?: string) =>
     headers: { "content-type": "application/problem+json" },
   });
 
-const HEALTH: Health = {
-  ok: true,
-  authenticated: true,
-  authentication_required: true,
-  capabilities: [],
-  degraded_detail: null,
-  discord_oauth_configured: false,
-  github_oauth_configured: false,
-  multi_user: false,
-  owner_mapping_required: false,
-  registration_open: false,
-  single_user_auth: true,
-  single_user_setup_required: false,
-  modules: [{ module: "farm", state: "on" }],
-};
+const HEALTH = signedInHealth([{ module: "farm", state: "on" }]);
 
 const SECRET = "canary-secret-7f3a";
 const view = (id: string, kind: string, name: string, more: Record<string, unknown> = {}) => ({

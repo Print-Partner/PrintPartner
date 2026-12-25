@@ -3,6 +3,7 @@ import { createMemoryRouter } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { App, createQueryClient } from "../App";
 import { fetchCore } from "../core/client";
+import { signedInHealth } from "../core/health.test-utils";
 import { routes } from "../routes";
 
 /** Where the app went by loading a page afresh, which jsdom cannot do. */
@@ -24,21 +25,7 @@ const BUILD = {
   part_count: 0,
   special_request: null,
 };
-const HEALTH = {
-  ok: true,
-  authenticated: true,
-  authentication_required: true,
-  capabilities: [],
-  degraded_detail: null,
-  discord_oauth_configured: false,
-  github_oauth_configured: false,
-  multi_user: false,
-  owner_mapping_required: false,
-  registration_open: false,
-  single_user_auth: true,
-  single_user_setup_required: false,
-  modules: [{ module: "farm", state: "on" }],
-};
+const HEALTH = signedInHealth([{ module: "farm", state: "on" }]);
 const NOTE = {
   id: "note-a",
   build_id: 2,

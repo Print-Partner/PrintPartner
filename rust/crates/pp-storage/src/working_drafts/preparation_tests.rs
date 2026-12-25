@@ -1130,7 +1130,6 @@ fn valid_scans_do_not_report_would_wipe() {
         .collect();
     assert_eq!(keys, ["kept.stl"]);
     assert_eq!(paths, ["kept.stl"]);
-    client_attempt(ClientAttempt::Match);
 }
 
 #[test]

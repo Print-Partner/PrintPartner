@@ -1296,7 +1296,7 @@ async fn apply_host_snapshot(
 
 #[cfg(test)]
 mod spa_tests {
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn ticket_t_4_queued_refresh_keeps_full_read_budget() {
         use std::time::Duration;
         use tokio::time::{Instant, timeout_at};
@@ -1971,9 +1971,6 @@ mod ticket_t_40;
 mod ticket_t_42;
 
 #[cfg(test)]
-#[path = "../../pp-storage/tests/common/cleanup.rs"]
-mod cleanup;
-#[cfg(test)]
 impl Gateway {
     /// Redeem the launch bootstrap in-process; returns the desktop session cookie.
     async fn test_session(&mut self) -> String {
@@ -1993,9 +1990,3 @@ impl Gateway {
 #[cfg(test)]
 #[path = "../../pp-storage/tests/common/scratch.rs"]
 mod scratch;
-
-#[cfg(test)]
-#[test]
-fn scratch_root_is_empty_after_lib_tests() {
-    cleanup::assert_test_run_clean(&["--skip", "scratch_root_is_empty_after_lib_tests"]);
-}

@@ -969,7 +969,6 @@ mod windows {
         nt_result(rename_classic(&source, handle, "second", true).unwrap()).unwrap();
         drop(source);
         assert!(!root.path().join("first").exists());
-        assert!(!root.path().join("first").exists());
 
         dir.create_dir("empty").unwrap();
         let source = dir.inner.rename_source("empty").unwrap();

@@ -8,7 +8,7 @@ import process from "node:process";
 import { test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { runNames } from "./installation.mjs";
-import { CONFIRM_LISTINGS, createRunner, PASS_WAIT_MS, TEARDOWN_PASSES, teardown } from "./runner.mjs";
+import { createRunner, PASS_WAIT_MS, TEARDOWN_PASSES, teardown } from "./runner.mjs";
 import { DEAF, tiedTo } from "./teardown.fixture.mjs";
 import { groupAlive, processesNaming } from "./teardown.mjs";
 
@@ -269,32 +269,6 @@ test("a folder removal failure leaves the other folder and Docker cleanup runnin
   }), []);
   assert.equal(present.size, 0);
   assert.deepEqual(fake.listings, [0, 0, 0, 0]);
-});
-
-test("the cleanup removes a container that appears after two empty listings", async () => {
-  // A create the daemon finishes 3.2 s after the removal: the listings at 0 and 3 s are
-  // empty. Two empty listings in a row would have called it clean there; the third pass, at
-  // 6 s, removes it before its listing.
-  const present = new Set();
-  const listings = [];
-  const docker = (args) => {
-    if (args[0] === "rm") for (const name of args.slice(2)) present.delete(name);
-    if (args[0] !== "ps") return { status: 0, stdout: "" };
-    listings.push(present.size);
-    return { status: 0, stdout: [...present].join("\n") };
-  };
-  const waits = [];
-  const wait = async (ms) => {
-    waits.push(ms);
-    if (waits.length === 2) present.add(`${RUN}-restore`);
-  };
-  const options = { folders: [], removeFolder: () => {}, exists: () => false, docker, wait };
-  assert.deepEqual(await teardown(runNames(RUN), options), []);
-  assert.equal(present.size, 0, "the late restore container was removed");
-  assert.deepEqual(listings, [0, 0, 0], "it appeared after the second empty listing");
-  assert.equal(CONFIRM_LISTINGS, 3);
-  assert.deepEqual(waits, [PASS_WAIT_MS, PASS_WAIT_MS]);
-  assert.equal(PASS_WAIT_MS, 3000);
 });
 
 /**

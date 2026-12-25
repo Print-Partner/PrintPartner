@@ -371,7 +371,7 @@ class PrebuiltBinaryTest(unittest.TestCase):
 
 
 class SeedTest(unittest.TestCase):
-    def launch_with_seed(self, temp, seed, env):
+    def launch_with_seed(self, temp, seed):
         root = make_fixture_repo(temp / "repo")
         (root / "rust/bundle-manifest.json").write_text(json.dumps({"commit": "f" * 40}))
         binary = temp / "server"
@@ -385,7 +385,7 @@ class SeedTest(unittest.TestCase):
                                  "'raw': marker.read_text() if marker.exists() else None}))\n")
         result = subprocess.run([sys.executable, str(HELPER), "launch", "--repo", str(root), "--binary",
                                  str(binary), "--seed", str(seed)],
-                                capture_output=True, text=True, timeout=60, env={**os.environ, **env})
+                                capture_output=True, text=True, timeout=60)
         return result, json.loads(seen.read_text()) if seen.exists() else None
 
     def make_seed(self, temp):
@@ -395,22 +395,19 @@ class SeedTest(unittest.TestCase):
         (seed / "print-partner.db").write_text("db")
         return seed
 
-    def test_seed_is_copied_and_marked_whatever_the_retired_switch_holds(self):
-        # GRE-2204: PP_DESKTOP_REBUILD no longer changes the start.
-        for env in ({}, {"PP_DESKTOP_REBUILD": "0"}, {"PP_DESKTOP_REBUILD": "1"}):
-            with self.subTest(env=env), \
-                    tempfile.TemporaryDirectory(prefix="pp-seed-test-") as temporary:
-                temp = Path(temporary)
-                seed = self.make_seed(temp)
-                result, seen = self.launch_with_seed(temp, seed, env)
-                self.assertIsNotNone(seen, result.stdout + result.stderr)
-                self.assertIn("print-partner.db", seen["files"])
-                self.assertRegex(seen["raw"], r'^\{"version":1,"owner":"rust","created_at":"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ"\}\n$')
-                self.assertEqual(sorted(seen["marker"]), ["created_at", "owner", "version"])
-                self.assertEqual((seen["marker"]["version"], seen["marker"]["owner"]), (1, "rust"))
-                # The seed itself is never changed.
-                self.assertEqual(sorted(p.name for p in seed.iterdir()),
-                                 ["SYNTHETIC-DATASET.json", "print-partner.db"])
+    def test_seed_is_copied_and_marked(self):
+        with tempfile.TemporaryDirectory(prefix="pp-seed-test-") as temporary:
+            temp = Path(temporary)
+            seed = self.make_seed(temp)
+            result, seen = self.launch_with_seed(temp, seed)
+            self.assertIsNotNone(seen, result.stdout + result.stderr)
+            self.assertIn("print-partner.db", seen["files"])
+            self.assertRegex(seen["raw"], r'^\{"version":1,"owner":"rust","created_at":"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ"\}\n$')
+            self.assertEqual(sorted(seen["marker"]), ["created_at", "owner", "version"])
+            self.assertEqual((seen["marker"]["version"], seen["marker"]["owner"]), (1, "rust"))
+            # The seed itself is never changed.
+            self.assertEqual(sorted(p.name for p in seed.iterdir()),
+                             ["SYNTHETIC-DATASET.json", "print-partner.db"])
 
     def test_seed_without_a_prebuilt_binary_starts_the_default_build(self):
         with tempfile.TemporaryDirectory(prefix="pp-seed-test-") as temporary:
@@ -420,7 +417,6 @@ class SeedTest(unittest.TestCase):
             result = subprocess.run([sys.executable, str(HELPER), "launch", "--repo", str(root), "--seed", str(seed)],
                                     capture_output=True, text=True, timeout=60)
             combined = result.stdout + result.stderr
-            self.assertNotIn("needs --binary built with --features desktop_rebuild", combined)
             self.assertNotEqual(result.returncode, 2, combined)
             self.assertIn("BUILD: npm", combined)
 
@@ -430,7 +426,7 @@ class SeedTest(unittest.TestCase):
             seed = temp / "seed"
             seed.mkdir()
             (seed / "print-partner.db").write_text("db")
-            result, seen = self.launch_with_seed(temp, seed, {})
+            result, seen = self.launch_with_seed(temp, seed)
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("--seed must be a synthetic dataset", result.stderr)
             self.assertIsNone(seen)
@@ -442,7 +438,7 @@ class SeedTest(unittest.TestCase):
             outside = temp / "outside.txt"
             outside.write_text("keep")
             (seed / ".pp-rust-owned.json").symlink_to(outside)
-            result, seen = self.launch_with_seed(temp, seed, {})
+            result, seen = self.launch_with_seed(temp, seed)
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("--seed must not contain symlinks", result.stderr)
             self.assertIsNone(seen)
@@ -1105,17 +1101,12 @@ else:
 
 class ForceKillTest(unittest.TestCase):
     @unittest.skipUnless(os.environ.get("PP_TEST_REAL_SERVER"), "requires a measured pp-server build")
-    def test_sigkill_real_launcher_stops_node(self):
+    def test_sigkill_real_launcher_stops_server(self):
         binary = Path(os.environ["PP_TEST_REAL_SERVER"]).resolve()
         root = Path(subprocess.check_output(["git", "rev-parse", "--show-toplevel"], text=True).strip())
         with tempfile.TemporaryDirectory(prefix="pp-real-kill-") as temporary:
             log = Path(temporary) / "launch.log"
             data_path = Path(temporary) / "data-path"
-            native_node = subprocess.check_output(["node", "-p", "process.execPath"], text=True).strip()
-            node_bin = Path(temporary) / "bin"
-            node_bin.mkdir()
-            (node_bin / "node").symlink_to(native_node)
-            environment = dict(os.environ, PATH=f"{node_bin}{os.pathsep}{os.environ['PATH']}")
             driver = f"""import sys
 from pathlib import Path
 sys.path.insert(0, {str(HELPER.parent)!r})
@@ -1130,8 +1121,8 @@ verify.main()
 """
             with log.open("w") as output:
                 launcher = subprocess.Popen([sys.executable, "-c", driver, "launch", "--repo", str(root)],
-                                            stdout=output, stderr=subprocess.STDOUT, env=environment)
-            server_pid = node_pid = None
+                                            stdout=output, stderr=subprocess.STDOUT)
+            server_pid = None
             try:
                 deadline = time.monotonic() + 90
                 while "PP_SERVER_URL=" not in log.read_text() and launcher.poll() is None:
@@ -1143,22 +1134,17 @@ verify.main()
                 data = Path(data_path.read_text())
                 self.assertEqual(data.parent.stat().st_mode & 0o777, 0o700)
                 self.assertEqual((data.parent / "bootstrap.json").stat().st_mode & 0o777, 0o600)
-                node_pid = json.loads((data.parent / "bootstrap.json").read_text())["child_pid"]
-                parent_pid = int(subprocess.check_output(["ps", "-o", "ppid=", "-p", str(node_pid)], text=True))
-                self.assertEqual(parent_pid, server_pid)
-                self.assertTrue(process_alive(node_pid), "Node must be running before SIGKILL")
+                self.assertTrue(process_alive(server_pid), "server exited before SIGKILL")
                 launcher.kill()
                 self.assertEqual(launcher.wait(timeout=5), -signal.SIGKILL)
                 self.assertTrue(wait_until_gone(server_pid, 10), "server outlived launcher")
-                self.assertTrue(wait_until_gone(node_pid, 10), "Node outlived launcher")
             finally:
                 if launcher.poll() is None:
                     launcher.kill()
                     launcher.wait(timeout=5)
-                for pid in (server_pid, node_pid):
-                    if pid is not None and process_alive(pid):
-                        with contextlib.suppress(ProcessLookupError):
-                            os.kill(pid, signal.SIGKILL)
+                if server_pid is not None and process_alive(server_pid):
+                    with contextlib.suppress(ProcessLookupError):
+                        os.kill(server_pid, signal.SIGKILL)
                 if data_path.exists():
                     (Path(data_path.read_text()).parent / "bootstrap.json").unlink(missing_ok=True)
 
@@ -1168,7 +1154,9 @@ verify.main()
                   'mkdir -p "$2"\n'
                   'touch "$2/.desktop-lease"\n'
                   'umask 077\n'
-                  'printf "{\\"runtime_dir\\": \\"%s\\"}" "$PP_TEST_RUNTIME" > "${10}"\n'
+                  'while [ "$#" -gt 1 ] && [ "$1" != --test-credential-file ]; do shift; done\n'
+                  '[ "$#" -gt 1 ] && [ "$1" = --test-credential-file ] || exit 1\n'
+                  'printf "{\\"runtime_dir\\": \\"%s\\"}" "$PP_TEST_RUNTIME" > "$2"\n'
                   'echo "http://127.0.0.1:49152"\nwait\n')
         self.assert_sigkill_leaves_no_children(npm_body="exit 0\n", server_body=server, wait_for="PP_SERVER_URL=")
 
@@ -1210,9 +1198,10 @@ verify.main()
                 child_pid = int(pidfile.read_text())
                 self.assertTrue(process_alive(child_pid), "background child should be running before SIGKILL")
                 if wait_for is not None:
-                    deadline = time.monotonic() + BUILD_TIMEOUT
-                    while wait_for not in log.read_text() and time.monotonic() < deadline:
+                    deadline = time.monotonic() + 60
+                    while wait_for not in log.read_text() and process.poll() is None and time.monotonic() < deadline:
                         time.sleep(0.05)
+                    self.assertIn(wait_for, log.read_text())
                     line = next(line for line in log.read_text().splitlines() if line.startswith(wait_for))
                     server_pid = int(dict(token.split("=", 1) for token in line.split())["PP_SERVER_PID"])
 

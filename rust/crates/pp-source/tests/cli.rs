@@ -231,13 +231,5 @@ fn cli_invalid_revision_cleans_extraction_and_preserves_published_snapshot() {
     assert_eq!(fs::read(fixture.0.join("input/upload.zip")).unwrap(), input);
 }
 
-#[path = "../../pp-storage/tests/common/cleanup.rs"]
-mod cleanup;
-
-#[test]
-fn scratch_root_is_empty_after_tests() {
-    cleanup::assert_test_run_clean(&["--skip", "scratch_root_is_empty_after_tests"]);
-}
-
 #[path = "support/modes.rs"]
 mod modes;

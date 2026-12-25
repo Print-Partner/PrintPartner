@@ -191,9 +191,4 @@ describe("apps/ui import boundary", { timeout: 30_000 }, () => {
       expect(await boundaryErrors(planted(code), file)).toEqual([]);
     });
   });
-
-  it("leaves the legacy app's imports alone", async () => {
-    const code = 'import { x } from "@print-partner/contracts";\nexport { x };\n';
-    expect(await boundaryErrors(code, "apps/web/src/planted.ts")).toEqual([]);
-  });
 });

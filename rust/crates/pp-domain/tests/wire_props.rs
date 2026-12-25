@@ -26,13 +26,6 @@ fn hex_digest(length: impl Into<proptest::collection::SizeRange>) -> impl Strate
 
 proptest! {
     #[test]
-    fn integer_accepts_inclusive_range(value in 3u64..=17) {
-        prop_assert_eq!(Integer::new(value).unwrap().get(), value);
-        prop_assert_eq!(serde_json::from_str::<Integer>(&value.to_string()).unwrap().get(), value);
-        prop_assert_eq!(decode_float(value as f64).unwrap().get(), value);
-    }
-
-    #[test]
     fn integer_rejects_outside_range(value in prop_oneof![0u64..3, 18u64..=u64::MAX]) {
         prop_assert!(Integer::new(value).is_err());
         prop_assert!(serde_json::from_str::<Integer>(&value.to_string()).is_err());
@@ -49,14 +42,6 @@ proptest! {
         let value = f64::from(whole) + f64::from(fraction) / 1024.0;
         prop_assert!(decode_float(value).is_err());
         prop_assert!(serde_json::from_str::<Integer>(&value.to_string()).is_err());
-    }
-
-    #[test]
-    fn integer_round_trip(value in 3u64..=17) {
-        let original = Integer::new(value).unwrap();
-        let json = serde_json::to_string(&original).unwrap();
-        prop_assert_eq!(json.as_str(), value.to_string());
-        prop_assert_eq!(serde_json::from_str::<Integer>(&json).unwrap(), original);
     }
 
     #[test]
@@ -123,14 +108,18 @@ proptest! {
 
 #[test]
 fn integer_boundaries_and_aliases() {
-    for value in [2, 3, 17, 18] {
-        let expected = (3..=17).contains(&value);
-        assert_eq!(Integer::new(value).is_ok(), expected);
-        assert_eq!(
-            serde_json::from_str::<Integer>(&value.to_string()).is_ok(),
-            expected
-        );
-        assert_eq!(decode_float(value as f64).is_ok(), expected);
+    for value in 3..=17 {
+        let integer = Integer::new(value).unwrap();
+        assert_eq!(integer.get(), value);
+        let json = serde_json::to_string(&integer).unwrap();
+        assert_eq!(json, value.to_string());
+        assert_eq!(serde_json::from_str::<Integer>(&json).unwrap(), integer);
+        assert_eq!(decode_float(value as f64).unwrap().get(), value);
+    }
+    for value in [2, 18] {
+        assert!(Integer::new(value).is_err());
+        assert!(serde_json::from_str::<Integer>(&value.to_string()).is_err());
+        assert!(decode_float(value as f64).is_err());
     }
     for value in [0, 1, MAX_SAFE_INTEGER, MAX_SAFE_INTEGER + 1, u64::MAX] {
         let json = value.to_string();

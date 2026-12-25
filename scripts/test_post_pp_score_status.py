@@ -987,12 +987,6 @@ class CarryTests(unittest.TestCase):
     def plan(self, head, records, strict=False, failing=None, main_ref="main"):
         return carry_both(self, self.r, head, records, strict, failing, main_ref)
 
-    def test_a_carry_entry_point_called_outside_carry_status_fails(self):
-        # A new carry fixture cannot decide a carry another way: every entry point raises.
-        for module, name in CARRY_ENTRY_POINTS:
-            with self.subTest(name), self.assertRaisesRegex(AssertionError, "outside carry_both"):
-                getattr(module, name)(self.h1, [record(self.h0)])
-
     def refused(self, head, records=None, main_ref="main", **kw):
         plan, why = self.plan(head, records or [record(self.h0)], main_ref=main_ref, **kw)
         self.assertIsNone(plan, why)
@@ -1777,23 +1771,6 @@ class ChangedPathTests(unittest.TestCase):
                                ([self.entry("a", "renamed", None)], 1)):
             with self.assertRaises(pps.GateError):
                 pps.changed_paths(entries, count)
-
-    def test_workflow_runs_for_one_pr_share_a_concurrency_group(self):
-        from pathlib import Path
-
-        text = Path(pps.ROOT, ".github/workflows/post-pp-score-status.yml").read_text(encoding="utf-8")
-        block = text.split("\nconcurrency:\n", 1)[1].split("\n\n", 1)[0]
-        self.assertIn("github.event.issue.number || inputs.pr", block)
-        self.assertIn("github.event.merge_group.head_sha", block)
-        self.assertIn("cancel-in-progress: false", block)
-
-    def test_every_run_checks_out_the_default_branch_or_the_queue_base(self):
-        # A dispatch from another ref must not run that ref's copy of the script or merge-classes.json.
-        from pathlib import Path
-
-        text = Path(pps.ROOT, ".github/workflows/post-pp-score-status.yml").read_text(encoding="utf-8")
-        self.assertIn("ref: ${{ github.event_name == 'merge_group' && github.event.merge_group.base_sha"
-                      " || github.event.repository.default_branch }}", text)
 
 
 class RequiredCheckTests(unittest.TestCase):

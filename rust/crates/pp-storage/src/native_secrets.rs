@@ -501,8 +501,7 @@ mod tests {
             .unwrap()
             .unwrap();
         let mut connection = Connection::open(root.join("print-partner.db")).unwrap();
-        let admission = crate::writer_admission::Deadline::at_dequeue();
-        std::thread::sleep(crate::schema::BUSY_TIMEOUT + Duration::from_millis(20));
+        let admission = crate::writer_admission::Deadline::expired();
         assert!(matches!(
             prepare(&mut connection, storage.shared.clone(), admission),
             Err(error) if error.failure() == StorageFailure::Database

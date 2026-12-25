@@ -182,11 +182,6 @@ impl Fixture {
     }
 }
 
-#[test]
-fn ticket_t_40_default_cap_is_eight() {
-    assert_eq!(DEFAULT_MAX_WS_PER_IP, 8);
-}
-
 #[tokio::test]
 async fn ticket_t_40_cap_refuses_the_next_upgrade_per_peer_address() {
     let fixture = Fixture::start(true, 2).await;

@@ -27,17 +27,17 @@ Any other path selects it: everything under `rust/`, non-test `web/` paths (incl
 
 The `rust-windows-tests` job restores the Windows dependencies that the scheduled or manually dispatched `rust-nightly` build saves on `main` (GRE-2603). Both jobs use `shared-key: rust-nightly`. The cache action separates operating systems, CPU architectures and toolchains. The test job never saves, even on dispatch. A cache miss still runs a full build.
 
-The Windows job installs the UI workspace and its dependencies, including the Rust client. `build-desktop-manifest.py` builds that UI once and writes `rust/bundle-manifest.json`. Each row below is a separate `cargo nextest run --locked --no-fail-fast --no-tests=fail` call with its own result in the job summary.
+The Windows job installs the UI workspace and its dependencies, including the Rust client. `build-desktop-manifest.py` builds that UI once and writes `rust/bundle-manifest.json`. It builds the test binaries once with `cargo nextest list --locked --list-type binaries-only`. Each row below runs `cargo nextest run --binaries-metadata … --no-fail-fast --no-tests=fail` and reports its own result in the job summary.
 
 | Ticket | Tests |
 | --- | --- |
 | GRE-1796 | `slice0_mount::slice0_mount_over_limit_body_gets_the_413_over_a_real_socket` (pp-gateway) |
 | GRE-1799 | `health::tests::*` in the `pp-server` binary |
-| GRE-1680 | Names matching `ticket_gre_1679` in `pp-core` |
-| GRE-1680 | Names matching `ticket_gre_1679`, `ticket_gre_1680` or `ticket_t_38_` in `pp-gateway` |
-| GRE-1680 | Names matching `ticket_gre_1679` or `ticket_gre_1680` in `pp-desktop` |
+| GRE-1680 | `ticket_gre_1679` in the `pp-core` library and `share_on_network_runtime` |
+| GRE-1680 | `ticket_gre_1679`, `ticket_gre_1680` and `ticket_t_38_` in the `pp-gateway` library and `ticket_t_38` |
+| GRE-1680 | `ticket_gre_1679` and `ticket_gre_1680` in the `pp-desktop` test `tray_status_badge` |
 
-The first two calls share `-p pp-gateway -p pp-server`. The remaining calls select their own packages. A filter that selects no tests fails. The health check selects by prefix, so it still runs if one test leaves the module and others remain. The job stages the desktop and launches the same installation twice.
+If a test moves to another target, update the target list in the workflow. Each filter must match at least one test. The job also stages the desktop and launches it twice on the same data directory.
 
 This job covers only those selections on `windows-latest`. It has no local equivalent on Linux and `just ci` does not run it. To reproduce the setup and the first filter on Windows with Node 24.21.0, run these commands in Git Bash.
 
@@ -73,7 +73,7 @@ On each ready PR, `scripts/ci-path-filter.py desktop-linux` checks the full PR d
 
 Both desktop workflows also run on a push to `main` that changes a Rust manifest, the lockfile, Cargo configuration, the toolchain or the workflow itself (GRE-2591). That run saves the dependency cache. The cache key includes the virtual workspace manifest so a profile change invalidates compiled dependencies. Pull requests only restore caches because other pull requests cannot read their writes.
 
-The job installs the Linux Tauri libraries, builds the binary, and runs the crate's tests with nextest and the `desktop-linux` profile. The profile excludes four origin-change tests that execute JavaScript in Node and the scratch audit that reruns the whole library test binary. The job uses a compile-only manifest that release verification rejects and starts no application Node process, UI, or desktop app. Installed startup and runtime bundle verification require a measured release and separate smoke testing.
+The job installs the Linux Tauri libraries, builds the binary, and runs the crate's tests with nextest and the `desktop-linux` profile. The profile excludes four origin-change tests that execute JavaScript in Node. The job uses a compile-only manifest that release verification rejects and starts no application Node process, UI, or desktop app. Installed startup and runtime bundle verification require a measured release and separate smoke testing.
 
 To run the build and tests locally with the Linux Tauri libraries, the repository Rust toolchain, and nextest 0.9.148:
 
@@ -630,7 +630,13 @@ These failures are common:
 
 ## Test groups and flaky tests
 
-`rust/.config/nextest.toml` sets both rules below in the `default` profile, which CI and `just ci` use.
+For the 12 binaries listed in the `scratch` filter in `rust/.config/nextest.toml`,
+nextest runs each test once under `rust/scripts/check-test-scratch.py` (Python 3).
+The wrapper points the test and its children at a private temporary directory.
+If anything remains when the test exits, the wrapper fails that test and removes
+the directory. Use nextest to reproduce a leak. Plain `cargo test` skips this check.
+
+CI and `just ci` use the `default` profile.
 
 Tests that start real server processes run in the `process-heavy` test group, and at most two of them run at once. The group holds every `pp-core` `runtime_m0` test, the `gateway_mount` binary in `pp-core` and the `server_binary_routes` binary in `pp-server` (both formerly `slice0_mount`), and `pp-server`'s `stop_signal` and `bootstrap_url` tests. On a busy runner, four of these at once timed out (GRE-956). Other tests keep running on the remaining threads. To see which tests a build puts in the group, run `cargo nextest show-config test-groups --manifest-path rust/Cargo.toml`.
 

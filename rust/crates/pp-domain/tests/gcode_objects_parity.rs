@@ -105,32 +105,6 @@ fn mismatches(case: &str) -> Vec<String> {
     found
 }
 
-macro_rules! parity_cases {
-    ($($test:ident => $case:literal,)*) => {
-        $(
-            #[test]
-            fn $test() {
-                let found = mismatches($case);
-                assert!(found.is_empty(), "{}", found.join("\n"));
-            }
-        )*
-    };
-}
-
-parity_cases! {
-    test_unit_suffixes => "test-unit-suffixes",
-    test_sliced_filename => "test-sliced-filename",
-    test_fuzzy_matcher => "test-fuzzy-matcher",
-    test_duplicate_basenames => "test-duplicate-basenames",
-    edge_no_objects => "edge-no-objects",
-    edge_duplicate_names => "edge-duplicate-names",
-    edge_stem_nn => "edge-stem-nn",
-    edge_unicode_names => "edge-unicode-names",
-    edge_truncated_file => "edge-truncated-file",
-    extra_slicer_formats => "extra-slicer-formats",
-    extra_fuzzy_ambiguous => "extra-fuzzy-ambiguous",
-}
-
 #[test]
 fn every_golden_is_replayed_with_zero_mismatches() {
     let mut on_disk: Vec<String> = std::fs::read_dir(golden_dir())

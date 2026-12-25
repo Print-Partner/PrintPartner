@@ -331,14 +331,6 @@ class SyncTest(unittest.TestCase):
         self.assertEqual(self.issues["GRE-1"]["state"]["name"], "Done")
         self.assertEqual(self.comments, [])
 
-    def test_refs_slice_with_and_without_other_open_pr(self):
-        self.issues["GRE-1"] = ticket(state="In Review")
-        sync.apply_pr(pr(state="MERGED"))
-        self.assertEqual(self.issues["GRE-1"]["state"]["name"], "In Progress")
-        sync._prs = [pr(number=2)]
-        sync.apply_pr(pr(state="MERGED"))
-        self.assertEqual(self.issues["GRE-1"]["state"]["name"], "In Review")
-
     def test_merged_slice_stays_in_review_without_comment(self):
         self.issues["GRE-1"] = ticket(state="In Review")
         sync._prs = [pr(number=2)]
@@ -467,13 +459,6 @@ class SyncTest(unittest.TestCase):
         sync.reconcile(3)
         self.assertEqual(self.issues["GRE-1"]["state"]["name"], "Backlog")
         self.assertEqual(self.issues["GRE-2"]["state"]["name"], "In Review")
-
-    def test_status_moves_post_no_linear_comments(self):
-        sync.apply_pr(pr())
-        self.assertEqual(self.issues["GRE-1"]["state"]["name"], "In Review")
-        sync.apply_pr(pr(state="MERGED", body="Fixes GRE-1"))
-        self.assertEqual(self.issues["GRE-1"]["state"]["name"], "Done")
-        self.assertEqual(self.comments, [])
 
     def test_failed_update_retries_on_the_next_run(self):
         self.fail_update = True

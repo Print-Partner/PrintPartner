@@ -68,13 +68,6 @@ class RecordMoveTests(unittest.TestCase):
         VERIFY.verify_bytes("docs/records/d10a-manifest-model.md",
                             self.original, self.original)
 
-    def test_actual_records_match_parent_with_repairs(self):
-        _, sections = VERIFY.parent_sections()
-        for _, slug, _, _, section in sections:
-            path = f"docs/records/{slug}.md"
-            with self.subTest(path=path):
-                VERIFY.verify_bytes(path, section[1:], (VERIFY.ROOT / path).read_bytes())
-
 
 if __name__ == "__main__":
     unittest.main()

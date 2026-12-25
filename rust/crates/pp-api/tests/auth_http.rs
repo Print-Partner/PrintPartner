@@ -18,9 +18,6 @@ use std::{
 #[path = "../../pp-storage/tests/common/scratch.rs"]
 mod scratch;
 use scratch::Scratch;
-#[path = "../../pp-storage/tests/common/cleanup.rs"]
-mod cleanup;
-
 struct Server {
     origin: String,
     client: Client,
@@ -1474,9 +1471,4 @@ async fn me_reports_password_presence_independent_of_session_provider() {
         assert!(body["user"].get("password_hash").is_none());
     }
     server.close().await;
-}
-
-#[test]
-fn scratch_root_is_empty_after_auth_http_tests() {
-    cleanup::assert_test_run_clean(&["--skip", "scratch_root_is_empty_after_auth_http_tests"]);
 }

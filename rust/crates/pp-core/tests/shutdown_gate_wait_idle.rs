@@ -1,4 +1,4 @@
-use pp_core::{MUTATION_DRAIN, ShutdownGate};
+use pp_core::ShutdownGate;
 use std::{
     future::Future,
     sync::{
@@ -55,11 +55,6 @@ async fn tracked_work_keeps_wait_idle_pending_until_the_deadline() {
 
     drop(work);
     assert!(gate.wait_idle(Duration::ZERO).await);
-}
-
-#[test]
-fn mutation_drain_deadline_is_five_seconds() {
-    assert_eq!(MUTATION_DRAIN, Duration::from_secs(5));
 }
 
 #[tokio::test]

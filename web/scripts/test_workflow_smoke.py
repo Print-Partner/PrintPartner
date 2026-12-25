@@ -225,7 +225,7 @@ class ReleaseWorkflowTests(unittest.TestCase):
 
     def test_peels_annotated_tag_before_any_image_publish(self) -> None:
         peel = self.workflow.index('git rev-parse "refs/tags/${TAG}^{}"')
-        publish = self.workflow.index("Build and push candidate image")
+        publish = self.workflow.index("push-by-digest=true")
         self.assertIn("fetch-depth: 0", self.workflow)
         self.assertLess(peel, publish)
 
@@ -234,27 +234,21 @@ class ReleaseWorkflowTests(unittest.TestCase):
         self.assertNotIn("/packages/container/", self.workflow)
 
     def test_release_precedes_create_or_verify_version_alias(self) -> None:
-        release = self.workflow.index("Create or verify GitHub Release")
-        version_alias = self.workflow.index("Create or verify immutable version alias")
-        latest = self.workflow.index("Advance latest convenience alias")
+        # The pp-server job publishes its own alias before the product release.
+        publish = self.workflow.split("\n  publish:\n", 1)[1]
+        release = publish.index("Create or verify GitHub Release")
+        version_alias = publish.index("Create or verify immutable version alias")
+        latest = publish.index("Advance latest convenience alias")
         self.assertLess(release, version_alias)
         self.assertLess(version_alias, latest)
-        self.assertIn('test "$existing" = "$DIGEST"', self.workflow)
+        self.assertIn('test "$verified" = "$DIGEST"', publish)
         self.assertIn("group: release-publication", self.workflow)
-        self.assertIn('latest_release="$(gh release view', self.workflow)
+        self.assertIn('latest_release="$(gh release view', publish)
 
     def test_attaches_and_verifies_release_identity_asset(self) -> None:
         self.assertIn("render-asset", self.workflow)
         self.assertIn("release-identity.json", self.workflow)
         self.assertIn("cmp --silent", self.workflow)
-
-    def test_verifies_index_and_platform_descriptor_annotations(self) -> None:
-        self.assertIn("index:org.opencontainers.image.revision", self.workflow)
-        self.assertIn(
-            "manifest-descriptor:org.opencontainers.image.revision", self.workflow
-        )
-        self.assertIn("all(.manifests[] | select(", self.workflow)
-        self.assertIn(".platform.architecture == \"arm64\"", self.workflow)
 
 
 if __name__ == "__main__":

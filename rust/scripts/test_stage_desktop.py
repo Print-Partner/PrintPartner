@@ -33,8 +33,7 @@ class StageTests(unittest.TestCase):
         self.root = pathlib.Path(self.temporary.name)
         self.source = self.root / "source"
         write_web(self.source)
-        # A source checkout also holds the Node server, packages and node_modules.
-        write(self.source / "apps/server/dist/current/desktop.js", "")
+        write(self.source / "apps/ui/src/main.tsx", "")
         write(self.source / "packages/contracts/dist/current/index.js", "")
         write(self.source / "node_modules/left-pad/index.js", "")
         self.output = self.root / "stage"
@@ -49,15 +48,9 @@ class StageTests(unittest.TestCase):
 
     @unittest.skipIf(sys.platform == "darwin", "macOS stages under Resources/desktop-runtime")
     def test_stage_ships_only_static_files_and_identity(self):
-        # The old UI's build is not shipped even when a checkout still has it.
-        write(self.source / "apps/web/dist/index.html", "<!doctype html>")
         result = self.stage()
         self.assertEqual(result.returncode, 0, result.stderr)
-        listed = files_and_links(self.output / "web")
-        self.assertIn("apps/ui/dist/index.html", listed)
-        self.assertNotIn("apps/web/dist/index.html", listed)
-        self.assertIn("package.json", listed)
-        self.assertFalse([path for path in listed if path.startswith(("apps/server/", "packages/", "node_modules/"))])
+        self.assertEqual(files_and_links(self.output / "web"), ["apps/ui/dist/index.html", "package.json"])
         self.assertFalse((self.output / "bin").exists())
         release = json.loads((self.output / "release.json").read_text())
         self.assertEqual(set(release), {"runtime_version", "commit", "web", "os", "arch"})
@@ -75,12 +68,6 @@ class StageTests(unittest.TestCase):
         result = self.stage()
         self.assertEqual(result.returncode, 2)
         self.assertIn("Build the replacement UI first", result.stderr)
-        self.assertFalse(self.output.exists())
-
-    def test_node_option_is_refused(self):
-        result = self.stage("--node", "/usr/bin/node")
-        self.assertEqual(result.returncode, 2)
-        self.assertIn("unrecognized arguments: --node", result.stderr)
         self.assertFalse(self.output.exists())
 
 
@@ -101,14 +88,6 @@ class ManifestTests(unittest.TestCase):
              "--package-root", str(self.stage), "--output", str(self.root / "manifest.json"),
              "--commit", COMMIT],
             capture_output=True, text=True, env=env)
-
-    def test_node_option_is_refused(self):
-        result = subprocess.run(
-            [sys.executable, str(MANIFEST), "--web", str(self.web), "--node", "/usr/bin/node",
-             "--output", str(self.root / "manifest.json"), "--commit", COMMIT],
-            capture_output=True, text=True)
-        self.assertEqual(result.returncode, 2)
-        self.assertIn("unrecognized arguments: --node", result.stderr)
 
     def test_manifest_measures_only_what_the_rust_runtime_reads(self):
         write(self.web / "apps/server/dist/current/desktop.js", "")

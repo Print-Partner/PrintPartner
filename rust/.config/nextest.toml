@@ -1,3 +1,21 @@
+experimental = ["wrapper-scripts"]
+
+# Each test in the suites audited for GRE-840 gets a private root. The
+# wrapper checks the files after the process exits, without rerunning it.
+[scripts.wrapper.scratch]
+command = "python3 -IS ../../scripts/check-test-scratch.py"
+
+[[profile.default.scripts]]
+filter = """
+    binary_id(=pp-api) | binary_id(=pp-desktop) | binary_id(=pp-gateway)
+    | binary_id(=pp-source) | binary_id(=pp-api::auth_http)
+    | binary_id(=pp-api::builds_http) | binary_id(=pp-api::jobs_http)
+    | binary_id(=pp-api::manifest_options_http) | binary_id(=pp-source::archive)
+    | binary_id(=pp-source::capabilities) | binary_id(=pp-source::cli)
+    | binary_id(=pp-storage::supplied_imports)
+"""
+run-wrapper = "scratch"
+
 # Bound hung tests: mark slow at 60s, terminate after 10 periods (10m).
 # working_draft_* tests are normally 1–10s; this only fires on hangs.
 [profile.default]
@@ -32,8 +50,7 @@ test-threads = 3
 filter = 'binary(=runtime_m0)'
 threads-required = "num-test-threads"
 
-# Four tests execute the origin-change JavaScript in Node. The scratch audit
-# also runs them because it re-runs the whole libtest binary.
+# Four tests execute the origin-change JavaScript in Node.
 [profile.desktop-linux]
 default-filter = '''
 not (
@@ -41,6 +58,5 @@ not (
     | test(=origin_change::tests::ticket_t_12_portable_settings_follow_a_change_after_the_init_script)
     | test(=origin_change::tests::ticket_t_12_session_storage_writes_do_not_publish_local_settings)
     | test(=origin_change::tests::ticket_t_12_origin_change_keeps_a_later_edit_across_reload)
-    | test(=scratch_root_is_empty_after_lib_tests)
 )
 '''

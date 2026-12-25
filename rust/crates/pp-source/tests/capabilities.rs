@@ -954,13 +954,5 @@ fn legacy_ambiguous_revision_still_enforces_the_other_manifest_constraints() {
     ));
 }
 
-#[path = "../../pp-storage/tests/common/cleanup.rs"]
-mod cleanup;
-
-#[test]
-fn scratch_root_is_empty_after_tests() {
-    cleanup::assert_test_run_clean(&["--skip", "scratch_root_is_empty_after_tests"]);
-}
-
 #[path = "support/modes.rs"]
 mod modes;

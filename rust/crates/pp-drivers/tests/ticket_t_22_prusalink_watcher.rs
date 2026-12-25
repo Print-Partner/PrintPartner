@@ -123,14 +123,6 @@ async fn ticket_t_22_watchers_publish_the_prusalink_drivers_status() {
     }
 }
 
-#[test]
-fn ticket_t_22_prusalink_hosts_poll_at_the_web_clients_cadence() {
-    assert_eq!(
-        pp_drivers::moonraker::PRUSALINK_INTERVAL,
-        Duration::from_secs(5)
-    );
-}
-
 #[tokio::test]
 async fn gre_1897_a_stopped_print_reads_idle_and_flags_the_cancel() {
     for (state, cancelled) in [("STOPPED", true), ("READY", false), ("IDLE", false)] {

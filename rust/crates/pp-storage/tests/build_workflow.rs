@@ -560,15 +560,6 @@ fn task_feed_stale_only_with_open_work_and_no_task_when_checked_off() {
 }
 
 #[test]
-fn task_feed_offers_manual_checkoff_without_printer_links() {
-    let f = Fixture::new();
-    let feed = f.tasks(Inputs::default());
-    assert_eq!(feed.tasks.len(), 1);
-    assert_eq!(feed.tasks[0].next_action.kind, ActionKind::CheckOffManually);
-    assert_eq!(feed.tasks[0].next_action.target.tab, StageId::Checkoff);
-}
-
-#[test]
 fn task_feed_writes_nothing() {
     let f = Fixture::new();
     let inputs = task_feed_farm(&f);

@@ -158,19 +158,13 @@ def library(home, owners=((smoke.OWNER_EMAIL, "hash"),), marker=smoke.RUST_OWNED
 
 
 class LaunchEnvironmentTest(unittest.TestCase):
-    """GRE-2204: the smoke launches as a double-click does, with no runtime switch."""
-
     class UI:
         def env(self, home):
-            return {"PATH": "/usr/bin"}
+            return {"PATH": "/usr/bin", "HOME": "/home/original"}
 
-    def test_launch_environment_has_no_rebuild_switch(self):
+    def test_launch_preserves_ui_path_and_replaces_home(self):
         env = smoke.app_env(self.UI(), pathlib.Path("/home/smoke"))
         self.assertEqual(env, {"PATH": "/usr/bin", "HOME": "/home/smoke"})
-
-    def test_rebuild_flag_is_gone(self):
-        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
-            smoke.main(["--app", "x", "--output", "y", "--fixture", "z", "--rebuild"])
 
 
 class FakeOwnInstallUI:

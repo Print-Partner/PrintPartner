@@ -340,13 +340,6 @@ mod tests {
     }
 
     #[test]
-    fn ticket_t_5_upgrades_reuse_the_legacy_desktop_store() {
-        let mut command = selector_child("tests::launcher_selection_in_child");
-        command.env("PP_SELECTOR_CASE", "legacy");
-        assert_selector_child(command);
-    }
-
-    #[test]
     fn ticket_t_12_launcher_selection_gates_and_overrides() {
         for (case, portable) in [
             ("portable", Some(abs!("/portable/Print Partner"))),
@@ -837,16 +830,7 @@ mod tests {
     }
 }
 
-#[cfg(test)]
-#[path = "../../pp-storage/tests/common/cleanup.rs"]
-mod cleanup;
 /// Auto-removing test scratch, shared with pp-storage's tests.
 #[cfg(test)]
 #[path = "../../pp-storage/tests/common/scratch.rs"]
 mod scratch;
-
-#[cfg(test)]
-#[test]
-fn scratch_root_is_empty_after_lib_tests() {
-    cleanup::assert_test_run_clean(&["--skip", "scratch_root_is_empty_after_lib_tests"]);
-}

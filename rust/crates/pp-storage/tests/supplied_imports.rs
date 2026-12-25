@@ -443,9 +443,6 @@ fn recovery_returns_a_cancelled_import_at_the_attempt_limit_to_its_owner() {
 #[path = "common/scratch.rs"]
 mod scratch;
 
-#[path = "common/cleanup.rs"]
-mod cleanup;
-
 #[test]
 fn scratch_dir_is_removed_when_the_test_panics() {
     let observed = std::sync::Arc::new(std::sync::Mutex::new(None));
@@ -459,13 +456,4 @@ fn scratch_dir_is_removed_when_the_test_panics() {
     assert!(outcome.is_err(), "expected the closure to panic");
     let dir = observed.lock().unwrap().take().unwrap();
     assert!(!dir.exists(), "scratch leaked after panic: {dir:?}");
-}
-
-#[test]
-fn scratch_root_is_empty_after_supplied_import_tests() {
-    cleanup::assert_test_run_clean(&[
-        "--skip",
-        "scratch_root_is_empty_after_supplied_import_tests",
-        "--test-threads=1",
-    ]);
 }

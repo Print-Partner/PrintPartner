@@ -11,9 +11,6 @@ use std::{
 #[path = "../../pp-storage/tests/common/scratch.rs"]
 mod scratch;
 use scratch::Scratch;
-#[path = "../../pp-storage/tests/common/cleanup.rs"]
-mod cleanup;
-
 /// Returns the directory first so that, on panic, `owner` drops before the
 /// scratch directory is removed.
 fn open() -> (Scratch, Arc<Mutex<WriterOwner>>) {
@@ -2190,9 +2187,4 @@ fn expire_sessions(directory: &Path) {
         .unwrap()
             >= 1
     );
-}
-
-#[test]
-fn scratch_root_is_empty_after_jobs_http_tests() {
-    cleanup::assert_test_run_clean(&["--skip", "scratch_root_is_empty_after_jobs_http_tests"]);
 }

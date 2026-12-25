@@ -266,8 +266,13 @@ async fn ticket_t_4_watcher_proof_rust_only_runtime_in_child() {
         assert_eq!(body["detail"], "Integration not found");
         // Polling continues with no client asking.
         let seen = printer.calls();
-        tokio::time::sleep(Duration::from_millis(4500)).await;
-        assert!(printer.calls() > seen, "start {start}: polling stalled");
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while printer.calls() == seen {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("start {start}: polling stalled"));
         shut_down(runtime).await;
         let stopped = printer.calls();
         tokio::time::sleep(Duration::from_millis(2500)).await;

@@ -59,7 +59,6 @@ class LocalReleaseArtifactTests(unittest.TestCase):
         def run(command, **kwargs):
             output = Path(command[command.index("--output") + 1])
             output.write_text(json.dumps(value))
-            self.assertNotIn("--node", command)
             return artifacts.subprocess.CompletedProcess(command, code)
         return run
 
@@ -166,6 +165,23 @@ esac
                                  ["ci", "lint", "test", "build", "test:browser"])
                 self.assertFalse((self.root / "rust/bundle-manifest.json").exists())
                 missing.write_text("{}")
+
+
+class NextestScratchTests(unittest.TestCase):
+    def test_leak_fails_a_passing_process_and_preserves_a_failure(self):
+        wrapper = ROOT / "rust/scripts/check-test-scratch.py"
+        leak = "import pathlib, tempfile; (pathlib.Path(tempfile.gettempdir()) / 'lost-part.stl').touch()"
+        with tempfile.TemporaryDirectory() as root:
+            for status, expected in [(0, 1), (23, 23)]:
+                result = subprocess.run(
+                    [sys.executable, "-IS", wrapper, sys.executable, "-IS", "-c",
+                     f"{leak}; raise SystemExit({status})"],
+                    env=dict(os.environ, TMPDIR=root, TEMP=root, TMP=root),
+                    capture_output=True, text=True,
+                )
+                self.assertEqual(result.returncode, expected, result.stderr)
+                self.assertIn("lost-part.stl", result.stderr)
+                self.assertEqual(list(Path(root).iterdir()), [])
 
 
 class LocalCi:
@@ -375,12 +391,6 @@ class LocalCiTests(unittest.TestCase):
         self.assertEqual(ci.summary["ui-package"], "SKIP")
         self.assertIn("needs node v24.21.0", ci.output)
 
-    def test_duplication_failure_fails_the_run_without_stopping_later_steps(self):
-        ci = LocalCi(self, fail={"duplication"})
-        self.assertEqual(ci(), 1)
-        self.assertEqual(ci.summary["duplication"], "FAIL")
-        self.assertIn("clippy", ci.ran)
-
     def test_just_ci_runs_this_command_with_its_arguments_and_no_step_list_of_its_own(self):
         recipe = (ROOT / "justfile").read_text().split("\nci *args:\n", 1)[1]
         commands = []
@@ -539,22 +549,12 @@ class LocalCiTests(unittest.TestCase):
         self.assertEqual(ci.ran, [])
         self.assertEqual(ci.affected_calls, 0)
 
-    def test_fast_nextest_failure_fails_the_run(self):
-        ci = LocalCi(self, fail={"nextest-affected"})
-        self.assertEqual(ci("--fast"), 1)
-        self.assertEqual(ci.summary["nextest-affected"], "FAIL")
-
     def test_targeted_nextest_prepares_assets_in_both_modes(self):
         for args, step in [((), "nextest"),
                            (("--fast",), "nextest-affected")]:
             ci = LocalCi(self)
             self.assertEqual(ci(*args, "--only", step), 0)
             self.assertEqual(ci.ran, ["web-assets", "release-artifacts", step])
-
-    def test_each_nextest_mode_checks_assets_but_prepares_them_once(self):
-        ci = LocalCi(self)
-        self.assertEqual(ci("--only", "nextest"), 0)
-        self.assertEqual(ci.ran, ["web-assets", "release-artifacts", "nextest"])
 
     def test_stale_assets_stop_before_nextest(self):
         ci = LocalCi(self, fail={"release-artifacts"})

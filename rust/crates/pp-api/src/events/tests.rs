@@ -99,12 +99,19 @@ impl Fixture {
         let mut db = self.database();
         let tx = db.transaction().unwrap();
         let payload = json!({ "pad": "x".repeat(payload_bytes) }).to_string();
-        for id in ids {
-            tx.execute(
+        {
+            let mut insert = tx.prepare(
                 "INSERT INTO domain_events(tenant,event_type,schema_version,aggregate_type,aggregate_id,aggregate_version,operation_id,payload_json,occurred_at) VALUES('default','checkoff.progress_changed',1,'build',?1,NULL,?2,?3,0)",
-                rusqlite::params![id.to_string(), format!("{id:032x}"), payload],
-            )
-            .unwrap();
+            ).unwrap();
+            for id in ids {
+                insert
+                    .execute(rusqlite::params![
+                        id.to_string(),
+                        format!("{id:032x}"),
+                        payload
+                    ])
+                    .unwrap();
+            }
         }
         tx.commit().unwrap();
         self.poke();
@@ -373,8 +380,9 @@ async fn domain_events_slow_consumer_is_disconnected_and_frees_its_slot() {
     let mut head = [0u8; 12];
     slow.read_exact(&mut head).await.unwrap();
     assert_eq!(&head, b"HTTP/1.1 200");
-    let started = Instant::now();
     fixture.record(1..4000, 2000);
+    // The stream cannot run on this thread while the fixture is writing rows.
+    let started = Instant::now();
     let mut state = fixture.stream_state();
     while state.queue_capacity != Some(0) && !state.overflowed {
         assert!(

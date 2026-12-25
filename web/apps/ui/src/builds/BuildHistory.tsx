@@ -3,7 +3,7 @@ import { useInfiniteQuery, useMutation, useQueryClient } from "@tanstack/react-q
 import { useEffect, useId, useRef, useState, type KeyboardEvent, type RefObject } from "react";
 import { Link, useNavigate, useOutletContext } from "react-router";
 import { CoreError, RedirectedRead, RedirectedWrite } from "../core/client";
-import { PLAN_NETWORK, usePlanHold } from "../core/planNetwork";
+import { usePlanSaving } from "../core/planSaves";
 import { rereadBuild } from "../core/reread";
 import { readCore, writeCore } from "../core/rust";
 import { LeftScreen, useHere, whileHere } from "../core/whileHere";
@@ -203,12 +203,12 @@ function HistoryTable({
               tabIndex={-1}
               onKeyDown={(event) => onKeyDown(event, entry)}
             >
-              <td>{dateText(entry.at)}</td>
+              <td data-label="When">{dateText(entry.at)}</td>
               <th scope="row">
                 {TYPE_WORDS[entry.type]}
                 <span className="pp-fact-detail">{entry.summary}</span>
               </th>
-              <td>{ACTOR_WORDS[entry.actor]}</td>
+              <td data-label="By">{ACTOR_WORDS[entry.actor]}</td>
               <td>
                 <UndoCell
                   entry={entry}
@@ -241,9 +241,15 @@ function useRestore(id: number) {
     if (!restore) {
       const key = newKey();
       // The base and draft the restore names are read now, not from an older screen. The read is
-      // this press's own, so nothing that reads the Plan again can end it.
+      // this press's own, so nothing that reads the Plan again can end it. A failed one ends the
+      // press: its next try could wait for a hidden window, and restore over a later draft.
       const plan = await client
-        .fetchQuery({ ...planQuery(id), queryKey: ["restore-plan", id, key], gcTime: 0 })
+        .fetchQuery({
+          ...planQuery(id),
+          queryKey: ["restore-plan", id, key],
+          gcTime: 0,
+          retry: false,
+        })
         .catch((error: Error) => {
           // A missing Build still answers 404, so the tab shows Not found.
           throw error instanceof CoreError ? error : new PlanReadError(error);
@@ -263,7 +269,6 @@ function useRestore(id: number) {
     return writeCore("restoreSnapshotAsDraft", snapshot, restore.body, restore.key);
   };
   const mutation = useMutation({
-    ...PLAN_NETWORK,
     ...whileHere(here, send, shouldRetryRestoreDraft),
     onSuccess: (workspace, entry) => {
       pending.current.delete(entry.link.id);
@@ -331,7 +336,7 @@ export function BuildHistory() {
   );
   const restoreMessage = useRef<HTMLDivElement>(null);
   const { mutation: restore, start: startRestore, closed } = useRestore(id);
-  const restoreOff = usePlanHold("Restore as draft");
+  const restoreOff = usePlanSaving("Restore as draft");
   // A refused restore leaves the button in place, so focus moves to what happened.
   useEffect(() => {
     if (restore.isError || closed) restoreMessage.current?.focus();
@@ -401,7 +406,11 @@ export function BuildHistory() {
       )}
       empty={{
         message: HISTORY_EMPTY,
-        action: <Link to={`/builds/${id}/plan`} className="pp-link">Open Plan</Link>,
+        action: (
+          <Link to={`/builds/${id}/plan`} className="pp-link">
+            Open Plan
+          </Link>
+        ),
       }}
     />
   );

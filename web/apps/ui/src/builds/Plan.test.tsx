@@ -447,7 +447,9 @@ describe("Plan refresh after Source changes", () => {
     click("Refresh from Sources");
     await screen.findByText(/^The core could not confirm refresh\./);
     // Signing in loads the app afresh, without the request that could be checked.
-    expect(screen.getByText(/After you sign in, the Plan tab shows the refreshed draft/)).toBeTruthy();
+    expect(
+      screen.getByText(/After you sign in, the Plan tab shows the refreshed draft/),
+    ).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Check refresh" })).toBeNull();
     expect(screen.queryByText(/^Refresh refused/)).toBeNull();
     expect(screen.getByText(/this change may not be saved/)).toBeTruthy();
@@ -1566,7 +1568,7 @@ describe("UI6-02 Accept gate", () => {
     expect(within(gate).getByText("Plate 1 on Voron 2.4 is cleared (3 units)")).toBeTruthy();
     expect(
       within(gate).getByText(
-        "The Plan's units change, so Accept clears these Plates. Laying Plates out again is not available in this UI yet.",
+        "The Plan's units change, so Accept clears these Plates. Then use Prepare Plates on Production to lay out the units left to print.",
       ),
     ).toBeTruthy();
     expect(within(gate).getByText(/Spoolman is off/)).toBeTruthy();
@@ -2607,10 +2609,11 @@ describe("GRE-2549 a Plan field that is not saved when the session ends", () => 
     await screen.findByRole("heading", { name: "Library" });
     await endSession();
     const said = (await screen.findByText(/^You were signed out\./)).closest("[role=alert]")!;
-    expect(within(said as HTMLElement).getAllByRole("listitem").map((li) => li.textContent)).toEqual([
-      "Name: (blank)",
-      "Customer: Acme Tools",
-    ]);
+    expect(
+      within(said as HTMLElement)
+        .getAllByRole("listitem")
+        .map((li) => li.textContent),
+    ).toEqual(["Name: (blank)", "Customer: Acme Tools"]);
     expect(writes(fetchMock)).toEqual([]);
   });
 
@@ -3025,9 +3028,11 @@ describe("GRE-2505 Accept belongs to the draft and the gate it was pressed in", 
     await act(() => vi.advanceTimersByTimeAsync(ACCEPT_ANSWER_MS));
     vi.useRealTimers();
     expect(held).toHaveLength(3);
-    expect(within(gate).getAllByRole("alert").map((alert) => alert.textContent)).not.toContainEqual(
-      expect.stringMatching(/not known|could not confirm/),
-    );
+    expect(
+      within(gate)
+        .getAllByRole("alert")
+        .map((alert) => alert.textContent),
+    ).not.toContainEqual(expect.stringMatching(/not known|could not confirm/));
     await pressAccept(gate);
     await waitFor(() => expect(held).toHaveLength(4));
     const sent = writes(fetchMock).filter(({ path }) => path === APPLY);
@@ -3218,70 +3223,63 @@ describe("GRE-2505 Accept belongs to the draft and the gate it was pressed in", 
     });
   });
 
-  /** Presses Accept while the browser has no network, and cancels before it is back. */
-  const acceptOffline = async (gate: HTMLElement) => {
+  it("sends an Accept at once while the browser reports no network, and never later", async () => {
+    const { fetchMock, held } = holding(APPLY);
+    renderAt(fetchMock);
+    const gate = await openGate();
     await within(gate).findByText(/saves a snapshot/);
     onlineManager.setOnline(false);
     try {
       await pressAccept(gate);
-      await settled();
-      leaving[0]![1](gate);
+      await waitFor(() => expect(held).toHaveLength(1));
+      held[0]!.land(problem(409, "draft_changed"));
+      await within(gate).findByText(/draft changed/i);
     } finally {
       act(() => onlineManager.setOnline(true));
     }
     await settled();
-  };
-
-  it("forgets an Accept that waited for the network until it was cancelled", async () => {
-    let version = 1;
-    const { fetchMock, held } = holding(APPLY, { preview: () => json(preview(version)) });
-    renderAt(fetchMock);
-    await acceptOffline(await openGate());
-    expect(writes(fetchMock)).toHaveLength(0);
-    version = 2;
-    const gate = await openGate();
-    await within(gate).findByText(/saves a snapshot/);
-    expect(within(gate).queryByRole("alert")).toBeNull();
-    await pressAccept(gate);
-    await waitFor(() => expect(held).toHaveLength(1));
-    expect(writes(fetchMock)[0]!.body.expected_header_version).toBe(2);
-  });
-
-  it("keeps the request of a lost answer when sending it again waited until it was cancelled", async () => {
-    const { fetchMock, held, gate } = await reopened(leaving[0]![1]);
-    held[0]!.lose();
-    await within(gate).findByText(/could not confirm whether Accept went through/);
-    await acceptOffline(gate);
     expect(writes(fetchMock)).toHaveLength(1);
-    const next = await openGate();
-    await within(next).findByText(/could not confirm whether Accept went through/);
-    await pressAccept(next);
-    await waitFor(() => expect(held).toHaveLength(2));
-    const [first, again] = writes(fetchMock);
-    expect(again).toEqual(first);
   });
 
   it("keeps the request of a lost answer whose own retry waited until it was cancelled", async () => {
     const { fetchMock, held } = holding(APPLY);
-    renderAt(fetchMock);
+    const client = renderAt(fetchMock);
+    const { mutations } = client.getDefaultOptions();
+    client.setDefaultOptions({ mutations: { ...mutations, retryDelay: 100 } });
     const first = await openGate();
     await pressAccept(first);
     await waitFor(() => expect(held).toHaveLength(1));
-    onlineManager.setOnline(false);
-    try {
-      held[0]!.lose();
-      await settled();
-      leaving[0]![1](first);
-    } finally {
-      act(() => onlineManager.setOnline(true));
-    }
+    held[0]!.lose();
     await settled();
+    leaving[0]![1](first);
+    await act(() => new Promise((done) => setTimeout(done, 150)));
+    expect(held).toHaveLength(1);
     const gate = await openGate();
     await within(gate).findByText(/could not confirm whether Accept went through/);
     await pressAccept(gate);
     await waitFor(() => expect(held).toHaveLength(2));
     const [sent, again] = writes(fetchMock);
     expect(again).toEqual(sent);
+  });
+
+  it("sends no Accept once a hidden window is back that the core did not get before (GRE-2544)", async () => {
+    const { fetchMock, held } = holding(APPLY);
+    renderAt(fetchMock);
+    const gate = await openGate();
+    await pressAccept(gate);
+    await waitFor(() => expect(held).toHaveLength(1));
+    focusManager.setFocused(false);
+    try {
+      for (const tries of [1, 2, 3]) {
+        await waitFor(() => expect(held).toHaveLength(tries));
+        held[tries - 1]!.lose();
+      }
+      await within(gate).findByText(/could not confirm whether Accept went through/);
+    } finally {
+      act(() => focusManager.setFocused(undefined));
+    }
+    await settled();
+    expect(held).toHaveLength(3);
   });
 
   it("reads the preview again when a refusal comes during the reopened gate's first read", async () => {
@@ -4683,7 +4681,7 @@ describe("GRE-2506 an edit that is not saved is named until the user saves it or
   );
 
   it("names a refused quantity while a later save is still running (GRE-2572)", async () => {
-    const { fetchMock: inner, change, answer, waiting: saving } = replacing();
+    const { fetchMock: inner, saves, change, answer, waiting: saving } = replacing();
     const { fetchMock, hold, release } = slowReads(inner);
     renderAt(fetchMock);
     await edit(GEARS, "7");
@@ -4694,7 +4692,11 @@ describe("GRE-2506 an edit that is not saved is named until the user saves it or
     answer();
     await screen.findByText(/^Saving to the draft\. Not saved: .*quantity: 7\.$/);
     release();
-    await screen.findByText(/^Not saved: .*quantity: 7\. Enter again what you still need\.$/);
+    // Customer waited behind it, so it is not sent either.
+    await screen.findByText(
+      /^Not saved: The draft changed .+ Not saved: .*quantity: 7; Customer: Acme2\.$/,
+    );
+    expect(saves).toHaveLength(1);
   });
 
   it("does not send a quantity over one that came with the answer to the save before (GRE-2572)", async () => {
@@ -4831,8 +4833,8 @@ describe("GRE-2506 an edit that is not saved is named until the user saves it or
       try {
         await act(async () => fail!());
         await act(() => new Promise((done) => setTimeout(done, 20)));
-        // The refresh that Customer waits for goes on, and no other one takes its place.
-        expect(waiting()).toBe(1);
+        // The read that Customer waits for goes on. The tab's own refresh runs beside it.
+        expect(waiting()).toBe(2);
         await act(async () => release());
       } finally {
         act(() => onlineManager.setOnline(true));
@@ -4849,7 +4851,7 @@ describe("GRE-2506 an edit that is not saved is named until the user saves it or
     ["the network, and an Accept fails after that", true],
     ["the window, and an Accept fails after that", true],
   ])(
-    "sends an edit that waits for a refresh which failed without %s (GRE-2573)",
+    "does not send an edit that waits for a refresh which failed without %s, until Enter (GRE-2573, GRE-2544)",
     async (away, hasAccept) => {
       const { fetchMock: inner, now, saves, answer, waiting: saving } = replacing();
       let isDown = false;
@@ -4866,8 +4868,7 @@ describe("GRE-2506 an edit that is not saved is named until the user saves it or
             leave: () => focusManager.setFocused(false),
             back: () => focusManager.setFocused(true),
           };
-      const queryClient = renderAt(fetchMock);
-      const plan = () => queryClient.getQueryState(["core", "plan", 2]);
+      renderAt(fetchMock);
       try {
         if (hasAccept) {
           const gate = await openGate();
@@ -4881,14 +4882,18 @@ describe("GRE-2506 an edit that is not saved is named until the user saves it or
         await waitFor(() => expect(saving()).toBe(1));
         await edit("Customer", "Acme2");
         isDown = true;
-        await act(async () => answer());
-        await waitFor(() => expect(plan()?.fetchFailureCount).toBeGreaterThan(0));
         act(manager.leave);
-        await waitFor(() => expect(plan()?.fetchStatus).toBe("paused"), { timeout: 3000 });
+        await act(async () => answer());
+        // The first save landed. What the Plan holds now is not known, so nothing else goes out.
+        await screen.findByText(/Not saved: Customer: Acme2\./);
+        expect(field("Customer").readOnly).toBe(true);
         isDown = false;
         act(manager.back);
         await act(async () => fail?.());
-        await waitFor(() => expect(saves).toHaveLength(2));
+        await waitFor(() => expect(field("Customer").readOnly).toBe(false), { timeout: 3000 });
+        expect(saves).toHaveLength(1);
+        expect(field("Customer").value).toBe("Acme2");
+        fireEvent.keyDown(field("Customer"), { key: "Enter" });
         await waitFor(() => expect(now).toMatchObject({ gear: 7, customer: "Acme2" }));
       } finally {
         act(() => {
@@ -5023,7 +5028,9 @@ describe("GRE-2506 an edit that is not saved is named until the user saves it or
           after,
           fields: ["quantity_override"],
         };
-        return json("gear" in theirs ? { ...read, diff: { ...read.diff, changed: [change] } } : read);
+        return json(
+          "gear" in theirs ? { ...read, diff: { ...read.diff, changed: [change] } } : read,
+        );
       }) as unknown as typeof inner;
       renderAt(fetchMock);
       const gate = await openGate();
@@ -5575,26 +5582,30 @@ describe("GRE-1183 rapid Plan edits stay draft-only through every failure", () =
     fireEvent.keyDown(quantity, { key: "Enter" });
     fireEvent.click(bracketBox);
 
-    await waitFor(() => expect(commits).toHaveLength(2));
-    await screen.findByText(/^Not saved: stl\/bracket\.stl quantity: 5\./);
-    // The lost save committed once, so the box keeps it; the later click stays too.
+    await screen.findByText(
+      /^Not saved: The draft changed .+ Not saved: stl\/bracket\.stl quantity: 5; stl\/bracket\.stl: Exclude\.$/,
+    );
+    // The lost save committed once, so the box keeps it. The click behind the refusal did not go out.
+    expect(commits).toHaveLength(1);
     expect(gearBox.checked).toBe(true);
-    expect(bracketBox.checked).toBe(false);
+    expect(bracketBox.checked).toBe(true);
     // The refused quantity stays typed, and Enter sends it again against the newer draft.
     expect(quantity.value).toBe("5");
     fireEvent.keyDown(quantity, { key: "Enter" });
+    await waitFor(() => expect(commits).toHaveLength(2));
+    fireEvent.click(bracketBox);
     await waitFor(() => expect(commits).toHaveLength(3));
     await screen.findByText("Saved to the draft. The Build changes only when you accept.");
 
     const sent = writes(fetchMock);
     // Only draft autosave: no publishing Save, Accept, abandon or recompute.
     expect(sent.every((w) => w.path === "/api/v2/plans/2/drafts/save")).toBe(true);
-    const [lost, resend, refused, toggle, again] = sent;
+    const [lost, resend, refused, again, toggle] = sent;
     expect(sent).toHaveLength(5);
     expect(resend).toEqual(lost);
     expect(refused!.key).not.toBe(lost!.key);
     expect(again!.key).not.toBe(refused!.key);
-    expect(commits).toEqual([lost!.key, toggle!.key, again!.key]);
+    expect(commits).toEqual([lost!.key, again!.key, toggle!.key]);
     // Each write names the draft the previous answer or refetch left.
     expect(sent.map((w) => w.body.expected_draft.lifecycle_version)).toEqual([2, 2, 3, 4, 5]);
     expect(sent.map((w) => w.body.expected_draft.snapshot_digest)).toEqual(
@@ -5605,8 +5616,8 @@ describe("GRE-1183 rapid Plan edits stay draft-only through every failure", () =
       [{ kind: "set_included", target: target("gear.stl"), value: true }],
       [{ kind: "set_included", target: target("gear.stl"), value: true }],
       [{ kind: "set_quantity_override", target: target("bracket.stl"), value: 5 }],
-      [{ kind: "set_included", target: target("bracket.stl"), value: false }],
       [{ kind: "set_quantity_override", target: target("bracket.stl"), value: 5 }],
+      [{ kind: "set_included", target: target("bracket.stl"), value: false }],
     ]);
     // The same draft and Parts remain, with every edit and the other window's save.
     const plan = client.getQueryData<{ draft: { workspace: DraftWorkspace } }>(["core", "plan", 2]);
@@ -6047,7 +6058,7 @@ describe("GRE-1183 rapid Plan edits stay draft-only through every failure", () =
     expect(name.value).toBe("Bracket kit v3");
   });
 
-  it("lets the core refuse a queued write that names the cached draft after a failed refetch", async () => {
+  it("sends no queued write after a failed refetch, and names it", async () => {
     let lifecycle = 2;
     let gear = false;
     let bracket: number | null = null;
@@ -6100,9 +6111,11 @@ describe("GRE-1183 rapid Plan edits stay draft-only through every failure", () =
     fireEvent.click(gearBox);
     fireEvent.change(quantity, { target: { value: "5" } });
     fireEvent.keyDown(quantity, { key: "Enter" });
-    await waitFor(() => expect(writes(fetchMock)).toHaveLength(2));
-    await screen.findByText(/^Not saved: The draft changed somewhere else/);
-    expect(writes(fetchMock).map((w) => w.body.expected_draft.lifecycle_version)).toEqual([2, 2]);
+    await screen.findByText(
+      /^Not saved: The draft changed .+ Not saved: stl\/gear\.stl: Include; stl\/bracket\.stl quantity: 5\./,
+    );
+    expect(writes(fetchMock)).toHaveLength(1);
+    expect(quantity.readOnly).toBe(true);
     expect(gear).toBe(false);
     expect(bracket).toBe(null);
     expect(lifecycle).toBe(3);

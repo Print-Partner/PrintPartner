@@ -4,12 +4,74 @@ import {
   RedirectedRead,
   RedirectedWrite,
   checkCoreHealth,
+  endRequests,
+  endSession,
   fetchCore,
   onUnauthorized,
 } from "./client";
 
 afterEach(() => {
   vi.unstubAllGlobals();
+  endRequests(false);
+});
+
+describe("endSession", () => {
+  /** A core that answers when the test says so: `sent` lists each request with what settles it. */
+  function heldCore() {
+    const sent: { path: string; answer: (status: number) => void; lose: () => void }[] = [];
+    const hold = (path: string) =>
+      new Promise<Response>((resolve, reject) => {
+        const answer = (status: number) => resolve(new Response("{}", { status }));
+        sent.push({ path, answer, lose: () => reject(new TypeError("Failed to fetch")) });
+      });
+    vi.stubGlobal("fetch", vi.fn(hold));
+    return { sent, paths: () => sent.map(({ path }) => path) };
+  }
+  const POST = { method: "POST" };
+  const signOut = () => endSession(() => fetchCore("/auth/logout", POST));
+  const revoke = () => endSession(() => fetchCore("/settings/devices/d-1", { method: "DELETE" }));
+  const write = () => fetchCore("/api/v2/plans", POST);
+  const NOT_SENT = { status: 0, sent: false };
+
+  it("keeps the page from writing when a sign-out was lost and the next one is refused", async () => {
+    const { sent, paths } = heldCore();
+    const first = expect(signOut()).rejects.toThrow("Failed to fetch");
+    sent[0]!.lose();
+    await first;
+    const second = expect(signOut()).rejects.toMatchObject({ status: 403 });
+    sent[1]!.answer(403);
+    await second;
+    await expect(write()).rejects.toMatchObject(NOT_SENT);
+    expect(paths()).toEqual(["/auth/logout", "/auth/logout"]);
+  });
+
+  it("sends two sign-outs at once, and a write waits for both", async () => {
+    const { sent, paths } = heldCore();
+    const first = expect(signOut()).rejects.toThrow("Failed to fetch");
+    const second = expect(revoke()).rejects.toMatchObject({ status: 404 });
+    const waiting = expect(write()).rejects.toMatchObject(NOT_SENT);
+    expect(paths()).toEqual(["/auth/logout", "/settings/devices/d-1"]);
+    sent[1]!.answer(404);
+    await second;
+    const later = expect(write()).rejects.toMatchObject(NOT_SENT);
+    sent[0]!.lose();
+    await Promise.all([first, waiting, later]);
+    expect(paths()).toHaveLength(2);
+  });
+
+  it("sends a request that changes nothing, whatever its method, as it does a read", async () => {
+    const { sent, paths } = heldCore();
+    const ask = () => fetchCore("/api/v2/preview", POST, { asks: true });
+    const first = expect(signOut()).rejects.toThrow("Failed to fetch");
+    const during = ask();
+    expect(paths()).toEqual(["/auth/logout", "/api/v2/preview"]);
+    sent[0]!.lose();
+    await first;
+    const after = ask();
+    sent[1]!.answer(200);
+    sent[2]!.answer(200);
+    expect((await Promise.all([during, after])).map(({ status }) => status)).toEqual([200, 200]);
+  });
 });
 
 describe("fetchCore", () => {

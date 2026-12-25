@@ -13,12 +13,15 @@ import { createPath, RouterProvider, type createBrowserRouter } from "react-rout
 import { isAuthPath, signInFor } from "./auth/next";
 import {
   endRequests,
+  notSent,
   onUnauthorized,
   onWritten,
   RedirectedRead,
   RedirectedWrite,
   requestsEnded,
   signedOut,
+  signOutInDoubt,
+  writesStopped,
 } from "./core/client";
 import { hasUnsaved, OffScreenEdits } from "./builds/unsavedEdits";
 import { editsOf, keepsEdits, writeOf } from "./core/keepEdits";
@@ -67,13 +70,44 @@ function keepLostAnswer<T extends MutationOptionsAny>(options: T, lostEdits: Los
       for (const [edit] of edits(write)) lostEdits.delete(edit);
       return answer;
     } catch (error) {
-      if (lost && signedOut(error)) throw lost;
+      if (lost && (signedOut(error) || notSent(error))) throw lost;
       if (error instanceof Error && resendable(error)) keep(write, error);
       else lostAnswers.delete(writeOf(meta, write));
       throw error;
     }
   };
   return { ...options, mutationFn };
+}
+
+/** How long after its first try a write may be sent again. Later, the user has moved on. */
+const RETRY_WITHIN_MS = 30_000;
+
+/**
+ * Retries a write by itself. TanStack Query holds a retry while the window is hidden, so a change
+ * could go out long after it was pressed, once the user is back. This one goes when it is due, or
+ * the write fails, as it does when the computer slept during a try or between two.
+ */
+function retryOnTime<T extends MutationOptionsAny>(
+  options: T,
+  mayRetry: (failures: number, error: Error) => boolean,
+) {
+  const { mutationFn: send, retryDelay = (failures: number) => 1000 * 2 ** failures } = options;
+  if (!send) return options;
+  const mutationFn: typeof send = async (variables, context) => {
+    const began = Date.now();
+    for (let failures = 0; ; failures += 1) {
+      try {
+        return await send(variables, context);
+      } catch (thrown) {
+        const error = thrown as Error;
+        if (!mayRetry(failures, error)) throw error;
+        const delay = typeof retryDelay === "function" ? retryDelay(failures, error) : retryDelay;
+        await new Promise((done) => setTimeout(done, delay));
+        if (Date.now() > began + RETRY_WITHIN_MS) throw error;
+      }
+    }
+  };
+  return { ...options, mutationFn, retry: false };
 }
 
 class AppQueryClient extends QueryClient {
@@ -140,25 +174,21 @@ class AppQueryClient extends QueryClient {
     const sent = keepLostAnswer(merged, this.#lostEdits);
     const retry = merged.retry;
     if (!retry) return sent;
-    return {
-      ...sent,
-      retry: (failures: number, error: Error) =>
+    return retryOnTime(
+      sent,
+      (failures, error) =>
         !(error instanceof RedirectedWrite) &&
-        !requestsEnded() &&
+        !writesStopped() &&
         (typeof retry === "function" ? retry(failures, error) : retry === true || failures < retry),
-    };
+    );
   }
 
   /**
-   * The base class lets no read go on, once the network or the window is back, until every held
-   * write is done. A Plan edit can be held for a refresh of the Plan that is itself waiting to go
-   * on, and then neither would. `rereadOpen` sees to a read that a write overtakes.
-   *
-   * The base class also does nothing here while the browser is offline, so a retry that a hidden
-   * window paused would wait for the network. What the Plan tab holds (`PLAN_NETWORK`) stays held.
+   * The base class lets no read go on, once the network or the window is back, until every paused
+   * write is done. `rereadOpen` sees to a read that a write overtakes. Only a write that waits for
+   * its turn is paused here, and the one before it starts it.
    */
   override resumePausedMutations(): Promise<unknown> {
-    void this.getMutationCache().resumePausedMutations();
     return Promise.resolve();
   }
 }
@@ -238,7 +268,7 @@ function useSignInOnUnauthorized(router: AppRouter, queryClient: QueryClient) {
       const signingIn = isAuthPath(location.pathname);
       if (kept && !left) keptPage.set({ ...kept, signIn: signInFor(location) });
       else if (kept) leaveTo(signingIn ? createPath(location) : signInFor(location));
-      else if (requestsEnded() && !signingIn) leaveTo(createPath(location));
+      else if ((requestsEnded() || (left && signOutInDoubt())) && !signingIn) leaveTo(createPath(location));
       else if (left) forgetTyped();
     });
     return () => {

@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useId, useMemo, useState } from "react";
 import { useNavigate } from "react-router";
-import { endRequests } from "../core/client";
+import { endSession, SENDS_NOTHING, signOutInDoubt } from "../core/client";
 import {
   createPairingCode,
   type Device,
@@ -9,7 +9,7 @@ import {
   type PairingCode,
   revokeDevice,
 } from "../core/devices";
-import { usePlanHold } from "../core/planNetwork";
+import { usePlanSaving } from "../core/planSaves";
 import { reason, resendable } from "../core/writes";
 import { Dialog } from "../frame/Dialog";
 import { OFFLINE_REASON, useConnection } from "../frame/connection";
@@ -170,7 +170,7 @@ function ConfirmSignOut({ busy, problem, onConfirm, onClose }: {
   onClose: () => void;
 }) {
   // Signing out drops the Plan cache, and with it an edit the Plan tab still holds.
-  const off = usePlanHold("Revoke");
+  const off = usePlanSaving("Revoke");
   const offId = useId();
   return (
     <Dialog title="Revoke this device?" onClose={onClose}>
@@ -195,21 +195,29 @@ function useRevoke(onRevoked: (device: Device) => void) {
   const client = useQueryClient();
   const navigate = useNavigate();
   return useMutation({
-    mutationFn: (device: Device) => revokeDevice(device.id),
+    mutationFn: (device: Device) => {
+      const send = () => revokeDevice(device.id);
+      return device.current ? endSession(send) : send();
+    },
     onSuccess: async (_answer, device) => {
       if (!device.current) {
         onRevoked(device);
         await client.invalidateQueries({ queryKey: devicesQuery.queryKey });
         return;
       }
-      // This browser's session is gone: start sign-in over with nothing cached. A save or retry
-      // that still waits must not reach whoever signs in next.
-      endRequests(true);
+      // This browser's session is gone: start sign-in over with nothing cached.
       await navigate(SIGN_IN, { replace: true, state: { signedOut: true } });
       client.removeQueries({ predicate: (query) => query.queryKey[0] !== "auth" });
       await client.invalidateQueries({ queryKey: ["auth", "status"] });
     },
   });
+}
+
+function notRevoked(error: Error, device: Device): string {
+  const stopped = signOutInDoubt();
+  // A refusal of the second try to revoke this device does not say what became of the first.
+  if (!resendable(error) && !(device.current && stopped)) return `The device was not revoked: ${why(error)}.`;
+  return `Whether the device was revoked is not confirmed: ${why(error)}.${stopped ? ` ${SENDS_NOTHING}` : ""}`;
 }
 
 /** Settings -> Sharing and devices: pair a new device and revoke signed-in ones. */
@@ -226,11 +234,7 @@ export function DevicesSection() {
     if (device.current) setConfirming(device);
     else revoke.mutate(device);
   };
-  const failure = revoke.isError
-    ? resendable(revoke.error)
-      ? `Whether the device was revoked is not confirmed: ${why(revoke.error)}.`
-      : `The device was not revoked: ${why(revoke.error)}.`
-    : null;
+  const failure = revoke.isError ? notRevoked(revoke.error, revoke.variables) : null;
   return (
     <>
       <p>

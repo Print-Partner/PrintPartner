@@ -2,7 +2,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { NavLink, Outlet, useLocation, useNavigate } from "react-router";
 import { SIGN_IN } from "../auth/next";
-import { endRequests } from "../core/client";
+import { endSession, SENDS_NOTHING, signOutInDoubt } from "../core/client";
 import { writeCore } from "../core/rust";
 import { PrinterStreamProvider } from "../farm/printerStream";
 import { PulseLine } from "../farm/PulseLine";
@@ -28,7 +28,8 @@ function ConnectionLine() {
  * Ends the session and opens the sign-in screen in place of this page, so Back does not
  * return to it. Cached reads are then dropped, so no earlier page shows signed-in
  * content; the sign-in screen's own status read stays. A failed sign-out says so and
- * stays here, since the session may still be valid.
+ * stays here, since the session may still be valid. If it may have ended, this page sends no
+ * more writes (`endSession`).
  */
 function SignOutButton() {
   const navigate = useNavigate();
@@ -40,10 +41,8 @@ function SignOutButton() {
     if (busy) return;
     setBusy(true);
     setFailed(false);
-    writeCore("signOut", {})
+    endSession(() => writeCore("signOut", {}))
       .then(async () => {
-        // A save or retry that still waits must not reach whoever signs in next.
-        endRequests(true);
         await navigate(SIGN_IN, { replace: true, state: { signedOut: true } });
         queryClient.removeQueries({ predicate: (query) => query.queryKey[0] !== "auth" });
       })
@@ -65,7 +64,7 @@ function SignOutButton() {
       </button>
       {failed && (
         <p role="alert" className="pp-auth-problem">
-          Sign-out did not finish. Try again.
+          Sign-out did not finish. Try again.{signOutInDoubt() && ` ${SENDS_NOTHING}`}
         </p>
       )}
     </>

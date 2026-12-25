@@ -32,11 +32,44 @@ const managedPlateSchema = z.object({
   units: z.array(managedPlateUnitSchema),
 });
 
+/** The accepted Plan a layout is for. The core refuses one made for another. */
+const plateBasisSchema = z.object({
+  profile_id: z.number().int().positive(),
+  plan_version: z.number().int().positive(),
+  plan_revision_id: z.number().int().positive(),
+  plan_revision_digest: z.string(),
+  required_unit_mapping_digest: z.string(),
+});
+
+const platePrinterSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  model: z.string(),
+  // Not shown, but a new size is a new choice: what fits on the printer changes with it.
+  bed_width_um: z.number(),
+  bed_depth_um: z.number(),
+  bed_height_um: z.number(),
+  margin_um: z.number(),
+});
+
+const setupUnitSchema = z.object({
+  token: z.string(),
+  part_id: z.number().int(),
+  filename: z.string(),
+  source_directory: z.string(),
+  source_layer: z.string(),
+  role: z.string(),
+  completed: z.boolean(),
+});
+
 const plateWorkspaceSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("empty_plan") }),
   z.object({
     kind: z.literal("setup"),
+    basis: plateBasisSchema,
     expected_plate_revision_id: z.number().int().positive().nullable(),
+    printers: z.array(platePrinterSchema),
+    units: z.array(setupUnitSchema),
   }),
   z.object({
     kind: z.literal("ready"),
@@ -44,7 +77,7 @@ const plateWorkspaceSchema = z.discriminatedUnion("kind", [
     plate_revision_number: z.number().int().positive(),
     plates: z.array(managedPlateSchema),
     unplaced: z.array(z.unknown()),
-    unassigned: z.array(z.unknown()),
+    unassigned: z.array(z.object({ completed: z.boolean() })),
   }),
 ]);
 
@@ -73,8 +106,11 @@ const slicerDeliverySchema = z.object({
 
 export type ManagedPlateUnit = z.output<typeof managedPlateUnitSchema>;
 export type ManagedPlate = z.output<typeof managedPlateSchema>;
-type ManagedPlateWorkspace = z.output<typeof plateWorkspaceSchema>;
+export type ManagedPlateWorkspace = z.output<typeof plateWorkspaceSchema>;
 export type ReadyPlateWorkspace = Extract<ManagedPlateWorkspace, { kind: "ready" }>;
+export type SetupPlateWorkspace = Extract<ManagedPlateWorkspace, { kind: "setup" }>;
+export type SetupUnit = z.output<typeof setupUnitSchema>;
+export type PlatePrinter = z.output<typeof platePrinterSchema>;
 type SlicerInstance = z.output<typeof slicerInstanceSchema>;
 export type SlicerPicker = z.output<typeof slicerPickerSchema>;
 export type SlicerHandoffRequest = z.input<typeof slicerHandoffRequestSchema>;
@@ -118,6 +154,63 @@ export const managedPlatesQuery = (build: number) => ({
     readCheckedJson(`/api/v2/plans/${build}/plates`, plateWorkspaceSchema, signal),
   retry: shouldRetryCoreRead,
 });
+
+/** Prepare Plates stopped before its write, so the core has not changed anything. */
+export class NothingSent extends Error {}
+
+/** Reads the Plates once more, and throws `NothingSent` unless the choice on screen still stands. */
+export async function checkChoice(build: number, shown: SetupPlateWorkspace): Promise<void> {
+  let now: ManagedPlateWorkspace;
+  try {
+    now = await readCheckedJson(`/api/v2/plans/${build}/plates`, plateWorkspaceSchema);
+  } catch {
+    throw new NothingSent(
+      "No Plates were prepared, because Print Partner could not check whether this Build had changed. Nothing was sent to the core.",
+    );
+  }
+  if (now.kind !== "setup" || choiceKey(now) !== choiceKey(shown))
+    throw new NothingSent(
+      "No Plates were prepared, because something had changed since this choice was shown.",
+    );
+}
+
+/** The same text for two reads that leave the user the same choice to make. */
+export const choiceKey = ({
+  basis,
+  expected_plate_revision_id,
+  printers,
+  units,
+}: SetupPlateWorkspace) =>
+  JSON.stringify([
+    basis,
+    expected_plate_revision_id,
+    printers,
+    units.map(({ token, completed }) => [token, completed]),
+  ]);
+
+/**
+ * Lays the named units out on new Plates for the accepted Plan that `workspace` shows. The core
+ * refuses it when the Plan or its Plates have changed since, and answers a repeat with the
+ * Plates it made the first time. It does not see that a unit was printed or that a printer was
+ * changed, so `checkChoice` comes first. It sends nothing to a printer.
+ */
+export async function preparePlates(
+  build: number,
+  workspace: SetupPlateWorkspace,
+  printerOf: ReadonlyMap<string, string>,
+): Promise<ManagedPlateWorkspace> {
+  const path = `/api/v2/plans/${build}/plates/initialize`;
+  const response = await fetchCore(path, {
+    method: "POST",
+    headers: { accept: "application/json", "content-type": "application/json" },
+    body: JSON.stringify({
+      expected: workspace.basis,
+      expected_plate_revision_id: workspace.expected_plate_revision_id,
+      assignments: [...printerOf].map(([token, printer]) => ({ token, printer_id: printer })),
+    }),
+  });
+  return parseCoreJson(path, response, plateWorkspaceSchema);
+}
 
 export const slicerPickerQuery = () => ({
   queryKey: ["core", "slicer-instances"] as const,

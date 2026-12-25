@@ -139,12 +139,14 @@ esac
         return log.read_text().splitlines()
 
     def test_browser_uses_the_single_build_measured_by_web_assets(self):
+        manifest = self.root / "rust/bundle-manifest.json"
         for flags in ((), ("--fast",)):
             with self.subTest(flags=flags):
+                self.index.write_text("stale")
+                manifest.unlink(missing_ok=True)
                 self.assertEqual(self.calls(*flags, "--only", "web-assets,ui-package"),
                                  ["ci", "build", "lint", "test", "test:browser"])
-                manifest = json.loads((self.root / "rust/bundle-manifest.json").read_text())
-                self.assertEqual(manifest["replacement_frontend"],
+                self.assertEqual(json.loads(manifest.read_text())["replacement_frontend"],
                                  {"index.html": hashlib.sha256(b"fresh").hexdigest()})
 
     def test_standalone_or_skipped_assets_do_not_reuse_an_earlier_build(self):

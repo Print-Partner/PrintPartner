@@ -540,10 +540,9 @@ The [hosted web jobs](#web-job-selection) treat exit 77 from `test:browser` as a
 failure. The root `npm --prefix web run build` delegates to the UI workspace,
 so running it before the manifest generator would build the UI twice.
 
-The desktop does not ship `apps/ui`, so `rust/bundle-manifest.json` does not
-measure it. You can run these commands after building the manifest; Vitest's
-cache in `apps/ui/node_modules/.vite` and `apps/ui/dist` leave the Rust launch
-tests passing.
+The desktop ships `web/apps/ui/dist`. The manifest records a hash for every
+file in that directory. Vitest writes its cache under `node_modules/.vite`,
+outside the measured build.
 
 `THIRD_PARTY_NOTICES.md` lists the direct runtime dependencies of every
 workspace in `web/package.json`, including this one. After changing a

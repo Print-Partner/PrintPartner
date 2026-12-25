@@ -582,6 +582,11 @@ applies to every file in this package. It fails:
   `@print-partner/contracts`, `@print-partner/domain`, `@print-partner/server`
   and `@print-partner/web`.
 
+Production modules cannot import or re-export `*.test.*`, `*.spec.*` or
+`*.test-utils` modules, files under `test/` or `src/test/`, or the Vitest setup
+files `testSetup.ts` and `testSockets.ts`. The rule checks literal paths,
+including dynamic imports, with or without a file extension.
+
 `test/boundary.test.ts` plants each of those imports and expects the rule to
 fail it. Do not add `paths` or Vite aliases that point outside this package.
 

@@ -514,6 +514,10 @@ Run `just ci --only web-assets,ui-package` to install dependencies and check
 `web/apps/ui`. The browser tests serve the files that `web-assets` measured.
 The independent freshness check before nextest still runs when nextest is selected.
 
+The [UI import rule](../../web/apps/ui/README.md#import-boundary) keeps tests and
+their helpers out of production code. This lets CI skip Rust jobs for changes
+limited to test files without missing a change to the bundled UI.
+
 With dependencies installed, `just ci --only ui-package` runs these commands.
 The build includes the typecheck. The same commands run if `web-assets` failed
 or was skipped. A failed step still fails the overall run.

@@ -214,9 +214,21 @@ export const signOutInDoubt = () => inDoubt;
 export const SENDS_NOTHING =
   "This page now saves and sends nothing. To keep working here, reload it.";
 
+/** How long an answer to a sign-out may take before it counts as lost. */
+export const SIGN_OUT_ANSWER_MS = 15_000;
+
+function inTime<T>(answer: Promise<T>): Promise<T> {
+  let timer: ReturnType<typeof setTimeout>;
+  const late = new Promise<never>((_, reject) => {
+    const error = new Error("The core did not answer in time");
+    timer = setTimeout(() => reject(error), SIGN_OUT_ANSWER_MS);
+  });
+  return Promise.race([answer, late]).finally(() => clearTimeout(timer));
+}
+
 /**
  * Sends what ends this page's session: **Sign out**, or revoking this device. Writes wait for its
- * answer. A lost answer does not say whether the session ended, and the user can sign in from
+ * answer, up to `SIGN_OUT_ANSWER_MS`. A lost answer does not say whether the session ended, and the user can sign in from
  * another tab next, so this page then sends no write until it is loaded afresh. Reads still go
  * out: the first 401 to one tells that the session did end. The sign-out can be sent again, but a
  * refusal of that one says nothing about the first, so the doubt stays.
@@ -225,7 +237,7 @@ export async function endSession<T>(send: () => Promise<T>): Promise<T> {
   isEnding = true;
   let answer: Promise<T>;
   try {
-    answer = send();
+    answer = inTime(send());
   } finally {
     isEnding = false;
   }

@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import {
   CoreError,
   RedirectedRead,
@@ -8,6 +8,7 @@ import {
   endSession,
   fetchCore,
   onUnauthorized,
+  SIGN_OUT_ANSWER_MS,
 } from "./client";
 
 afterEach(() => {
@@ -57,6 +58,21 @@ describe("endSession", () => {
     sent[0]!.lose();
     await Promise.all([first, waiting, later]);
     expect(paths()).toHaveLength(2);
+  });
+
+  it("stops waiting for an answer that never ends, and then sends no write", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    onTestFinished(() => void vi.useRealTimers());
+    const { sent, paths } = heldCore();
+    const silent = expect(signOut()).rejects.toThrow("did not answer in time");
+    const waiting = expect(write()).rejects.toMatchObject(NOT_SENT);
+    await vi.advanceTimersByTimeAsync(SIGN_OUT_ANSWER_MS);
+    await Promise.all([silent, waiting]);
+    // The user can still try again.
+    const again = signOut();
+    sent[1]!.answer(200);
+    expect((await again).status).toBe(200);
+    expect(paths()).toEqual(["/auth/logout", "/auth/logout"]);
   });
 
   it("sends a request that changes nothing, whatever its method, as it does a read", async () => {

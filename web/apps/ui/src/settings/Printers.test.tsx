@@ -499,6 +499,23 @@ describe("Editing a printer", () => {
     expect(writes.at(-1)).toEqual(["PATCH /api/v2/integrations/i-1", { base_url: first }]);
   });
 
+  it("sends a stored 0 mm side again after a save with no answer, and shows why the core refuses it", async () => {
+    let lost = true;
+    const { writes, dialog } = await openEdit({
+      [ONE]: () => json({ ...NO_HEIGHT, bed_width_mm: 0 }),
+      "PATCH /api/v2/printers/p-1": () => (lost ? problem(503, "Service unavailable") : problem(422, "Bed is too small")),
+    });
+    await bed(dialog, "width");
+    type("Bed width (mm)", "300");
+    press("Save changes");
+    await within(dialog).findByText(/is not confirmed/);
+    lost = false;
+    type("Bed width (mm)", "0");
+    press("Save changes");
+    expect(await within(dialog).findByText("The bed size was not saved: Bed is too small.")).toBeTruthy();
+    expect(writes.at(-1)).toEqual(["PATCH /api/v2/printers/p-1", { bed_width_mm: 0 }]);
+  });
+
   it("saves the name of a printer whose stored bed size is outside the limits", async () => {
     const odd = { ...NO_HEIGHT, bed_width_mm: 0, bed_depth_mm: 20000 };
     const { writes, dialog } = await openEdit({ [ONE]: () => json(odd), "PATCH /api/v2/printers/p-1": () => json(CONFIG) });

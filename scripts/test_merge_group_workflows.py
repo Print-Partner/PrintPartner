@@ -161,7 +161,7 @@ class MergeGroupWorkflowTests(unittest.TestCase):
         contexts = {"github": {"event_name": EVENT_NAME}, "needs": {
             "changes": {"result": "success", "outputs": {"relevant": "true", "windows": "true",
                                                         "ui": "true", "web": "false"}},
-            "rust-linux-parts": {"result": "success"}}}
+            "rust-linux-check": {"result": "success"}, "rust-linux-build": {"result": "success"}}}
         for context, filename in required.items():
             with self.subTest(context=context):
                 workflow = yaml.load((ROOT / ".github/workflows" / filename).read_text(),
@@ -228,7 +228,7 @@ class MergeGroupWorkflowTests(unittest.TestCase):
                         event_guard = ("(github.event_name == 'pull_request' || "
                                        "github.event_name == 'push' || "
                                        "github.event_name == 'merge_group') && ")
-                        self.assertEqual(job["needs"], ["changes", "rust-linux-parts", "rust-linux-tests"])
+                        self.assertEqual(job["needs"], ["changes", "rust-linux-check", "rust-linux-build", "rust-linux-tests"])
                         self.assertEqual(job["if"], "(github.event_name != 'pull_request' || "
                                          "!github.event.pull_request.draft) && (always() && "
                                          "!cancelled() && "
@@ -249,14 +249,16 @@ class MergeGroupWorkflowTests(unittest.TestCase):
                                   select["run"].splitlines())
                     self.assertEqual(jobs["changes"]["outputs"]["nextest_filter"],
                                      "${{ steps.select.outputs.nextest_filter }}")
-                    self.assertEqual(jobs["changes"]["outputs"]["linux_parts"],
-                                     "${{ steps.runner.outputs.linux_parts }}")
-                    parts = jobs["rust-linux-parts"]
+                    parts, build = jobs["rust-linux-check"], jobs["rust-linux-build"]
                     self.assertEqual(parts["needs"], "changes")
-                    self.assertEqual(
-                        parts["strategy"]["matrix"]["part"],
-                        "${{ fromJSON(needs.changes.outputs.linux_parts || '[\"1/1\"]') }}")
-                    self.assertEqual(parts["strategy"]["fail-fast"], "false")
+                    self.assertEqual(build["needs"], "changes")
+                    self.assertIn("needs.changes.outputs.linux_kind == 'hosted'", build["if"])
+                    self.assertIn("needs.changes.outputs.linux_kind == 'pp-local'", parts["env"]["PART"])
+                    self.assertEqual(build["env"]["PART"], "build")
+                    self.assertEqual(build["steps"], parts["steps"])
+                    self.assertEqual(build["env"]["NEXTEST_FILTER"], parts["env"]["NEXTEST_FILTER"])
+                    self.assertEqual(jobs["rust-linux-tests"]["needs"], ["changes", "rust-linux-build"])
+                    self.assertEqual(build["outputs"]["archive"], "${{ steps.archive.outputs.ready }}")
                     self.assertIn("needs.changes.result == 'success'", parts["if"])
                     self.assertNotIn("always()", parts["if"])
                     self.assertEqual(
@@ -282,13 +284,9 @@ class MergeGroupWorkflowTests(unittest.TestCase):
                     self.assertNotIn("ref", checkout.get("with", {}))
                     cache = next(step for step in parts["steps"]
                                  if step.get("uses", "").startswith("Swatinem/rust-cache@"))
-                    self.assertEqual(cache["with"]["shared-key"], "rust-linux")
-                    self.assertEqual(cache["with"]["key"], "${{ matrix.part == 'build' && 'archive' || '' }}")
-                    self.assertEqual(
-                        cache["with"]["save-if"],
-                        "${{ github.ref == 'refs/heads/main' || "
-                        "(github.event_name == 'pull_request' && matrix.part == 'build') }}")
-                    self.assertNotIn("rust-linux-build", jobs)
+                    self.assertEqual(cache["with"]["shared-key"],
+                                     "${{ env.PART == 'build' && 'rust-linux-archive' || 'rust-linux' }}")
+                    self.assertEqual(cache["with"]["save-if"], "${{ github.ref == 'refs/heads/main' }}")
                     self.assertNotIn("rust-linux-rebuild", jobs)
                     failed = {"github": {"event_name": "merge_group"}, "needs": {
                         "changes": {"result": "failure", "outputs": {"relevant": "false"}}}}
@@ -302,28 +300,28 @@ class MergeGroupWorkflowTests(unittest.TestCase):
         jobs = yaml.load((ROOT / ".github/workflows/rust-cross-os.yml").read_text(),
                          Loader=yaml.BaseLoader)["jobs"]
         self.assertIn("github.event_name == 'merge_group'", jobs["rust-linux"]["if"])
-        self.assertIn("github.event_name == 'merge_group'", jobs["rust-linux-parts"]["if"])
+        self.assertIn("github.event_name == 'merge_group'", jobs["rust-linux-build"]["if"])
         self.assertNotIn("merge_group", jobs["rust-nightly"]["if"])
         self.assertIn("github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'",
                       jobs["rust-nightly"]["if"])
         tests, checks = [], []
-        for step in jobs["rust-linux-parts"]["steps"]:
+        for step in jobs["rust-linux-build"]["steps"]:
             run = step.get("run", "")
             if "cargo nextest" in run:
                 tests.append(step)
             elif "cargo fmt" in run or "cargo clippy" in run:
                 checks.append(step)
         self.assertEqual([step["name"] for step in tests], ["Build the nextest archive", "nextest"])
-        self.assertIn("matrix.part == 'build'", tests.pop(0)["if"])
+        self.assertIn("env.PART == 'build'", tests.pop(0)["if"])
         self.assertNotIn("merge_group", tests[0].get("if", ""))
-        self.assertIn("matrix.part == '1/1'", tests[0]["if"])
+        self.assertIn("env.PART == '1/1'", tests[0]["if"])
         self.assertEqual([step["name"] for step in checks], ["cargo fmt", "clippy"])
-        self.assertIn("matrix.part == 'check' || matrix.part == '1/1'", checks[1]["if"])
+        self.assertIn("env.PART == 'check' || env.PART == '1/1'", checks[1]["if"])
 
     def test_hosted_test_parts_run_the_selected_tests_from_the_archive(self):
         jobs = yaml.load((ROOT / ".github/workflows/rust-cross-os.yml").read_text(),
                          Loader=yaml.BaseLoader)["jobs"]
-        tests, parts = jobs["rust-linux-tests"], jobs["rust-linux-parts"]
+        tests, parts = jobs["rust-linux-tests"], jobs["rust-linux-build"]
         self.assertEqual(tests["env"]["NEXTEST_FILTER"], parts["env"]["NEXTEST_FILTER"])
         self.assertEqual(tests["env"]["NEXTEST_PARTITION"], "${{ matrix.part }}")
         archive = next(step["run"] for step in parts["steps"] if "cargo nextest archive" in step.get("run", ""))
@@ -361,20 +359,22 @@ class MergeGroupWorkflowTests(unittest.TestCase):
         jobs = yaml.load((ROOT / ".github/workflows/rust-cross-os.yml").read_text(),
                          Loader=yaml.BaseLoader)["jobs"]
         step = jobs["rust-linux"]["steps"][0]
-        for kind, selector, parts, tests, passes in (
-            ("hosted", "success", "success", "success", True),
-            ("hosted", "success", "success", "skipped", False),
-            ("hosted", "success", "success", "failure", False),
-            ("hosted", "success", "failure", "success", False),
-            ("hosted", "failure", "success", "success", False),
-            ("", "success", "success", "skipped", False),
-            ("pp-local", "success", "success", "skipped", True),
-            ("pp-local", "success", "success", "failure", False),
+        for kind, selector, check, build, tests, passes in (
+            ("hosted", "success", "success", "success", "success", True),
+            ("hosted", "success", "success", "success", "skipped", False),
+            ("hosted", "success", "success", "success", "failure", False),
+            ("hosted", "success", "success", "failure", "skipped", False),
+            ("hosted", "success", "failure", "success", "success", False),
+            ("hosted", "failure", "success", "success", "success", False),
+            ("", "success", "success", "success", "success", False),
+            ("pp-local", "success", "success", "skipped", "skipped", True),
+            ("pp-local", "success", "failure", "skipped", "skipped", False),
+            ("pp-local", "success", "success", "skipped", "failure", False),
         ):
-            with self.subTest(kind=kind, selector=selector, parts=parts, tests=tests):
+            with self.subTest(kind=kind, selector=selector, check=check, build=build, tests=tests):
                 run = subprocess.run(["bash", "-euo", "pipefail", "-c", step["run"]], env={
-                    "PATH": os.environ["PATH"], "SELECTOR_RESULT": selector, "PARTS_RESULT": parts,
-                    "TESTS_RESULT": tests, "LINUX_KIND": kind})
+                    "PATH": os.environ["PATH"], "SELECTOR_RESULT": selector, "CHECK_RESULT": check,
+                    "BUILD_RESULT": build, "TESTS_RESULT": tests, "LINUX_KIND": kind})
                 self.assertEqual(run.returncode == 0, passes)
 
     def test_pushes_to_main_run_linux_rust_only(self):

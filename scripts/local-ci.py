@@ -53,7 +53,7 @@ class Step:
 # instead of writing .snap.new files.
 def cargo(step_id, title, ci_step, command, requires=(("cargo", None),)):
     return Step(step_id, title, (command,), (CROSS_OS + ci_step,), requires=requires,
-                env={"NEXTEST_FILTER": "all()", "NEXTEST_PARTITION": "1/1", "INSTA_UPDATE": "no"})
+                env={"NEXTEST_FILTER": "all()", "INSTA_UPDATE": "no"})
 
 
 NEXTEST = (("cargo", None), ("cargo-nextest", None))
@@ -174,7 +174,7 @@ STEPS = [
          host_only="" if sys.platform == "linux" else "needs Linux for the Clippy baseline"),
     cargo("nextest", "nextest", "nextest",
           CARGO.format("nextest run")
-          + ' --no-fail-fast --no-tests=warn --partition "hash:${NEXTEST_PARTITION}" -E "$NEXTEST_FILTER"',
+          + ' --no-fail-fast --no-tests=warn -E "$NEXTEST_FILTER"',
           NEXTEST),
     Step("rust-windows", "nightly Windows workspace build",
          host_only="needs a Windows runner; the nightly job builds the workspace on windows-latest"),

@@ -427,7 +427,7 @@ class LocalCiTests(unittest.TestCase):
         self.assertEqual(ci.affected_calls, 1)
         env = ci.envs["nextest-affected"]
         self.assertEqual(env["NEXTEST_FILTER"], "rdeps(=pp-storage) + rdeps(=pp-gateway)")
-        self.assertEqual(env["NEXTEST_PARTITION"], "1/1")
+        self.assertNotIn("NEXTEST_PARTITION", env)
         self.assertEqual(env["INSTA_UPDATE"], "no")
         step = next(step for step in local_ci.fast_steps() if step.id == "nextest-affected")
         nextest = next(step for step in local_ci.STEPS if step.id == "nextest")

@@ -38,7 +38,7 @@ Draft pull requests skip CI jobs before runner allocation, while each job still 
 
 On a ready pull request, `rust (linux)` runs when `scripts/ci-path-filter.py rust` finds a change to `rust/**`, `rust-toolchain.toml`, `web/package*.json`, `web/apps/**`, `web/packages/**`, `web/tsconfig*.json`, `web/scripts/atomic-package-build.mjs`, `web/scripts/storage-fixtures/**`, `fixtures/**`, `scripts/setup-ci-linux.sh`, `.github/actions/linux-gui-deps/action.yml`, the workflow itself, or the CI filter scripts and their tests. Other changes skip it while keeping its check report present. The filter is a job `if`, not a workflow `paths:` list, so a skip still reports `skipped`. Markdown is not a Rust input, except the legal texts under `web/apps/server/src/data/` that pp-api and pp-gateway embed, and anything under `fixtures/`. Non-bundled UI/web test files (`web/test/**`, `web/apps/ui/test/**`, `web/apps/ui/src/test/**`, and any `web/apps/ui/**` file whose basename contains `.test.` or `.spec.`) are also skipped for `rust`, `rust-image`, and `windows-tests` on pull requests (`ui` still typechecks and builds `@print-partner/ui`, and merge groups run all jobs). A change under `web/apps/web/` still selects `rust (linux)` because the job builds that tree into the manifest.
 
-When the Linux job runs on a pull request, nextest uses the affected-crate filter from `scripts/ci-affected-nextest-filter.py`: for each changed `rust/crates/<pkg>/` path it unions `rdeps(=<pkg>)`. A crate whose sources read another crate's files by path joins the selection when that crate changes. The nextest step passes `--no-tests=warn`. Shared inputs (workspace `Cargo.toml` / `Cargo.lock`, toolchain, web assets, fixtures, `rust/tests/**`, `rust/scripts/**`, the workflow, or the filter scripts) keep `all()`. Clippy covers the whole workspace. On `ubuntu-latest` that same filter is applied in six parts, `--partition hash:1/6` through `hash:6/6`. A part that matches nothing passes because of `--no-tests=warn`. pp-local runs one part, `hash:1/1`, which is the whole filter.
+When the Linux job runs on a pull request, nextest uses the affected-crate filter from `scripts/ci-affected-nextest-filter.py`: for each changed `rust/crates/<pkg>/` path it unions `rdeps(=<pkg>)`. A crate whose sources read another crate's files by path joins the selection when that crate changes. The nextest step passes `--no-tests=warn`. Shared inputs (workspace `Cargo.toml` / `Cargo.lock`, toolchain, web assets, fixtures, `rust/tests/**`, `rust/scripts/**`, the workflow, or the filter scripts) keep `all()`. Clippy covers the whole workspace. Hosted runners apply the filter when building the archive and when running it. Six `slice` partitions cover it. While scratch audits exist, one runner handles those selected audits and five slices cover everything else. An empty selection passes with `--no-tests=warn`. pp-local runs the entire filter once.
 
 #### Cross-OS PR label
 
@@ -46,7 +46,7 @@ When the Linux job runs on a pull request, nextest uses the affected-crate filte
 
 A push to `main` runs the same parts, with nextest's filter `all()` (owner decision, 2026-11-12, GRE-1476, kept so a push does not wait on a macOS runner). A merge group runs the same Linux job, including nextest, on `ubuntu-latest` ([Merge queue](#merge-queue)). A new push to a pull request cancels that pull request's older run, and a running `main` run is never cancelled and at most one newer `main` run waits behind it (see [Superseded runs](#superseded-runs)).
 
-Hosted parts restore `Swatinem/rust-cache` with `shared-key: rust-linux`, the job id that saved the cache before the split. The `build` part adds `archive` to the key because it strips test binaries. It saves on a pull request and on `main`. `check` saves only on `main`. Test parts do not use this cache. pp-local skips this cache. The Rust image jobs use the GitHub Actions cache with `mode=max`, including on pull requests: scope `dockerfile-rust` for amd64 and `dockerfile-rust-arm64` for arm64. The first image build of a new cache is cold.
+For the hosted Rust cache keys and save policy, see [Actions cache](#actions-cache) and the Linux job steps below. The Rust image jobs use GitHub Actions caching with `mode=max`, scope `dockerfile-rust` for amd64 and `dockerfile-rust-arm64` for arm64. The first build of a new cache is cold.
 
 This page covers what the jobs run and how to reproduce them. [Change a CI workflow](ci-controls.md) covers review, the actionlint and zizmor checks, action pins and required checks.
 
@@ -342,7 +342,7 @@ The Linux parts do not run on the nightly schedule or on a manual dispatch. See 
 
 Build caching and linking:
 
-- Hosted parts restore `Swatinem/rust-cache` with `shared-key: rust-linux`. The `build` part adds `archive` to the key and saves on a pull request and on `main`. `check` saves only on `main`. The test parts do not compile. pp-local parts skip the action and use the container's sccache instead.
+- Hosted checks and builds run independently. The test jobs start as soon as the archive is ready. Only `main` saves dependencies. Hosted checks restore `rust-linux` and builds restore `rust-linux-archive`. The test parts do not compile. pp-local parts skip the action and use the container's sccache instead.
 - Linux installs `mold` and links with it through `CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C link-arg=-fuse-ld=mold`. The nightly Windows and macOS builds keep their default linkers.
 - On GitHub-hosted Linux runners only, a part prints `df -h /` and deletes preinstalled toolchains it never uses (`/usr/share/dotnet`, `/usr/local/lib/android`, `/opt/ghc`, `/usr/local/.ghcup` and CodeQL in the tool cache) when fewer than 50G are free. The GRE-1649 warm run spent about two minutes on that delete while 80G were still free, and one default-feature tree fits without it. pp-local skips the step. A hosted part prints `df -h /` again after nextest.
 - The workflow uses `line-tables-only` except for the hosted archive. The archive omits debug symbols to reduce transfers. Assertions and overflow checks stay on, but stack traces from those binaries lack symbols.
@@ -744,12 +744,11 @@ another container is compiling. `scripts/setup-ci-linux.sh` and
 ### Actions cache
 
 The repository's Actions cache is limited to 10 GB, so older entries are evicted
-first when it fills. Hosted parts set `shared-key: rust-linux`, because the
-action otherwise includes the job id and a rename misses the saved entry. The
-`build` part saves that key on `main` and on pull requests, and `check` only
-restores it, so two writers never race on the same key. pp-local does not use this cache. The Rust image job
-saves its Buildx cache (`scope=dockerfile-rust`, `mode=max`) on pull requests
-too. The Tauri CLI archive still saves only from `main`. `actions/setup-node`
+first when it fills. Each hosted Rust build uses a stable `shared-key` so a job
+rename does not invalidate its dependencies. pp-local uses sccache. The Rust
+image jobs use separate Buildx scopes for amd64 and arm64. See
+[CI and release builds](../docker.md#ci-and-release-builds) for the image jobs.
+The Tauri CLI archive still saves only from `main`. `actions/setup-node`
 and `actions/setup-python` have no save switch; they save only when the lockfile
 key is new.
 

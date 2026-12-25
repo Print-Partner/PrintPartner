@@ -134,8 +134,6 @@ class RustRunnerTests(unittest.TestCase):
         self.assertEqual(runner.runner_kind(["self-hosted", "linux", "x64", "other"]), "hosted")
 
     def test_hosted_builds_once_for_six_test_parts_and_pp_local_is_one(self):
-        self.assertEqual(runner.linux_parts(runner.HOSTED), ["check", "build"])
-        self.assertEqual(runner.linux_parts(runner.LOCAL), ["1/1"])
         with tempfile.TemporaryDirectory() as directory:
             crates = Path(directory)
             self.assertEqual(runner.linux_test_parts(runner.HOSTED, crates),
@@ -171,7 +169,6 @@ class RustRunnerTests(unittest.TestCase):
                 values = dict(line.partition("=")[::2] for line in output.read_text().splitlines())
                 self.assertEqual(json.loads(values["smoke_runs_on"]), "ubuntu-24.04")
                 self.assertEqual(values["linux_kind"], "pp-local")
-                self.assertEqual(json.loads(values["linux_parts"]), ["1/1"])
                 self.assertEqual(json.loads(values["linux_test_parts"]), [])
                 self.assertNotIn("windows_runs_on", values)
 
@@ -184,7 +181,6 @@ class RustRunnerTests(unittest.TestCase):
             values = dict(line.partition("=")[::2] for line in output.read_text().splitlines())
             self.assertEqual(json.loads(values["linux_runs_on"]), runner.HOSTED)
             self.assertEqual(values["linux_kind"], "hosted")
-            self.assertEqual(json.loads(values["linux_parts"]), ["check", "build"])
             self.assertIn(json.loads(values["linux_test_parts"]), [
                 ["1/6", "2/6", "3/6", "4/6", "5/6", "6/6"],
                 ["1/5", "2/5", "3/5", "4/5", "5/5", "scratch"],

@@ -61,7 +61,7 @@ When the Linux job runs on a pull request, nextest uses the affected-crate filte
 
 A push to `main` runs the same four parts, with nextest's filter `all()` (owner decision, 2026-11-12, GRE-1476, kept so a push does not wait on a macOS runner). A merge group runs the same Linux job, including nextest, on `ubuntu-latest` ([Merge queue](#merge-queue)). A new push to a pull request cancels that pull request's older run, and a running `main` run is never cancelled and at most one newer `main` run waits behind it (see [Superseded runs](#superseded-runs)).
 
-Hosted parts restore `Swatinem/rust-cache` with `shared-key: rust-linux`, the job id that saved the cache before the split. The `1/6` part saves that same key on a pull request and on `main`. The other parts only restore. pp-local skips this cache. The Rust image jobs use the GitHub Actions cache with `mode=max`, including on pull requests: scope `dockerfile-rust` for amd64 and `dockerfile-rust-arm64` for arm64. The first image build of a new cache is cold.
+For the hosted Rust cache keys and save policy, see [Actions cache](#actions-cache) and the Linux job steps below. The Rust image jobs use GitHub Actions caching with `mode=max`, scope `dockerfile-rust` for amd64 and `dockerfile-rust-arm64` for arm64. The first build of a new cache is cold.
 
 This page covers what the jobs run and how to reproduce them. [Change a CI workflow](ci-controls.md) covers review, the actionlint and zizmor checks, action pins and required checks.
 
@@ -793,12 +793,11 @@ another container is compiling. `scripts/setup-ci-linux.sh` and
 ### Actions cache
 
 The repository's Actions cache is limited to 10 GB, so older entries are evicted
-first when it fills. Hosted parts set `shared-key: rust-linux`, because the
-action otherwise includes the job id and a rename misses the saved entry. The
-`1/6` part saves that key on `main` and on pull requests. The other parts only
-restore. One save avoids six writers racing on the same key. pp-local does not use this cache. The Rust image job
-saves its Buildx cache (`scope=dockerfile-rust`, `mode=max`) on pull requests
-too. The Tauri CLI archive still saves only from `main`. `actions/setup-node`
+first when it fills. Each hosted Rust build uses a stable `shared-key` so a job
+rename does not invalidate its dependencies. pp-local uses sccache. The Rust
+image jobs use separate Buildx scopes for amd64 and arm64. See
+[CI and release builds](../docker.md#ci-and-release-builds) for the image jobs.
+The Tauri CLI archive still saves only from `main`. `actions/setup-node`
 and `actions/setup-python` have no save switch; they save only when the lockfile
 key is new.
 

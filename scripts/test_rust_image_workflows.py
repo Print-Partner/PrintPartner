@@ -71,6 +71,9 @@ class PullRequestImageTest(unittest.TestCase):
                 self.assertEqual(options["file"], "Dockerfile.rust")
                 self.assertEqual(options["load"], "true")
                 self.assertEqual(options["push"], "false")
+                self.assertEqual(options["cache-to"],
+                                 "${{ github.ref == 'refs/heads/main' && '"
+                                 + options["cache-from"] + ",mode=max' || '' }}")
                 self.assertEqual(options.get("platforms", "linux/amd64"), f"linux/{arch}")
         arm = by_runner["ubuntu-24.04-arm"]["steps"]
         arch_check = step_index(arm, lambda s: "{{.Os}}/{{.Architecture}}" in s.get("run", ""),
@@ -78,6 +81,89 @@ class PullRequestImageTest(unittest.TestCase):
         self.assertIn("= linux/arm64", arm[arch_check]["run"])
         self.assertEqual(arm[step_index(arm, builds, "builds")]["with"]["cache-from"],
                          "type=gha,scope=dockerfile-rust-arm64")
+
+
+class DependencyLayerTest(unittest.TestCase):
+    """Dockerfile.rust compiles the dependencies in a layer a source change must reuse."""
+
+    def tree(self, edit=lambda rust: None):
+        with tempfile.TemporaryDirectory() as directory:
+            rust = Path(directory) / "rust"
+            shutil.copytree(ROOT / "rust", rust, ignore=shutil.ignore_patterns("target"))
+            edit(rust)
+            output = Path(directory) / "stubs"
+            source = rust / "crates/pp-core/src/lib.rs"
+            before = source.read_bytes()
+            subprocess.run(["python3", ROOT / "rust/scripts/image-deps-tree.py", rust, output], check=True)
+            self.assertEqual(source.read_bytes(), before)
+            if shutil.which("cargo"):
+                subprocess.run(["cargo", "metadata", "--offline", "--locked", "--no-deps",
+                                "--format-version", "1"], cwd=output, check=True, stdout=subprocess.DEVNULL)
+            return {str(path.relative_to(output)): path.read_text()
+                    for path in output.rglob("*") if path.is_file()}
+
+    def test_only_manifests_and_stubs_reach_the_dependency_layer(self):
+        tree = self.tree()
+        self.assertEqual(tree["Cargo.lock"], (ROOT / "rust/Cargo.lock").read_text())
+        manifests = {str(path.relative_to(ROOT / "rust")) for path in (ROOT / "rust/crates").glob("*/Cargo.toml")}
+        self.assertEqual({path for path in tree if not path.endswith(".rs")},
+                         manifests | {"Cargo.lock", "Cargo.toml"})
+        self.assertEqual({text for path, text in tree.items() if path.endswith(".rs")}, {"", "fn main() {}\n"})
+
+    def test_a_source_or_test_change_keeps_the_dependency_layer(self):
+        def edit(rust):
+            (rust / "crates/pp-core/src/lib.rs").write_text("pub fn changed() {}\n")
+            (rust / "crates/pp-core/src/added.rs").write_text("")
+            (rust / "crates/pp-core/tests/added.rs").write_text("")
+            tool = rust / "crates/pp-core/src/bin/added.rs"
+            tool.parent.mkdir(exist_ok=True)
+            tool.write_text("fn main() {}")
+
+        self.assertEqual(self.tree(edit), self.tree())
+
+    def test_declared_target_uses_its_custom_path(self):
+        def edit(rust):
+            crate = rust / "crates/pp-core"
+            with (crate / "Cargo.toml").open("a") as manifest:
+                manifest.write('\n[[test]]\nname="custom"\npath="tests/nested/probe.rs"\n')
+            source = crate / "tests/nested/probe.rs"
+            source.parent.mkdir()
+            source.write_text("fn example() {}")
+
+        tree = self.tree(edit)
+        self.assertEqual(tree["crates/pp-core/tests/nested/probe.rs"], "")
+        self.assertNotIn("crates/pp-core/tests/custom.rs", tree)
+
+    def test_declared_directory_targets_do_not_gain_competing_files(self):
+        def edit(rust):
+            crate = rust / "crates/pp-core"
+            with (crate / "Cargo.toml").open("a") as manifest:
+                manifest.write('\n[[test]]\nname="group"\n[[bin]]\nname="tool"\n')
+            for folder in ("tests/group", "src/bin/tool"):
+                (crate / folder).mkdir(parents=True)
+                (crate / folder / "main.rs").write_text("fn main() {}")
+
+        tree = self.tree(edit)
+        self.assertIn("crates/pp-core/tests/group/main.rs", tree)
+        self.assertIn("crates/pp-core/src/bin/tool/main.rs", tree)
+        self.assertNotIn("crates/pp-core/tests/group.rs", tree)
+        self.assertNotIn("crates/pp-core/src/bin/tool.rs", tree)
+
+    def test_stub_crates_are_removed_before_the_real_tree_is_copied(self):
+        stage = (ROOT / "Dockerfile.rust").read_text().split(" AS rust\n")[1].split("\nFROM ")[0]
+        self.assertLess(stage.index("cargo clean"), stage.index("rm -rf rust/crates"))
+        self.assertLess(stage.index("rm -rf rust/crates"), stage.index("COPY rust/ rust/"))
+
+    def test_a_lockfile_change_rebuilds_the_dependency_layer(self):
+        def edit(rust):
+            with (rust / "Cargo.lock").open("a") as lock:
+                lock.write("# changed\n")
+
+        self.assertNotEqual(self.tree(edit), self.tree())
+
+    def test_the_commit_argument_follows_the_web_install(self):
+        web = (ROOT / "Dockerfile.rust").read_text().split(" AS web\n")[1].split("\nFROM ")[0]
+        self.assertLess(web.index("RUN npm --prefix web ci"), web.index("ARG PP_COMMIT="))
 
 
 class ReleaseImageTest(unittest.TestCase):

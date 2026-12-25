@@ -10,14 +10,19 @@
 
 # Stage 1: the web build and the measured release manifest pp-server embeds.
 FROM node:24.21.0-bookworm-slim@sha256:d6aa754f16b3197301076f047b5def2f02ea1dbbc2ca920407d46d7ec7f87b20 AS web
-# A build without PP_COMMIT records the all-zero commit: an unversioned local build.
-ARG PP_COMMIT=0000000000000000000000000000000000000000
-RUN echo "$PP_COMMIT" | grep -Eqx '[0-9a-f]{40}' || { echo "PP_COMMIT must be a full lowercase commit" >&2; exit 1; }
 RUN apt-get update && apt-get install -y --no-install-recommends python3 make g++ && \
     rm -rf /var/lib/apt/lists/*
 WORKDIR /src
-COPY web/ web/
+# Install from the manifests alone, so a source change reuses this layer.
+COPY web/package.json web/package-lock.json web/
+COPY web/apps/ui/package.json web/apps/ui/
+COPY web/packages/rust-client/package.json web/packages/rust-client/
 RUN npm --prefix web ci
+COPY web/ web/
+# PP_COMMIT differs on every commit and invalidates each RUN after it: keep it below
+# the installs. A build without it records the all-zero commit: an unversioned local build.
+ARG PP_COMMIT=0000000000000000000000000000000000000000
+RUN echo "$PP_COMMIT" | grep -Eqx '[0-9a-f]{40}' || { echo "PP_COMMIT must be a full lowercase commit" >&2; exit 1; }
 COPY manifests/ manifests/
 COPY rust/scripts/ rust/scripts/
 # build-desktop-manifest.py builds the replacement UI (@print-partner/ui) in this
@@ -34,20 +39,32 @@ RUN python3 rust/scripts/build-desktop-manifest.py --web web \
     cp -R web/dist/manifests /out/web/dist/manifests && \
     chmod -R u=rwX,go=rX /out/web
 
-# Stage 2: pp-server, built against that manifest.
+# Stage 2: pp-server, built against that manifest. The manifest records the commit, so
+# this crate tree compiles on every commit. The dependencies compile in their own layer,
+# from a tree that changes only with the Cargo manifests and lockfile.
+FROM rust:1.99.0-bookworm@sha256:114c7a4425406451c2866b6aafe69fe29b1b298832db1277d411ac73c82d04d6 AS rust-manifests
+WORKDIR /src
+RUN --mount=type=bind,source=rust,target=/inputs python3 /inputs/scripts/image-deps-tree.py /inputs /src/rust
+
 FROM rust:1.99.0-bookworm@sha256:114c7a4425406451c2866b6aafe69fe29b1b298832db1277d411ac73c82d04d6 AS rust
 WORKDIR /src
-COPY rust-toolchain.toml LICENSE LICENSE-SUMMARY.md ATTRIBUTION.md THIRD_PARTY_NOTICES.md ./
+COPY rust-toolchain.toml ./
+COPY --from=rust-manifests /src/rust rust/
+# The clean drops what the stub crates built. Cargo compares timestamps, so it could
+# otherwise take a stub for the real crate copied in below.
+RUN cargo build --locked --release --manifest-path rust/Cargo.toml -p pp-server && \
+    cargo clean --locked --release --manifest-path rust/Cargo.toml --workspace && \
+    rm -rf rust/crates
+COPY LICENSE LICENSE-SUMMARY.md ATTRIBUTION.md THIRD_PARTY_NOTICES.md ./
 COPY rust/ rust/
 COPY fixtures/ fixtures/
 # Rust sources include fixtures and web schemas and data at compile time.
 COPY web/ web/
 COPY --from=web /out/bundle-manifest.json /src/bundle-manifest.json
 ENV PP_DESKTOP_RELEASE_MANIFEST=/src/bundle-manifest.json
-RUN --mount=type=cache,target=/usr/local/cargo/registry \
-    --mount=type=cache,target=/src/rust/target \
-    cargo build --locked --release --manifest-path rust/Cargo.toml -p pp-server && \
-    install -D -m 0755 rust/target/release/pp-server /out/pp-server
+RUN cargo build --locked --release --manifest-path rust/Cargo.toml -p pp-server && \
+    install -D -m 0755 rust/target/release/pp-server /out/pp-server && \
+    rm -rf rust/target
 
 # Stage 3: the runtime.
 FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e AS runtime

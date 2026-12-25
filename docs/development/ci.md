@@ -113,18 +113,20 @@ For the hosted result, check that `changes` logged `desktop-windows inputs chang
 
 `web-ci.yml` starts on every PR, pushes to `main` and `master`, merge groups,
 manual dispatch and reusable-workflow calls. Its jobs are `release-audit`,
-`ci-pins`, `ui` (required until A11), and `ui-package` (non-required until A11).
+`ci-pins`, `ui` (required until A11), and `ui-package` and `ui-chromium` (non-required until A11).
 There is no `web`, `web-build`, `sidecar` or Node `docker` job. The Rust
 image is `.github/workflows/rust-image.yml`, not this file.
 
-The `changes` job runs `ci-path-filter.py ui`. Both `ui` and `ui-package` need that output.
+The `changes` job runs `ci-path-filter.py ui`. `ui`, `ui-package` and `ui-chromium` need that output.
 The job fails if the selector fails, and runs the full UI checks if the diff is unknown. Draft PRs skip
 before runner allocation. The `ui` kind covers `web/apps/ui/`, `web/test/`, shared packages
 including `rust-client`, web scripts and configuration, fixtures, manifests,
-scripts (other than the non-build governance, sync and evidence scripts) and CI inputs. Both `ui` and `ui-package` run on Node 24.21.0:
+scripts (other than the non-build governance, sync and evidence scripts) and CI inputs. All three run on Node 24.21.0.
+They install the locked packages without lifecycle scripts. These checks use the UI and client
+tooling and do not need the native database or SSH modules. The `ui` job runs the following commands.
 
 ```sh
-npm ci
+npm ci --ignore-scripts
 npm run lint --workspace @print-partner/ui
 npm test -w @print-partner/rust-client
 npm run test --workspace @print-partner/ui
@@ -135,10 +137,12 @@ npm run build --workspace @print-partner/ui
 `ui-package` job installs WebKitGTK (`python3-gi`, `gir1.2-gtk-3.0`,
 `gir1.2-webkit2-4.1`, `xvfb`, `xauth`, `dbus-x11`, `libgl1-mesa-dri`) through
 `./.github/actions/linux-gui-deps`, sets `PLAYWRIGHT_CHROMIUM_EXECUTABLE=/usr/bin/google-chrome`,
-runs `npm run typecheck -w @print-partner/rust-client`,
-`npm test -w @print-partner/rust-client` (`client.mjs --verify`), and
-`npm run lint:dead` (`knip`), then runs `typecheck`, `lint`, `test`, `build`,
-and `dbus-run-session -- xvfb-run -a -s '-screen 0 1280x1024x24' npm run test:browser --workspace @print-partner/ui`.
+runs `npm run typecheck -w @print-partner/rust-client` and
+`npm run lint:dead` (`knip`), then runs `build` and
+`dbus-run-session -- xvfb-run -a -s '-screen 0 1280x1024x24' npm run test:browser --workspace @print-partner/ui -- webkit`.
+It leaves lint, unit tests and the rust-client test (`client.mjs --verify`) to `ui`, which runs on the same commits.
+`ui-chromium` builds the UI and runs the other browser checks with
+`npm run test:browser --workspace @print-partner/ui -- chromium` (GRE-2590). They need no WebKitGTK.
 The local `ui-package` step of `just ci` runs `@print-partner/ui` `lint`, `test`, `build`, and `test:browser`.
 It skips its own build when `web-assets` has already passed in [the same run](#replacement-ui-package).
 
@@ -557,7 +561,8 @@ typed on stays open when the session ends, and leaving it loads sign-in as a new
 document, so a save that still waited is never sent. `phone-tables` opens the Builds list, both Sources tables, a
 Plan's Parts, a Build's History and sends, the Farm log and the Filament deductions at 390 and 320 px: each row must
 be one card, every value named and no word broken that fits on its line. `all.mjs`
-lists its checks by name, so add a new `*.browser.mjs` file there. Under `xvfb-run` the harness reads the
+lists its checks by name in two groups, one per hosted job, so add a new `*.browser.mjs` file to one of them.
+With no group named, it runs both. Under `xvfb-run` the harness reads the
 script's stderr on its own descriptor, because `xvfb-run` merges stderr into
 stdout. A missing engine prints `SKIP <engine>`. `test/browser/all.mjs` runs
 every check even when one skips or fails, and exits with the worst status: a

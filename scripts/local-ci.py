@@ -347,6 +347,8 @@ def base_env(env):
         env["GITHUB_SHA"] = sha.stdout.strip()
     target = Path(env.get("CARGO_TARGET_DIR") or ROOT / "rust/target")
     env.setdefault("RUNNER_TEMP", str(target / "local-ci"))
+    # A cached pp-core build script can have another checkout's path compiled into it.
+    env.setdefault("PP_DESKTOP_RELEASE_MANIFEST", str(ROOT / "rust/bundle-manifest.json"))
     return use_sccache(env)
 
 

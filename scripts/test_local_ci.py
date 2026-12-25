@@ -558,6 +558,24 @@ class LocalCiTests(unittest.TestCase):
         self.assertEqual(ci("--only", "nextest", "--skip", "web-assets"), 1)
         self.assertEqual(ci.ran, ["release-artifacts"])
 
+    def test_shared_target_uses_the_manifest_in_each_checkout(self):
+        ci = LocalCi(self)
+        ci.env["GITHUB_SHA"] = "a" * 40
+        other = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        for root, flags, tests in ((ROOT, (), "nextest"), (other, ("--fast",), "nextest-affected")):
+            with self.subTest(root=root), unittest.mock.patch.object(local_ci, "ROOT", root):
+                self.assertEqual(ci(*flags, "--only", f"clippy,{tests}"), 0)
+                for step in ("clippy", tests):
+                    self.assertEqual(ci.envs[step]["CARGO_TARGET_DIR"], ci.env["CARGO_TARGET_DIR"])
+                    self.assertEqual(ci.envs[step].get("PP_DESKTOP_RELEASE_MANIFEST"),
+                                     str(root / "rust/bundle-manifest.json"))
+
+    def test_keeps_an_explicit_release_manifest(self):
+        ci = LocalCi(self)
+        ci.env["PP_DESKTOP_RELEASE_MANIFEST"] = "/stage/release.json"
+        self.assertEqual(ci("--only", "nextest"), 0)
+        self.assertEqual(ci.envs["nextest"]["PP_DESKTOP_RELEASE_MANIFEST"], "/stage/release.json")
+
     def test_sccache_wraps_rustc_when_installed_and_changes_nothing_otherwise(self):
         missing = Path(self.enterContext(tempfile.TemporaryDirectory())) / "no-sccache"
         self.enterContext(unittest.mock.patch.object(local_ci, "FLEET_SCCACHE", missing))

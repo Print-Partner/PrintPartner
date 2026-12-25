@@ -5,6 +5,7 @@ import axe from "axe-core";
 import { createMemoryRouter } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { App, createQueryClient } from "../App";
+import { signedInHealth } from "../core/health.test-utils";
 import { typeOnPage } from "../frame/typedText.test-utils";
 import { routes } from "../routes";
 
@@ -18,22 +19,6 @@ const MODULES: NonNullable<Health["modules"]> = [
   { module: "bambu", state: "off", reason: "setting_unreadable" },
   { module: "assembly_tracking", state: "on" },
 ];
-
-const health = (modules: Health["modules"] = MODULES): Health => ({
-  ok: true,
-  authenticated: true,
-  authentication_required: true,
-  capabilities: [],
-  degraded_detail: null,
-  discord_oauth_configured: false,
-  github_oauth_configured: false,
-  multi_user: false,
-  owner_mapping_required: false,
-  registration_open: false,
-  single_user_auth: true,
-  single_user_setup_required: false,
-  modules,
-});
 
 /**
  * A fake core that answers every request with `answer`, and records the paths. The Printers
@@ -181,7 +166,7 @@ const moduleRow = (name: string) =>
 
 describe("SET-01 Module state and off reasons come from Rust", () => {
   it("lists every Module from GET /health, on or off, with its off reason", async () => {
-    const fetchMock = core(() => json(health()));
+    const fetchMock = core(() => json(signedInHealth(MODULES)));
     const { queryClient } = renderSettings(fetchMock);
     const modules = await waitForModulesLoaded(queryClient, fetchMock);
     const names = within(modules)
@@ -206,7 +191,7 @@ describe("SET-01 Module state and off reasons come from Rust", () => {
   });
 
   it("names the sections in a list of in-page links, keyboard reachable", async () => {
-    const fetchMock = core(() => json(health()));
+    const fetchMock = core(() => json(signedInHealth(MODULES)));
     const { queryClient } = renderSettings(fetchMock);
     await waitForModulesLoaded(queryClient, fetchMock);
     const nav = screen.getByRole("navigation", { name: "Settings sections" });
@@ -234,7 +219,7 @@ describe("SET-05 Settings screen states", () => {
   });
 
   it("is empty when the core lists no Modules", async () => {
-    const { modules: _omitted, ...withoutModules } = health();
+    const { modules: _omitted, ...withoutModules } = signedInHealth(MODULES);
     const fetchMock = core(() => json(withoutModules));
     const { queryClient } = renderSettings(fetchMock);
     await waitForQueries(queryClient, [["core", "health"], ["core", "modules"]], fetchMock);
@@ -261,7 +246,7 @@ describe("SET-05 Settings screen states", () => {
 
   it("keeps the last Module list, with its time, when a later read fails", async () => {
     let fail = false;
-    const fetchMock = core(() => (fail ? json({ ok: "yes" }) : json(health())));
+    const fetchMock = core(() => (fail ? json({ ok: "yes" }) : json(signedInHealth(MODULES))));
     const { queryClient } = renderSettings(fetchMock);
     await waitForModulesLoaded(queryClient, fetchMock);
     fail = true;
@@ -275,7 +260,7 @@ describe("SET-05 Settings screen states", () => {
   it("keeps the last Module list, offline, when the core goes away", async () => {
     let down = false;
     const fetchMock = core(() =>
-      down ? Promise.reject(new TypeError("Failed to fetch")) : json(health()),
+      down ? Promise.reject(new TypeError("Failed to fetch")) : json(signedInHealth(MODULES)),
     );
     const { queryClient } = renderSettings(fetchMock);
     await waitForModulesLoaded(queryClient, fetchMock);
@@ -321,7 +306,7 @@ describe("Module changes use the Rust route", () => {
         };
         return effect ? effect(apply) : json({ modules: apply() });
       }
-      return json(health(modules));
+      return json(signedInHealth(modules));
     });
     return { fetchMock, writes };
   }
@@ -495,7 +480,7 @@ describe("Module changes use the Rust route", () => {
     await waitForModulesLoaded(queryClient, fetchMock);
     fireEvent.click(screen.getByRole("button", { name: "Turn Farm off" }));
     act(() => {
-      queryClient.setQueryData(["core", "modules"], health(MODULES.map((m) =>
+      queryClient.setQueryData(["core", "modules"], signedInHealth(MODULES.map((m) =>
         m.module === "farm" ? { module: "farm", state: "off", reason: "setting_unreadable" } : m,
       )));
     });
@@ -526,7 +511,7 @@ describe("Module changes use the Rust route", () => {
 
 describe("missing restored credentials on /settings (GRE-2168)", () => {
   it("renders missing-credential cues in Printers and Integrations, documents exclusion in Backups, and passes axe-core", async () => {
-    const fetchMock = core(() => json(health()), {
+    const fetchMock = core(() => json(signedInHealth(MODULES)), {
       "/api/v2/printers": {
         printers: [{
           id: "p-mk4",

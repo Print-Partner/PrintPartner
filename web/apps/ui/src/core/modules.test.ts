@@ -2,6 +2,7 @@ import { QueryObserver } from "@tanstack/react-query";
 import { afterEach, expect, it, vi } from "vitest";
 import { createQueryClient } from "../App";
 import { endRequests } from "./client";
+import { signedInHealth } from "./health.test-utils";
 import { healthQuery } from "./modules";
 
 afterEach(() => {
@@ -10,23 +11,13 @@ afterEach(() => {
 });
 
 const health = (orders: "on" | "off") =>
-  Response.json({
-    ok: true,
-    authenticated: true,
-    authentication_required: true,
-    capabilities: [],
-    degraded_detail: null,
-    discord_oauth_configured: false,
-    github_oauth_configured: false,
-    multi_user: false,
-    owner_mapping_required: false,
-    registration_open: false,
-    single_user_auth: true,
-    single_user_setup_required: false,
-    modules: [
-      { module: "orders", state: orders, ...(orders === "off" ? { reason: "turned_off" } : {}) },
-    ],
-  });
+  Response.json(
+    signedInHealth([
+      orders === "on"
+        ? { module: "orders", state: "on" }
+        : { module: "orders", state: "off", reason: "turned_off" },
+    ]),
+  );
 
 it.each([
   ["a read", () => health("off")],

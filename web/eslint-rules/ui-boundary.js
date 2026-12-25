@@ -18,6 +18,7 @@ const WORKSPACE_SCOPE = "@print-partner/";
 // Workspace packages apps/ui may import: only the client generated from Rust.
 const ALLOWED_WORKSPACE_PACKAGES = new Set(["@print-partner/rust-client"]);
 const SRC_ROOT = path.join(UI_ROOT, "src");
+const TEST_DIRS = [path.join(UI_ROOT, "test"), path.join(SRC_ROOT, "test")];
 // Shared layers any screen may use. Any other folder directly under src is a screen,
 // so a new folder is held to the screen rules until it is listed here.
 const SHARED_LAYERS = new Set(["core", "frame", "screen", "status", "theme", "type", "fonts"]);
@@ -57,6 +58,17 @@ function layerViolation(specifier, filename, allowComposition) {
   return null;
 }
 
+// CI skips Rust checks for UI tests. Match extensionless imports as well as filenames.
+function isTestModule(file) {
+  if (TEST_DIRS.some((dir) => file === dir || file.startsWith(dir + path.sep))) return true;
+  const name = path.basename(file);
+  return (
+    /\.(?:test|spec)(?:\.|$)/.test(name) ||
+    /\.test-utils(?:\.[jt]sx?)?$/.test(name) ||
+    (path.dirname(file) === SRC_ROOT && /^test(?:Setup|Sockets)(?:\.[jt]s)?$/.test(name))
+  );
+}
+
 function violation(specifier, filename) {
   if (specifier.startsWith(WORKSPACE_SCOPE)) {
     const name = specifier.split("/", 2).join("/");
@@ -64,9 +76,13 @@ function violation(specifier, filename) {
     return `${name} is not on the apps/ui workspace allowlist; the replacement UI talks only to the Rust core.`;
   }
   if (specifier.startsWith(".") || path.isAbsolute(specifier)) {
-    const relative = path.relative(UI_ROOT, path.resolve(path.dirname(filename), specifier));
+    const target = path.resolve(path.dirname(filename), specifier.split(/[?#]/, 1)[0]);
+    const relative = path.relative(UI_ROOT, target);
     if (relative === ".." || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) {
       return `${specifier} leaves web/apps/ui; the replacement UI may not import the old app, the Node server or shared legacy packages.`;
+    }
+    if (isTestModule(target) && !isTestModule(filename)) {
+      return `Production code cannot import test module ${specifier}.`;
     }
   }
   return null;

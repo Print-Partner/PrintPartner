@@ -9,6 +9,7 @@ const eslint = new ESLint({ cwd: WEB_ROOT });
 
 async function boundaryErrors(code: string, file = "apps/ui/src/planted.ts") {
   const [result] = await eslint.lintText(code, { filePath: path.join(WEB_ROOT, file) });
+  expect(result.fatalErrorCount).toBe(0);
   return result.messages.filter((message) => message.ruleId === "print-partner/ui-boundary");
 }
 
@@ -52,6 +53,52 @@ describe("apps/ui import boundary", { timeout: 30_000 }, () => {
       "export { fetchCore, routes, useQuery, printerDisplayDescriptors };",
     ].join("\n");
     expect(await boundaryErrors(code)).toEqual([]);
+  });
+
+  describe("test-only modules", () => {
+    it.each([
+      ["src/core/client.ts", 'import { signedInHealth } from "./health.test-utils";'],
+      ["src/App.tsx", 'export { mountApp } from "./App.test-utils.tsx";'],
+      ["src/core/client.ts", 'export * from "./response.test-utils.ts";'],
+      ["src/core/client.ts", 'export const load = () => import("./response.test-utils?raw");'],
+      ["src/App.tsx", "export const load = () => import(`./core/health.test-utils.js#fixture`);"],
+      ["src/library/Library.tsx", 'export * from "./GithubSync.test";'],
+      ["src/App.tsx", 'import "./core/client.test.ts";'],
+      ["src/core/client.ts", 'import type { Fake } from "./client.spec.ts";'],
+      ["src/core/client.ts", 'export type Fake = import("./client.spec").Fake;'],
+      ["src/App.tsx", 'import "../test/browser/harness.mjs";'],
+      ["src/App.tsx", 'import "./core/../test/fixture";'],
+      ["src/App.tsx", 'import "./testSockets";'],
+    ])("rejects test code in %s via %s", async (file, code) => {
+      const errors = await boundaryErrors(code, `apps/ui/${file}`);
+      expect(errors.map(({ message }) => message)).toEqual([
+        expect.stringContaining("Production code cannot import test module"),
+      ]);
+    });
+
+    it.each([
+      ["src/core/client.test.ts", "./response.test-utils"],
+      ["src/core/client.spec.ts", "./response.test-utils.ts"],
+      ["src/core/health.test-utils.ts", "./response.test-utils"],
+      ["src/testSetup.ts", "./testSockets"],
+      ["test/browser/harness.mjs", "../../src/App.test-utils"],
+      ["src/core/client.ts", "./client.test-utils.css"],
+      ["src/core/client.ts", "./cache.test.data/format"],
+      ["src/core/client.ts", "./client.testing"],
+      ["src/App.tsx", "./testimonials/format"],
+    ])("allows %s to import %s", async (file, target) => {
+      expect(await boundaryErrors(`import "${target}";`, `apps/ui/${file}`)).toEqual([]);
+    });
+
+    it("still refuses a test helper from another screen", async () => {
+      const errors = await boundaryErrors(
+        'import "../builds/sendQueueFake.test-utils";',
+        "apps/ui/src/farm/Match.test.tsx",
+      );
+      expect(errors.map(({ message }) => message)).toEqual([
+        expect.stringContaining("a screen may not import another screen"),
+      ]);
+    });
   });
 
   describe("layers inside src (GRE-1537)", () => {

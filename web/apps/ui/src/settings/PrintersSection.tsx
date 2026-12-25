@@ -314,8 +314,11 @@ function printerPatch(form: FormData, printer: Printer, config: PrinterConfig | 
   const patch: PrinterPatch = name === printer.name && !unsure.has("name") ? {} : { name };
   for (const side of SIDES) {
     const field = `bed_${side}_mm` as const;
-    const size = Number(form.get(field));
-    if (config && size && (size !== config[field] || unsure.has(field))) patch[field] = size;
+    const text = String(form.get(field) ?? "").trim();
+    // An empty field is a side whose size stays unknown.
+    if (!config || text === "") continue;
+    const size = Number(text);
+    if (size !== config[field] || unsure.has(field)) patch[field] = size;
   }
   return patch;
 }
@@ -585,12 +588,14 @@ function PrinterRow({ printer, missingCredentials, offline, onOpen }: {
             {missingCredentials}
           </span>
         )}
-        <button type="button" className="pp-button" aria-disabled={offline || undefined} onClick={() => onOpen({ edit: printer })}>
-          Edit {printer.name}
-        </button>
-        <button type="button" className="pp-button" aria-disabled={offline || undefined} onClick={() => onOpen({ remove: printer })}>
-          Delete {printer.name}
-        </button>
+        <div className="pp-row-actions">
+          <button type="button" className="pp-button" aria-disabled={offline || undefined} onClick={() => onOpen({ edit: printer })}>
+            Edit {printer.name}
+          </button>
+          <button type="button" className="pp-button" aria-disabled={offline || undefined} onClick={() => onOpen({ remove: printer })}>
+            Delete {printer.name}
+          </button>
+        </div>
       </dd>
     </div>
   );

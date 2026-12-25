@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import {
   CoreError,
   RedirectedRead,
@@ -8,6 +8,7 @@ import {
   endSession,
   fetchCore,
   onUnauthorized,
+  SIGN_OUT_ANSWER_MS,
 } from "./client";
 
 afterEach(() => {
@@ -18,11 +19,17 @@ afterEach(() => {
 describe("endSession", () => {
   /** A core that answers when the test says so: `sent` lists each request with what settles it. */
   function heldCore() {
-    const sent: { path: string; answer: (status: number) => void; lose: () => void }[] = [];
-    const hold = (path: string) =>
+    const sent: {
+      path: string;
+      signal: RequestInit["signal"];
+      answer: (status: number) => void;
+      lose: () => void;
+    }[] = [];
+    const hold = (path: string, init: RequestInit) =>
       new Promise<Response>((resolve, reject) => {
         const answer = (status: number) => resolve(new Response("{}", { status }));
-        sent.push({ path, answer, lose: () => reject(new TypeError("Failed to fetch")) });
+        const lose = () => reject(new TypeError("Failed to fetch"));
+        sent.push({ path, signal: init.signal, answer, lose });
       });
     vi.stubGlobal("fetch", vi.fn(hold));
     return { sent, paths: () => sent.map(({ path }) => path) };
@@ -57,6 +64,31 @@ describe("endSession", () => {
     sent[0]!.lose();
     await Promise.all([first, waiting, later]);
     expect(paths()).toHaveLength(2);
+  });
+
+  it.each([
+    ["/auth/logout", signOut],
+    ["/settings/devices/d-1", revoke],
+  ] as const)("aborts a stalled %s and blocks waiting writes", async (path, end) => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    onTestFinished(() => void vi.useRealTimers());
+    const { sent, paths } = heldCore();
+    const silent = expect(end()).rejects.toThrow("did not answer in time");
+    const waiting = expect(write()).rejects.toMatchObject(NOT_SENT);
+    await vi.advanceTimersByTimeAsync(SIGN_OUT_ANSWER_MS - 1);
+    expect(paths()).toEqual([path]);
+    expect(sent[0]!.signal?.aborted).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    await Promise.all([silent, waiting]);
+    expect(sent[0]!.signal?.aborted).toBe(true);
+    await expect(write()).rejects.toMatchObject(NOT_SENT);
+    // The user can still try again.
+    const again = signOut();
+    expect(sent[1]!.signal?.aborted).toBe(false);
+    sent[1]!.answer(200);
+    expect((await again).status).toBe(200);
+    expect(paths()).toEqual([path, "/auth/logout"]);
+    expect(vi.getTimerCount()).toBe(0);
   });
 
   it("sends a request that changes nothing, whatever its method, as it does a read", async () => {

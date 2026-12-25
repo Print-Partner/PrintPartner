@@ -140,6 +140,13 @@ const preview = (
         old: null,
         new: { kind: "integer", value: 4 },
       },
+      {
+        draft_part_id: 12,
+        filename: "gear.stl",
+        field: "quantity_effective",
+        old: { kind: "integer", value: 2 },
+        new: { kind: "integer", value: 4 },
+      },
     ],
     header: [{ field: "name", old: "Bracket kit", new: "Bracket kit v2" }],
     inputs: [],
@@ -1563,7 +1570,9 @@ describe("UI6-02 Accept gate", () => {
     const header = within(gate).getByRole("row", { name: /Name/ });
     expect(header.textContent).toContain("Bracket kit");
     expect(header.textContent).toContain("Bracket kit v2");
-    expect(within(gate).getByText("gear.stl: Quantity none to 4")).toBeTruthy();
+    // The core lists the typed quantity and the one that counts; the gate says it once.
+    const quantities = within(gate).getAllByText(/^gear\.stl: Quantity/);
+    expect(quantities.map((line) => line.textContent)).toEqual(["gear.stl: Quantity 2 to 4"]);
     expect(within(gate).getByText("gear.stl, unit 1: printed")).toBeTruthy();
     expect(within(gate).getByText("Plate 1 on Voron 2.4 is cleared (3 units)")).toBeTruthy();
     expect(

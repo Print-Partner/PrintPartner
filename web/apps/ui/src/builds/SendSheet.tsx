@@ -321,6 +321,46 @@ function UnitsField({
   );
 }
 
+function FileField({
+  file,
+  problem,
+  onChange,
+}: {
+  file: File | null;
+  problem: string | null;
+  onChange: (file: File | null) => void;
+}) {
+  const picker = useRef<HTMLInputElement>(null);
+  const filename = useId();
+  return (
+    <div className="pp-row-actions">
+      <input
+        ref={picker}
+        hidden
+        aria-label="Sliced file"
+        type="file"
+        accept=".gcode,.gco,.bgcode"
+        onChange={(event) => {
+          onChange(event.currentTarget.files?.[0] ?? null);
+          event.currentTarget.value = "";
+        }}
+      />
+      <button
+        type="button"
+        className="pp-button"
+        aria-describedby={filename}
+        onClick={() => picker.current?.click()}
+      >
+        {file ? "Change sliced file" : "Choose sliced file"}
+      </button>
+      <span id={filename} aria-live="polite" className="pp-digest">
+        {file?.name ?? "No file chosen"}
+      </span>
+      {problem && <p role="alert">{problem}</p>}
+    </div>
+  );
+}
+
 /**
  * "Send a file": choose a sliced file, a printer and upload-only or upload-and-start. Taking the
  * sheet away before Add answers, by any way to close it or by leaving the screen, cancels the
@@ -361,7 +401,7 @@ export function SendSheet({
     if (step !== "adding") endPress();
   }, [step]);
   const [problem, setProblem] = useState<{ file: string; why: string } | null>(null);
-  const ids = { file: useId(), printer: useId() };
+  const printerFieldId = useId();
   const offline = useConnection() === "offline";
 
   const printer = printers.data?.printers.filter(sendable).find((p) => p.id === printerId);
@@ -439,19 +479,10 @@ export function SendSheet({
   }
   return (
     <DetailSheet title="Send a file" onClose={close} stops={step === "adding"}>
-      <div className="pp-field">
-        <label htmlFor={ids.file}>Sliced file</label>
-        <input
-          id={ids.file}
-          type="file"
-          accept=".gcode,.gco,.bgcode"
-          onChange={(event) => setFile(event.target.files?.[0] ?? null)}
-        />
-        {fileProblem && <p role="alert">{fileProblem}</p>}
-      </div>
+      <FileField file={file} problem={fileProblem} onChange={setFile} />
       {sliced && <UnitsField preview={preview} linked={linked} />}
       <PrinterField
-        id={ids.printer}
+        id={printerFieldId}
         printers={printers}
         printerId={printerId}
         onChange={setPrinterId}

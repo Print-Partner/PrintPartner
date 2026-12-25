@@ -1,17 +1,14 @@
 import type { Health, ProfileSummary } from "@print-partner/rust-client";
 import type { QueryClient } from "@tanstack/react-query";
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { createMemoryRouter } from "react-router";
+import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { App, createQueryClient } from "../App";
+import { mountApp } from "../App.test-utils";
+import { signedInHealth } from "../core/health.test-utils";
+import { json } from "../core/response.test-utils";
 import { OFFLINE_REASON } from "../frame/connection";
-import { routes } from "../routes";
 import { firstStlPath } from "../screen/sourceThumb";
 import { firstSourceId } from "./buildThumb";
 import { normalizeOrderNumber } from "./BuildsList";
-
-const json = (body: unknown, status = 200) =>
-  new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
 
 const summary = (
   id: number,
@@ -42,24 +39,12 @@ const BUILDS = [
   }),
 ];
 
-const health = (orders: "on" | "off"): Health => ({
-  ok: true,
-  authenticated: true,
-  authentication_required: true,
-  capabilities: [],
-  degraded_detail: null,
-  discord_oauth_configured: false,
-  github_oauth_configured: false,
-  multi_user: false,
-  owner_mapping_required: false,
-  registration_open: false,
-  single_user_auth: true,
-  single_user_setup_required: false,
-  modules:
+const health = (orders: "on" | "off") =>
+  signedInHealth(
     orders === "on"
       ? [{ module: "orders", state: "on" }]
       : [{ module: "orders", state: "off", reason: "default_off" }],
-});
+  );
 
 const action = (planId: number, kind: string, label: string, reason: string) => ({
   kind,
@@ -314,14 +299,8 @@ const plans: Handler = (path) => {
 
 function renderAt(path: string, fetchImpl: ReturnType<typeof core>) {
   vi.stubGlobal("fetch", fetchImpl);
-  const router = createMemoryRouter(routes, { initialEntries: [path] });
-  const queryClient = createQueryClient();
   // Keep the app's retry counts, without the backoff between attempts.
-  queryClient.setDefaultOptions({
-    queries: { ...queryClient.getDefaultOptions().queries, retryDelay: 0 },
-  });
-  render(<App router={router} queryClient={queryClient} />);
-  return { router, queryClient };
+  return mountApp(path, { queries: { retryDelay: 0 } });
 }
 
 const table = () => screen.getByRole("table", { name: "Builds" });

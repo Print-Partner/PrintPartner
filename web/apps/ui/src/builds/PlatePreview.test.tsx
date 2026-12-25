@@ -2,10 +2,11 @@ import { cleanup, render, screen, within } from "@testing-library/react";
 import { createMemoryRouter } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { App, createQueryClient } from "../App";
+import { json } from "../core/response.test-utils";
 import { routes } from "../routes";
 import type { ManagedPlate } from "./managedPlates";
 import { formatMm, PlatePreview } from "./PlatePreview";
-import { health, json } from "./sendQueueFake.test-utils";
+import { health } from "./sendQueueFake.test-utils";
 
 const PLATE_WITH_GEOMETRY: ManagedPlate = {
   plate_id: "plate_1",

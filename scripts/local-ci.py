@@ -32,7 +32,7 @@ CONTRACTS = "desktop-contracts.yml#"
 class Step:
     id: str
     title: str
-    # Workflow lines, copied verbatim from the `ci` sources ("file.yml#Step name").
+    # Steps with `ci` sources ("file.yml#Step name") copy these lines verbatim.
     commands: tuple = ()
     ci: tuple = ()
     # Local-only lines that run before `commands`, where CI's own line cannot run locally.
@@ -126,27 +126,24 @@ STEPS = [
          ("rust-deps-weekly.yml#Check unused Rust dependencies",),
          requires=(("python3", None), ("cargo", None), ("cargo-machete", MACHETE_VERSION))),
     Step("web-assets", "desktop web assets and rust/bundle-manifest.json",
-         ("npm --prefix web ci",
-          "npm --prefix web run build",
-          '"$MANIFEST_PYTHON" rust/scripts/build-desktop-manifest.py --web web '
-          '--output rust/bundle-manifest.json --commit "$GITHUB_SHA"'),
+         ('"$MANIFEST_PYTHON" rust/scripts/build-desktop-manifest.py --web web '
+          '--output rust/bundle-manifest.json --commit "$GITHUB_SHA"',),
          (CROSS_OS + "Build desktop assets and generate measured manifest",),
+         # The generator builds the UI on a full install. Its packaging path can
+         # measure a prebuilt dist, which may be stale in a developer checkout.
+         setup=("npm --prefix web ci",
+                'if [[ ! -f web/apps/ui/package.json || '
+                '! -f web/node_modules/@print-partner/rust-client/package.json ]]; then\n'
+                '  echo "web-assets needs the UI and rust-client workspaces after npm ci" >&2\n'
+                '  exit 1\n'
+                'fi'),
          requires=(("node", "v24.21.0"), ("npm", None), ("python3", None)),
          env={"VITE_PRINT_PARTNER_DESKTOP": "1", "MANIFEST_PYTHON": "python3"}),
-    # The replacement UI package. The hosted `ui` job runs its tests and build on
-    # Node 24.21.0. These local lines also lint and open a browser, on Node 24.
-    # After web-assets, which installs web/node_modules on Node 24. Vitest
-    # exits nonzero when it finds no tests.
-    Step("ui-package", "replacement UI package typecheck, lint, tests, build and font requests",
-         # The package's build script runs its typecheck first, so there is no separate
-         # typecheck line. web-assets already measures the UI build; this repeat build
-         # must stay deterministic so runtime tests still use the measured bytes.
+    Step("ui-package", "UI lint, tests and browser checks",
+         # Run the browser last so a missing engine returns 77 for the step.
+         commands=("npm --prefix web run test:browser --workspace @print-partner/ui",),
          setup=("npm --prefix web run lint --workspace @print-partner/ui",
-                "npm --prefix web run test --workspace @print-partner/ui",
-                "npm --prefix web run build --workspace @print-partner/ui",
-                # Serves the build and fails on any request to another origin. Last, so
-                # its exit 77 for a missing browser engine is the step's status.
-                "npm --prefix web run test:browser --workspace @print-partner/ui"),
+                "npm --prefix web run test --workspace @print-partner/ui"),
          requires=(("node", "v24.21.0"), ("npm", None), ("python3", None)),
          skip_status=77),
     # After web-assets, which installs the parser it loads from web/node_modules.
@@ -350,6 +347,8 @@ def base_env(env):
         env["GITHUB_SHA"] = sha.stdout.strip()
     target = Path(env.get("CARGO_TARGET_DIR") or ROOT / "rust/target")
     env.setdefault("RUNNER_TEMP", str(target / "local-ci"))
+    # A cached pp-core build script can have another checkout's path compiled into it.
+    env.setdefault("PP_DESKTOP_RELEASE_MANIFEST", str(ROOT / "rust/bundle-manifest.json"))
     return use_sccache(env)
 
 
@@ -437,6 +436,11 @@ def main(argv=None, env=None, run=run_bash, affected=affected_nextest_filter,
         if step.id == FAST_NEXTEST:
             # The cargo steps' own NEXTEST_FILTER=all() would override the caller's.
             step = replace(step, env={**step.env, "NEXTEST_FILTER": affected(env)})
+        if step.id == "ui-package" and not any(
+                status == "PASS" and done.id == "web-assets" for status, done, _ in results):
+            # Only a successful build in this invocation covers the UI typecheck.
+            step = replace(step, setup=(*step.setup,
+                                        "npm --prefix web run build --workspace @print-partner/ui"))
         print(f"\n== RUN {step.id}: {step.title}", flush=True)
         started = time.monotonic()
         code = run(step.id, "\n".join(step.setup + step.commands), ROOT / step.cwd, step_env(step, env))

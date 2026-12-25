@@ -422,6 +422,13 @@ function planRead(found, rest) {
           old: null,
           new: { kind: "integer", value: 4 },
         },
+        {
+          draft_part_id: 12,
+          filename: "fixture_gear.stl",
+          field: "quantity_effective",
+          old: { kind: "integer", value: 2 },
+          new: { kind: "integer", value: 4 },
+        },
       ],
       header: [
         { field: "name", old: found.name, new: `${found.name} v2` },

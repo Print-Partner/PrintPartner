@@ -1,17 +1,15 @@
-import type { FarmPrinterList, Health } from "@print-partner/rust-client";
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { createMemoryRouter } from "react-router";
+import type { FarmPrinterList } from "@print-partner/rust-client";
+import { cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import { App, createQueryClient } from "../App";
+import { mountApp } from "../App.test-utils";
+import { signedInHealth } from "../core/health.test-utils";
 import { redirectServers } from "../core/redirectServers.test-utils";
+import { json } from "../core/response.test-utils";
 import { clickAt, newPlace } from "../frame/clickAt.test-utils";
-import { routes } from "../routes";
 
 type Printer = FarmPrinterList["printers"][number];
 type Answer = (body: unknown, init?: RequestInit) => Response | Promise<Response>;
 
-const json = (body: unknown, status = 200) =>
-  new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
 const PROBLEMS: Record<number, string> = { 400: "validation", 403: "forbidden", 404: "not-found", 409: "conflict", 422: "validation", 500: "internal", 503: "unavailable", 504: "timeout" };
 const problem = (status: number, detail: string, errors?: { pointer: string; detail: string }[]) =>
   new Response(JSON.stringify({ type: `urn:print-partner:problem:${PROBLEMS[status] ?? "internal"}`, title: "Error", status, detail, ...(errors ? { errors } : {}) }), {
@@ -19,21 +17,7 @@ const problem = (status: number, detail: string, errors?: { pointer: string; det
   });
 const plain = (status: number, text: string) => new Response(text, { status, headers: { "content-type": "text/plain" } });
 
-const HEALTH: Health = {
-  ok: true,
-  authenticated: true,
-  authentication_required: true,
-  capabilities: [],
-  degraded_detail: null,
-  discord_oauth_configured: false,
-  github_oauth_configured: false,
-  multi_user: false,
-  owner_mapping_required: false,
-  registration_open: false,
-  single_user_auth: true,
-  single_user_setup_required: false,
-  modules: [{ module: "farm", state: "on" }],
-};
+const HEALTH = signedInHealth([{ module: "farm", state: "on" }]);
 
 const printer = (id: string, name: string, integration: Printer["integration"]): Printer => ({
   id,
@@ -68,11 +52,7 @@ function renderPrinters(answers: Record<string, Answer>) {
     return (answers[key] ?? (() => problem(500, `no answer for ${key}`)))(body, init);
   });
   vi.stubGlobal("fetch", fetchMock);
-  const queryClient = createQueryClient();
-  queryClient.setDefaultOptions({
-    queries: { ...queryClient.getDefaultOptions().queries, retry: false, retryDelay: 0 },
-  });
-  render(<App router={createMemoryRouter(routes, { initialEntries: ["/settings"] })} queryClient={queryClient} />);
+  mountApp("/settings", { queries: { retry: false, retryDelay: 0 } });
   return writes;
 }
 
@@ -497,6 +477,23 @@ describe("Editing a printer", () => {
     press("Save changes");
     expect(await screen.findByText("Saved Voron.")).toBeTruthy();
     expect(writes.at(-1)).toEqual(["PATCH /api/v2/integrations/i-1", { base_url: first }]);
+  });
+
+  it("sends a stored 0 mm side again after a save with no answer, and shows why the core refuses it", async () => {
+    let lost = true;
+    const { writes, dialog } = await openEdit({
+      [ONE]: () => json({ ...NO_HEIGHT, bed_width_mm: 0 }),
+      "PATCH /api/v2/printers/p-1": () => (lost ? problem(503, "Service unavailable") : problem(422, "Bed is too small")),
+    });
+    await bed(dialog, "width");
+    type("Bed width (mm)", "300");
+    press("Save changes");
+    await within(dialog).findByText(/is not confirmed/);
+    lost = false;
+    type("Bed width (mm)", "0");
+    press("Save changes");
+    expect(await within(dialog).findByText("The bed size was not saved: Bed is too small.")).toBeTruthy();
+    expect(writes.at(-1)).toEqual(["PATCH /api/v2/printers/p-1", { bed_width_mm: 0 }]);
   });
 
   it("saves the name of a printer whose stored bed size is outside the limits", async () => {

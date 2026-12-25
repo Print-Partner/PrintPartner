@@ -803,8 +803,9 @@ mod with_feature {
         let fixture = Fixture::start().await;
         put(&fixture, "feature_toggles", r#"{"farm":true}"#);
         let settings = fixture.owner.lock().unwrap().client();
-        let held: Vec<_> = (0..4)
-            .map(|_| settings.reader(Duration::ZERO).unwrap())
+        // The gateway's first printer settings read can still hold a reader.
+        let held: Vec<_> = (0..Limits::default().readers)
+            .map(|_| settings.reader(Duration::from_secs(1)).unwrap())
             .collect();
         let (status, body) = fixture.get("/health", None).await;
         assert_eq!(status, 200, "{body}");

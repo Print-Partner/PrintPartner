@@ -78,9 +78,8 @@ shortcuts, the palette and the shortcut list read it. `/` redirects to `/today`.
   after the first try, as when the computer slept (`retryOnTime`). So nothing goes
   out because the user came back to the window. Reads run again on reconnect, except on
   Board and account setup, where a refused read would drop typed text. An action that
-  could publish, replace or drop the draft (Restore as draft, Apply, revoking this
-  device) is off, with the reason, while a Plan save is running (`usePlanSaving` in
-  `src/core/planSaves.ts`).
+  could publish or replace the draft (Restore as draft, Apply) is off, with the
+  reason, while a Plan save is running (`usePlanSaving` in `src/core/planSaves.ts`).
 
 Every screen renders through `ScreenTemplate` (`src/screen/ScreenTemplate.tsx`).
 Loading reserves its
@@ -196,12 +195,16 @@ policy; see [Content security policy](../../../docs/network-sharing.md#content-s
 - **Messages.** A wrong email or password, 20 attempts in a minute (429), and an
   unreachable core each have their own text, with no account detail. An
   unreachable core offers Try again.
-- **Sign out** is in the header. It calls `/auth/logout`, drops cached reads and
+- **Sign out** in the header and **Revoke this device** in Settings list unsaved Plan edits by
+  Build before asking for confirmation. A pending save stays on the list even if the user types
+  its value again. Cancel keeps the edits. Plan fields are read-only while either request is in
+  flight. Sign out calls `/auth/logout`, drops cached reads and
   replaces the page with `/login`; Back loads the page before afresh, which asks for sign-in
   again. If sign-out
   does not finish, the header says so and the page stays. Writes wait for the answer to a sign-out,
-  and to revoking this device (`endSession` in `src/core/client.ts`). If that answer is lost or cut
-  off, or is a 5xx, the session may have ended and the user can sign in from another tab. The page
+  and to revoking this device (`endSession` in `src/core/client.ts`). After 15 seconds the page
+  aborts the request so a late logout response cannot clear a newer sign-in. If the answer is
+  lost, cut off or a 5xx, the session may have ended and the user can sign in from another tab. The page
   then sends no write until it is loaded afresh, says so, and still offers the sign-out again; going
   to another page loads that afresh. A refusal of that second sign-out does not end the doubt. Reads,
   and requests that change nothing such as the send preview, go on, so a 401 to one opens sign-in as
@@ -578,6 +581,11 @@ applies to every file in this package. It fails:
 - any `@print-partner/*` package that is not on its allowlist, including
   `@print-partner/contracts`, `@print-partner/domain`, `@print-partner/server`
   and `@print-partner/web`.
+
+Production modules cannot import or re-export `*.test.*`, `*.spec.*` or
+`*.test-utils` modules, files under `test/` or `src/test/`, or the Vitest setup
+files `testSetup.ts` and `testSockets.ts`. The rule checks literal paths,
+including dynamic imports, with or without a file extension.
 
 `test/boundary.test.ts` plants each of those imports and expects the rule to
 fail it. Do not add `paths` or Vite aliases that point outside this package.

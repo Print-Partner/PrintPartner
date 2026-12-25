@@ -1,21 +1,18 @@
 import type {
-  Health,
   ProfileLayers,
   ProfileSummary,
   SetBaseRequest,
   SourceList,
 } from "@print-partner/rust-client";
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { createMemoryRouter } from "react-router";
+import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import { App, createQueryClient } from "../App";
+import { mountApp } from "../App.test-utils";
+import { signedInHealth } from "../core/health.test-utils";
 import { redirectServers } from "../core/redirectServers.test-utils";
-import { routes } from "../routes";
+import { json } from "../core/response.test-utils";
 import { refusalText } from "../screen/SourceSelect";
 
 // GRE-1866: a scripted core enforcing `expected_base_project_id` identically to Rust.
-const json = (body: unknown, status = 200) =>
-  new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
 /** The core's own problem: `application/problem+json`, valid, with the answer's status. */
 const problem = (status: number, detail: string, code?: string) =>
   new Response(
@@ -23,21 +20,7 @@ const problem = (status: number, detail: string, code?: string) =>
     { status, headers: { "content-type": "application/problem+json" } },
   );
 
-const health: Health = {
-  ok: true,
-  authenticated: true,
-  authentication_required: true,
-  capabilities: [],
-  degraded_detail: null,
-  discord_oauth_configured: false,
-  github_oauth_configured: false,
-  multi_user: false,
-  owner_mapping_required: false,
-  registration_open: false,
-  single_user_auth: true,
-  single_user_setup_required: false,
-  modules: [],
-};
+const health = signedInHealth([]);
 
 type Source = SourceList["sources"][number];
 type Layer = ProfileLayers["layers"][number];
@@ -247,12 +230,7 @@ function scriptedCore({
 
 function renderAt(path: string, fetchMock: ReturnType<typeof scriptedCore>["fetchMock"]) {
   vi.stubGlobal("fetch", fetchMock);
-  const router = createMemoryRouter(routes, { initialEntries: [path] });
-  const queryClient = createQueryClient();
-  queryClient.setDefaultOptions({
-    queries: { ...queryClient.getDefaultOptions().queries, retry: false },
-  });
-  render(<App router={router} queryClient={queryClient} />);
+  const { router, queryClient } = mountApp(path, { queries: { retry: false } });
   return Object.assign(router, { queryClient });
 }
 

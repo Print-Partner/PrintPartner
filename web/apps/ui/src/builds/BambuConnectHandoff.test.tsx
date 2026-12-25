@@ -1,6 +1,7 @@
 import { cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { fakeCore, json, problem, renderAt, writes } from "./sendQueueFake.test-utils";
+import { json } from "../core/response.test-utils";
+import { fakeCore, problem, renderAt, writes } from "./sendQueueFake.test-utils";
 
 const STAGE = "/api/v2/plans/2/bambu-connect-handoff";
 const URL = "bambu-connect://import-file?path=%2Fplate.gcode&name=plate&version=1.0.0";

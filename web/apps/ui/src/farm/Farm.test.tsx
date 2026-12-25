@@ -1,18 +1,14 @@
 import type { FarmPrinterList, Health } from "@print-partner/rust-client";
-import { act, cleanup, render, screen, within } from "@testing-library/react";
-import { createMemoryRouter } from "react-router";
+import { act, cleanup, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { App, createQueryClient } from "../App";
+import { mountApp } from "../App.test-utils";
 import { endRequests } from "../core/client";
-import { routes } from "../routes";
+import { json } from "../core/response.test-utils";
 import { sockets, type FakeSocket } from "../testSockets";
 import { PRINTER_DISPLAY_STATES } from "../status/PrinterStatus";
 
 type FarmPrinter = FarmPrinterList["printers"][number];
 type View = FarmPrinter["state"];
-
-const json = (body: unknown, status = 200) =>
-  new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
 
 const HEARD = "2026-11-05T20:00:00Z";
 
@@ -99,8 +95,7 @@ function core({ printers = FLEET, farm = "on" as "on" | "off" } = {}) {
 
 function renderAt(path: string, fetchImpl = core()) {
   vi.stubGlobal("fetch", fetchImpl);
-  const router = createMemoryRouter(routes, { initialEntries: [path] });
-  render(<App router={router} queryClient={createQueryClient()} />);
+  mountApp(path);
   return { fetchMock: fetchImpl };
 }
 

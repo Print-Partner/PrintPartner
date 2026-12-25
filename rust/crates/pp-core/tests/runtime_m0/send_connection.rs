@@ -7,6 +7,7 @@ use crate::watcher_proof::{
     proof_data, run_in_child, seed_settings, shut_down, signed_in, start_rust_only,
 };
 use axum::http::StatusCode;
+use pp_storage::send_queue::writes::MISSING_ARTIFACT;
 use pp_testkit::moonraker::RoutedPrinter;
 use serde_json::{Value, json};
 
@@ -50,7 +51,7 @@ impl Page {
     }
 
     async fn settled(&self, id: &str) -> Value {
-        settled(&self.origin, &self.cookie, id).await["state"].clone()
+        settled(&self.origin, &self.cookie, id).await
     }
 }
 
@@ -117,7 +118,7 @@ async fn proof_in_child() {
     edit(json!({"name": "Voron 2.4"})).await;
     let (status, sent) = start(&id, &confirmed).await;
     assert_eq!(status, StatusCode::OK, "{sent}");
-    assert_eq!(page.settled(&id).await, "done");
+    assert_eq!(page.settled(&id).await["state"], "done");
     assert_eq!(received(), [0, 2]);
 
     // Nobody confirmed this file for a machine, so it goes to the address the
@@ -128,7 +129,31 @@ async fn proof_in_child() {
         .ok("POST", &format!("{QUEUE}/drain"), Some(json!({})))
         .await;
     assert_eq!(drained["results"][0]["item_id"], id.as_str(), "{drained}");
-    assert_eq!(page.settled(&id).await, "done");
+    assert_eq!(page.settled(&id).await["state"], "done");
+    assert_eq!(received(), [2, 2]);
+
+    // GRE-2586: losing the staged file must not let a stale confirmation
+    // change the queue. Try the same item again on the current connection.
+    let id = queued().await;
+    let confirmed = page.shown().await;
+    edit(json!({"base_url": second.url()})).await;
+    std::fs::rename(data.join("exports/printer-uploads"), data.join("aside")).unwrap();
+    let before = page.settled(&id).await;
+    assert_eq!(before["state"], "queued");
+    let (status, refused) = start(&id, &confirmed).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{refused}");
+    assert_eq!(refused["code"], "send_connection_changed", "{refused}");
+    assert_eq!(page.settled(&id).await, before);
+    assert_eq!(received(), [2, 2]);
+
+    let (status, refused) = start(&id, &page.shown().await).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{refused}");
+    assert_eq!(refused["detail"], MISSING_ARTIFACT);
+    let failed = page.settled(&id).await;
+    assert_eq!(failed["state"], "error");
+    assert_eq!(failed["error"], MISSING_ARTIFACT);
+    assert_eq!(failed["outcome_unknown"], false);
+    assert_eq!(failed.get("upload_job_id"), Some(&Value::Null));
     assert_eq!(received(), [2, 2]);
     shut_down(runtime).await;
 }

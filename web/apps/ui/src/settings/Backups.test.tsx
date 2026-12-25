@@ -1,4 +1,3 @@
-import type { Health } from "@print-partner/rust-client";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { act, cleanup, fireEvent, render, waitFor, within } from "@testing-library/react";
@@ -6,14 +5,14 @@ import { createMemoryRouter } from "react-router";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { App, createQueryClient } from "../App";
 import { endRequests, fetchCore, reportUnauthorized } from "../core/client";
+import { signedInHealth } from "../core/health.test-utils";
+import { json } from "../core/response.test-utils";
 import { clickAt, newPlace } from "../frame/clickAt.test-utils";
 import { routes } from "../routes";
 import { typeOnPage } from "../frame/typedText.test-utils";
 import { LOST_RESTORE, SIGNED_OUT_RESTORE } from "./BackupsSection";
 import { forgetRestore } from "./restoreOutcome";
 
-const json = (body: unknown, status = 200) =>
-  new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
 /** The core's own problem document, as `pp-api` sends it. */
 const problem = (status: number, detail: string, extra: Record<string, unknown> = {}) =>
   new Response(
@@ -21,21 +20,7 @@ const problem = (status: number, detail: string, extra: Record<string, unknown> 
     { status, headers: { "content-type": "application/problem+json" } },
   );
 
-const HEALTH: Health = {
-  ok: true,
-  authenticated: true,
-  authentication_required: true,
-  capabilities: [],
-  degraded_detail: null,
-  discord_oauth_configured: false,
-  github_oauth_configured: false,
-  multi_user: false,
-  owner_mapping_required: false,
-  registration_open: false,
-  single_user_auth: true,
-  single_user_setup_required: false,
-  modules: [{ module: "farm", state: "on" }],
-};
+const HEALTH = signedInHealth([{ module: "farm", state: "on" }]);
 
 const SHA = "9f".repeat(32);
 const BACKUP = {

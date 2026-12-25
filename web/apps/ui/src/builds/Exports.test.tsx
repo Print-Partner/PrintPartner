@@ -1,32 +1,15 @@
-import type { Health, ProfileSummary } from "@print-partner/rust-client";
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { createMemoryRouter } from "react-router";
+import type { ProfileSummary } from "@print-partner/rust-client";
+import { cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { App, createQueryClient } from "../App";
+import { mountApp } from "../App.test-utils";
 import { endRequests } from "../core/client";
-import { routes } from "../routes";
+import { signedInHealth } from "../core/health.test-utils";
+import { json } from "../core/response.test-utils";
 
 // GRE-1534: the Production tab's downloads against a scripted core. The STL pack route is
 // GRE-1525 (#1780); its refusals are staged here, not on a runtime.
 
-const json = (body: unknown, status = 200) =>
-  new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
-
-const HEALTH: Health = {
-  ok: true,
-  authenticated: true,
-  authentication_required: true,
-  capabilities: [],
-  degraded_detail: null,
-  discord_oauth_configured: false,
-  github_oauth_configured: false,
-  multi_user: false,
-  owner_mapping_required: false,
-  registration_open: false,
-  single_user_auth: true,
-  single_user_setup_required: false,
-  modules: [{ module: "farm", state: "off", reason: "default_off" }],
-};
+const HEALTH = signedInHealth([{ module: "farm", state: "off", reason: "default_off" }]);
 
 const ACCEPTED: ProfileSummary["freshness"] = {
   status: "current",
@@ -99,13 +82,7 @@ function captureDownloads() {
 
 function renderAt(fetchMock: ReturnType<typeof core>) {
   vi.stubGlobal("fetch", fetchMock);
-  const router = createMemoryRouter(routes, { initialEntries: ["/builds/2/production"] });
-  const queryClient = createQueryClient();
-  queryClient.setDefaultOptions({
-    queries: { ...queryClient.getDefaultOptions().queries, retryDelay: 0 },
-  });
-  render(<App router={router} queryClient={queryClient} />);
-  return router;
+  return mountApp("/builds/2/production", { queries: { retryDelay: 0 } }).router;
 }
 
 const downloads = async () => within(await screen.findByRole("region", { name: "Downloads" }));

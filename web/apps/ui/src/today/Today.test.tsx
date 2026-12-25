@@ -4,19 +4,15 @@ import type {
   Health,
   TaskFeed,
 } from "@print-partner/rust-client";
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { createMemoryRouter } from "react-router";
+import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import { App, createQueryClient } from "../App";
+import { mountApp } from "../App.test-utils";
 import { redirectServers } from "../core/redirectServers.test-utils";
-import { routes } from "../routes";
+import { json } from "../core/response.test-utils";
 
 type Result = CheckoffResultList["results"][number];
 type Printer = FarmPrinterList["printers"][number];
 type Task = TaskFeed["tasks"][number];
-
-const json = (body: unknown, status = 200) =>
-  new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
 
 const result = (
   id: string,
@@ -235,8 +231,33 @@ function fakeCore({
 
 function renderToday(core: ReturnType<typeof fakeCore>) {
   vi.stubGlobal("fetch", core.fetchMock);
-  const router = createMemoryRouter(routes, { initialEntries: ["/today"] });
-  render(<App router={router} queryClient={createQueryClient()} />);
+  mountApp("/today");
+}
+
+async function renderWithVoron(core: ReturnType<typeof fakeCore>) {
+  renderToday(core);
+  await screen.findByRole("heading", { level: 3, name: "Voron 2.4" });
+}
+
+async function waitForConfirmAlert() {
+  await act(() => vi.advanceTimersByTimeAsync(4_000));
+  return screen.findByRole("alert");
+}
+
+function retryFromAlert() {
+  fireEvent.click(within(screen.getByRole("alert")).getByRole("button", { name: "Retry" }));
+}
+
+async function loseVoronReplies() {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  const core = fakeCore({ loseFirstAnswers: 3 });
+  const waiting = structuredClone(core.state.results);
+  renderToday(core);
+  fireEvent.click(await screen.findByRole("button", { name: "Confirm Voron 2.4 bed" }));
+  const alert = await waitForConfirmAlert();
+  expect(core.posts).toHaveLength(3);
+  expect(core.state.marked).toBe(3);
+  return { core, waiting, alert };
 }
 
 const hero = () => screen.getByRole("region", { name: /and confirm what came off/ });
@@ -425,8 +446,7 @@ describe("a burst names the lower units Progress needs first", () => {
         }),
       ],
     });
-    renderToday(core);
-    await screen.findByRole("heading", { level: 3, name: "Voron 2.4" });
+    await renderWithVoron(core);
     expect(
       within(bed("Voron 2.4")).getByText(
         "Progress fills from the left, so confirm Trident: hinge.stl unit 1 first, or pick those units with this bed below.",
@@ -464,8 +484,7 @@ describe("a burst names lower units that are still printing", () => {
       ],
       printers: [printer("voron", "Voron 2.4"), printer("annex", "Annex K3")],
     });
-    renderToday(core);
-    await screen.findByRole("heading", { level: 3, name: "Voron 2.4" });
+    await renderWithVoron(core);
     const note =
       "Lower units of these Parts are still printing: Annex K3: hinge.stl unit 1. Progress fills from the left, so the core refuses this until they come off and are confirmed, unless they were completed another way.";
     expect(within(bed("Voron 2.4")).getByText(note)).toBeTruthy();
@@ -503,8 +522,7 @@ describe("a burst names lower units no bed can confirm", () => {
         printer("trident", "Trident"),
       ],
     });
-    renderToday(core);
-    await screen.findByRole("heading", { level: 3, name: "Voron 2.4" });
+    await renderWithVoron(core);
     expect(
       within(bed("Voron 2.4")).getByText(
         "Lower units of these Parts are not confirmed on any print Today shows: Annex K3: hinge.stl unit 1. Progress fills from the left, so the core refuses this unless they were completed another way.",
@@ -530,8 +548,7 @@ describe("a burst names each blocking lower unit once, under its current print",
       ],
       printers: [printer("voron", "Voron 2.4"), printer("annex", "Annex K3")],
     });
-    renderToday(core);
-    await screen.findByRole("heading", { level: 3, name: "Voron 2.4" });
+    await renderWithVoron(core);
     expect(
       within(bed("Voron 2.4")).getByText(
         "Lower units of these Parts are still printing: Annex K3: hinge.stl unit 1. Progress fills from the left, so the core refuses this until they come off and are confirmed, unless they were completed another way.",
@@ -555,8 +572,7 @@ describe("a burst names each blocking lower unit once, under its current print",
       ],
       printers: [printer("voron", "Voron 2.4"), printer("annex", "Annex K3")],
     });
-    renderToday(core);
-    await screen.findByRole("heading", { level: 3, name: "Voron 2.4" });
+    await renderWithVoron(core);
     expect(
       within(bed("Voron 2.4")).getByText(
         "Lower units of these Parts are not confirmed on any print Today shows: Annex K3: hinge.stl unit 1. Progress fills from the left, so the core refuses this unless they were completed another way.",
@@ -628,12 +644,7 @@ describe("UI4-03 a retried confirm does not double count", () => {
   });
 
   it("offers Retry after the resends run out, still with the same key", async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true });
-    const core = fakeCore({ loseFirstAnswers: 3 });
-    renderToday(core);
-    fireEvent.click(await screen.findByRole("button", { name: "Confirm Voron 2.4 bed" }));
-    await act(() => vi.advanceTimersByTimeAsync(4_000));
-    const alert = await screen.findByRole("alert");
+    const { core, alert } = await loseVoronReplies();
     expect(alert.textContent).toContain("Could not confirm what came off.");
     fireEvent.click(within(alert).getByRole("button", { name: "Retry" }));
     expect(await screen.findByText("Confirmed 3 units from Voron 2.4.")).toBeTruthy();
@@ -661,12 +672,7 @@ describe("an uncertain write is reconciled, not repeated", () => {
   });
 
   it("reuses the unanswered key when the same bed is confirmed again", async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true });
-    const core = fakeCore({ loseFirstAnswers: 3 });
-    renderToday(core);
-    fireEvent.click(await screen.findByRole("button", { name: "Confirm Voron 2.4 bed" }));
-    await act(() => vi.advanceTimersByTimeAsync(4_000));
-    await screen.findByRole("alert");
+    const { core } = await loseVoronReplies();
     fireEvent.click(screen.getByRole("button", { name: "Confirm Voron 2.4 bed" }));
     expect(await screen.findByText("Confirmed 3 units from Voron 2.4.")).toBeTruthy();
     expect(screen.getByRole("button", { name: "Undo" })).toBeTruthy();
@@ -675,15 +681,10 @@ describe("an uncertain write is reconciled, not repeated", () => {
   });
 
   it("resends Retry with its key when the write landed and the bed is gone", async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true });
-    const core = fakeCore({ loseFirstAnswers: 3 });
-    renderToday(core);
-    fireEvent.click(await screen.findByRole("button", { name: "Confirm Voron 2.4 bed" }));
-    await act(() => vi.advanceTimersByTimeAsync(4_000));
-    await screen.findByRole("alert");
+    const { core } = await loseVoronReplies();
     await act(() => vi.advanceTimersByTimeAsync(30_000));
     await waitFor(() => expect(screen.queryByRole("heading", { name: "Voron 2.4" })).toBeNull());
-    fireEvent.click(within(screen.getByRole("alert")).getByRole("button", { name: "Retry" }));
+    retryFromAlert();
     expect(await screen.findByText("Confirmed 3 units from Voron 2.4.")).toBeTruthy();
     expect(screen.getByRole("button", { name: "Undo" })).toBeTruthy();
     expect(new Set(core.posts.map((p) => p.body.idempotency_key)).size).toBe(1);
@@ -691,51 +692,33 @@ describe("an uncertain write is reconciled, not repeated", () => {
   });
 
   it("rereads before Retry, so a burst undone elsewhere since the last poll is a new write", async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true });
-    const core = fakeCore({ loseFirstAnswers: 3 });
-    const waiting = structuredClone(core.state.results);
-    renderToday(core);
-    fireEvent.click(await screen.findByRole("button", { name: "Confirm Voron 2.4 bed" }));
-    await act(() => vi.advanceTimersByTimeAsync(4_000));
-    await screen.findByRole("alert");
+    const { core, waiting } = await loseVoronReplies();
     await act(() => vi.advanceTimersByTimeAsync(30_000));
     await waitFor(() => expect(screen.queryByRole("heading", { name: "Voron 2.4" })).toBeNull());
     core.state.results = waiting;
     core.state.marked = 0;
-    fireEvent.click(within(screen.getByRole("alert")).getByRole("button", { name: "Retry" }));
+    retryFromAlert();
     expect(await screen.findByText("Confirmed 3 units from Voron 2.4.")).toBeTruthy();
     expect(new Set(core.posts.map((p) => p.body.idempotency_key)).size).toBe(2);
     expect(core.state.marked).toBe(3);
   });
 
   it("sends Retry with a new key once a reread lists the bed waiting again", async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true });
-    const core = fakeCore({ loseFirstAnswers: 3 });
-    const waiting = structuredClone(core.state.results);
-    renderToday(core);
-    fireEvent.click(await screen.findByRole("button", { name: "Confirm Voron 2.4 bed" }));
-    await act(() => vi.advanceTimersByTimeAsync(4_000));
-    await screen.findByRole("alert");
+    const { core, waiting } = await loseVoronReplies();
     await act(() => vi.advanceTimersByTimeAsync(30_000));
     await waitFor(() => expect(screen.queryByRole("heading", { name: "Voron 2.4" })).toBeNull());
     core.state.results = waiting;
     core.state.marked = 0;
     await act(() => vi.advanceTimersByTimeAsync(30_000));
     await screen.findByRole("button", { name: "Confirm Voron 2.4 bed" });
-    fireEvent.click(within(screen.getByRole("alert")).getByRole("button", { name: "Retry" }));
+    retryFromAlert();
     expect(await screen.findByText("Confirmed 3 units from Voron 2.4.")).toBeTruthy();
     expect(new Set(core.posts.map((p) => p.body.idempotency_key)).size).toBe(2);
     expect(core.state.marked).toBe(3);
   });
 
   it("says nothing was marked when a resent key replays a burst undone elsewhere", async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true });
-    const core = fakeCore({ loseFirstAnswers: 3 });
-    const waiting = structuredClone(core.state.results);
-    renderToday(core);
-    fireEvent.click(await screen.findByRole("button", { name: "Confirm Voron 2.4 bed" }));
-    await act(() => vi.advanceTimersByTimeAsync(4_000));
-    await screen.findByRole("alert");
+    const { core, waiting } = await loseVoronReplies();
     // Undone elsewhere before Today rereads: the core keeps the receipt for that key.
     core.state.results = waiting;
     core.state.marked = 0;
@@ -791,13 +774,7 @@ describe("an uncertain write is reconciled, not repeated", () => {
   });
 
   it("drops the unanswered key once a reread no longer lists the bed", async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true });
-    const core = fakeCore({ loseFirstAnswers: 3 });
-    const waiting = structuredClone(core.state.results);
-    renderToday(core);
-    fireEvent.click(await screen.findByRole("button", { name: "Confirm Voron 2.4 bed" }));
-    await act(() => vi.advanceTimersByTimeAsync(4_000));
-    await screen.findByRole("alert");
+    const { core, waiting } = await loseVoronReplies();
     // The write landed, so the 30 s reread drops the bed.
     await act(() => vi.advanceTimersByTimeAsync(30_000));
     await waitFor(() => expect(screen.queryByRole("heading", { name: "Voron 2.4" })).toBeNull());
@@ -865,8 +842,7 @@ describe("UI4-04 with printer links down Today offers manual checkoff and loses 
         printer("annex", "Annex K3"),
       ],
     });
-    renderToday(core);
-    await screen.findByRole("heading", { level: 3, name: "Voron 2.4" });
+    await renderWithVoron(core);
     expect(screen.queryByRole("region", { name: "Prints the app cannot see finish" })).toBeNull();
     core.state.printers = [
       printer("voron", "Voron 2.4"),
@@ -883,8 +859,7 @@ describe("UI4-04 with printer links down Today offers manual checkoff and loses 
     vi.useFakeTimers({ shouldAdvanceTime: true });
     const core = fakeCore();
     const real = core.fetchMock.getMockImplementation()!;
-    renderToday(core);
-    await screen.findByRole("heading", { level: 3, name: "Voron 2.4" });
+    await renderWithVoron(core);
     expect(within(bed("Voron 2.4")).queryByText(/Printer link down/)).toBeNull();
     core.fetchMock.mockImplementation(async (path: string, init?: RequestInit) =>
       path === "/api/v2/printers" ? json({}, 500) : real(path, init),
@@ -971,8 +946,7 @@ const previewLines = () =>
 describe("UI5-01 P, F, digits, Space and Shift pick units and preview them before commit", () => {
   it("P picks the focused unit's plate and previews it without sending anything", async () => {
     const core = fakeCore({ results: SHARED() });
-    renderToday(core);
-    await screen.findByRole("heading", { level: 3, name: "Voron 2.4" });
+    await renderWithVoron(core);
     expect(preview().textContent).toContain("Nothing picked.");
     const gear = within(bed("Voron 2.4")).getByRole("checkbox", { name: "gear.stl unit 1" });
     gear.focus();
@@ -987,8 +961,7 @@ describe("UI5-01 P, F, digits, Space and Shift pick units and preview them befor
 
   it("F fills the focused unit's Part on every bed, and digits set its count from the lowest unit", async () => {
     const core = fakeCore({ results: SHARED() });
-    renderToday(core);
-    await screen.findByRole("heading", { level: 3, name: "Voron 2.4" });
+    await renderWithVoron(core);
     const section = screen.getByRole("region", { name: /^Clear 2 beds/ });
     const primaryActions = () =>
       within(section)
@@ -1018,8 +991,7 @@ describe("UI5-01 P, F, digits, Space and Shift pick units and preview them befor
   });
 
   it("Space ticks one unit and Shift picks a run from the last one ticked", async () => {
-    renderToday(fakeCore({ results: SHARED() }));
-    await screen.findByRole("heading", { level: 3, name: "Voron 2.4" });
+    await renderWithVoron(fakeCore({ results: SHARED() }));
     fireEvent.click(unit("bracket.stl unit 2"));
     expect(previewLines()).toEqual(["bracket.stl: +1 printed (unit 2)"]);
     fireEvent.click(within(bed("Trident")).getByRole("checkbox", { name: "gear.stl unit 2" }), {
@@ -1038,14 +1010,72 @@ describe("UI5-01 P, F, digits, Space and Shift pick units and preview them befor
   });
 
   it("leaves the frame's shortcuts alone for keys it does not use", async () => {
-    renderToday(fakeCore({ results: SHARED() }));
-    await screen.findByRole("heading", { level: 3, name: "Voron 2.4" });
+    await renderWithVoron(fakeCore({ results: SHARED() }));
     const box = unit("bracket.stl unit 2");
     fireEvent.keyDown(box, { key: "p", ctrlKey: true });
     fireEvent.keyDown(box, { key: "x" });
     expect(preview().textContent).toContain("Nothing picked.");
   });
 });
+
+// Drop the initial request and both retries before the core can record a write.
+// A second window can still reach the same core through the returned handler.
+function dropFirstConfirmation(core: ReturnType<typeof fakeCore>) {
+  const receive = core.fetchMock.getMockImplementation()!;
+  let drops = 3;
+  core.fetchMock.mockImplementation(async (path: string, init?: RequestInit) => {
+    if (path === "/api/v2/printer-checkoff/verify-batch" && drops > 0) {
+      drops -= 1;
+      throw new TypeError("Failed to fetch");
+    }
+    return receive(path, init);
+  });
+  return receive;
+}
+
+async function confirmElsewhere(
+  request: (path: string, init?: RequestInit) => Promise<Response>,
+  linkId: string,
+  ...units: { part_id: number; unit_index: number }[]
+) {
+  const response = await request("/api/v2/printer-checkoff/verify-batch", {
+    method: "POST",
+    body: JSON.stringify({
+      idempotency_key: "elsewhere",
+      beds: [
+        { link_id: linkId, decisions: units.map((unit) => ({ ...unit, result: "confirmed" })) },
+      ],
+    }),
+  });
+  expect(response.status).toBe(200);
+}
+
+function confirmOneUnitPerBed() {
+  fireEvent.click(unit("bracket.stl unit 2"));
+  fireEvent.click(within(bed("Trident")).getByRole("checkbox", { name: "gear.stl unit 2" }));
+  fireEvent.click(screen.getByRole("button", { name: "Confirm 2 picked units" }));
+}
+
+async function unpickTridentAfterDroppedConfirm() {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  const core = fakeCore({ results: SHARED() });
+  dropFirstConfirmation(core);
+  await renderWithVoron(core);
+  confirmOneUnitPerBed();
+  await waitForConfirmAlert();
+  expect(core.posts).toHaveLength(0);
+  expect(core.state.marked).toBe(0);
+  fireEvent.click(within(bed("Trident")).getByRole("checkbox", { name: "gear.stl unit 2" }));
+  return core;
+}
+
+async function confirmBothBedsWithoutReplies(core: ReturnType<typeof fakeCore>) {
+  await renderWithVoron(core);
+  fireEvent.click(screen.getByRole("button", { name: "Confirm Voron 2.4 bed" }));
+  await waitForConfirmAlert();
+  fireEvent.click(screen.getByRole("button", { name: "Confirm Trident bed" }));
+  await act(() => vi.advanceTimersByTimeAsync(4_000));
+}
 
 describe("UI5-02 one burst is one request and one undo entry", () => {
   it("keeps units picked while a burst is in flight after it succeeds", async () => {
@@ -1059,8 +1089,7 @@ describe("UI5-02 one burst is one request and one undo entry", () => {
           })
         : real(path, init),
     );
-    renderToday(core);
-    await screen.findByRole("heading", { level: 3, name: "Voron 2.4" });
+    await renderWithVoron(core);
     fireEvent.click(unit("bracket.stl unit 2"));
     fireEvent.click(screen.getByRole("button", { name: "Confirm 1 picked unit" }));
     fireEvent.click(within(bed("Trident")).getByRole("checkbox", { name: "gear.stl unit 2" }));
@@ -1074,8 +1103,7 @@ describe("UI5-02 one burst is one request and one undo entry", () => {
 
   it("does not bring back sent picks after an Undo", async () => {
     const core = fakeCore({ results: SHARED() });
-    renderToday(core);
-    await screen.findByRole("heading", { level: 3, name: "Voron 2.4" });
+    await renderWithVoron(core);
     fireEvent.click(unit("bracket.stl unit 2"));
     fireEvent.click(screen.getByRole("button", { name: "Confirm Voron 2.4 bed" }));
     await screen.findByText(/^Confirmed \d+ units? from Voron 2.4\./);
@@ -1091,13 +1119,9 @@ describe("UI5-02 one burst is one request and one undo entry", () => {
   it("resends a lost multi-bed burst with its key and sends the rest of the bed", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     const core = fakeCore({ results: SHARED(), loseFirstAnswers: 3 });
-    renderToday(core);
-    await screen.findByRole("heading", { level: 3, name: "Voron 2.4" });
-    fireEvent.click(unit("bracket.stl unit 2"));
-    fireEvent.click(within(bed("Trident")).getByRole("checkbox", { name: "gear.stl unit 2" }));
-    fireEvent.click(screen.getByRole("button", { name: "Confirm 2 picked units" }));
-    await act(() => vi.advanceTimersByTimeAsync(4_000));
-    await screen.findByRole("alert");
+    await renderWithVoron(core);
+    confirmOneUnitPerBed();
+    await waitForConfirmAlert();
     fireEvent.click(screen.getByRole("button", { name: "Confirm Voron 2.4 bed" }));
     expect(await screen.findByText("Confirmed 4 units from Voron 2.4 and Trident.")).toBeTruthy();
     const keys = core.posts.map((p) => p.body.idempotency_key);
@@ -1124,25 +1148,7 @@ describe("UI5-02 one burst is one request and one undo entry", () => {
   });
 
   it("sends a changed selection as a new burst when the lost one never landed", async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true });
-    const core = fakeCore({ results: SHARED() });
-    const real = core.fetchMock.getMockImplementation()!;
-    let drops = 3;
-    core.fetchMock.mockImplementation(async (path: string, init?: RequestInit) => {
-      if (path === "/api/v2/printer-checkoff/verify-batch" && drops > 0) {
-        drops -= 1;
-        throw new TypeError("Failed to fetch");
-      }
-      return real(path, init);
-    });
-    renderToday(core);
-    await screen.findByRole("heading", { level: 3, name: "Voron 2.4" });
-    fireEvent.click(unit("bracket.stl unit 2"));
-    fireEvent.click(within(bed("Trident")).getByRole("checkbox", { name: "gear.stl unit 2" }));
-    fireEvent.click(screen.getByRole("button", { name: "Confirm 2 picked units" }));
-    await act(() => vi.advanceTimersByTimeAsync(4_000));
-    await screen.findByRole("alert");
-    fireEvent.click(within(bed("Trident")).getByRole("checkbox", { name: "gear.stl unit 2" }));
+    const core = await unpickTridentAfterDroppedConfirm();
     fireEvent.click(screen.getByRole("button", { name: "Confirm 1 picked unit" }));
     expect(await screen.findByText("Confirmed 1 unit from Voron 2.4.")).toBeTruthy();
     expect(core.posts.map((p) => p.body.beds)).toEqual([
@@ -1163,13 +1169,9 @@ describe("UI5-02 one burst is one request and one undo entry", () => {
       }
       return real(path, init);
     });
-    renderToday(core);
-    await screen.findByRole("heading", { level: 3, name: "Voron 2.4" });
-    fireEvent.click(unit("bracket.stl unit 2"));
-    fireEvent.click(within(bed("Trident")).getByRole("checkbox", { name: "gear.stl unit 2" }));
-    fireEvent.click(screen.getByRole("button", { name: "Confirm 2 picked units" }));
-    await act(() => vi.advanceTimersByTimeAsync(4_000));
-    await screen.findByRole("alert");
+    await renderWithVoron(core);
+    confirmOneUnitPerBed();
+    await waitForConfirmAlert();
     fireEvent.click(within(bed("Trident")).getByRole("checkbox", { name: "gear.stl unit 2" }));
     failReads = 1;
     fireEvent.click(screen.getByRole("button", { name: "Confirm 1 picked unit" }));
@@ -1190,12 +1192,10 @@ describe("UI5-02 one burst is one request and one undo entry", () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     const core = fakeCore({ results: SHARED(), loseFirstAnswers: 3 });
     const waiting = structuredClone(core.state.results);
-    renderToday(core);
-    await screen.findByRole("heading", { level: 3, name: "Voron 2.4" });
+    await renderWithVoron(core);
     fireEvent.click(unit("bracket.stl unit 2"));
     fireEvent.click(screen.getByRole("button", { name: "Confirm 1 picked unit" }));
-    await act(() => vi.advanceTimersByTimeAsync(4_000));
-    await screen.findByRole("alert");
+    await waitForConfirmAlert();
     core.state.results = waiting;
     core.state.marked = 0;
     for (const r of core.state.receipts.values()) core.state.undone.add(r.undo_token);
@@ -1223,19 +1223,15 @@ describe("UI5-02 one burst is one request and one undo entry", () => {
       }
       return answer;
     });
-    renderToday(core);
-    await screen.findByRole("heading", { level: 3, name: "Voron 2.4" });
+    await renderWithVoron(core);
     fireEvent.click(screen.getByRole("button", { name: "Confirm Voron 2.4 bed" }));
-    await act(() => vi.advanceTimersByTimeAsync(4_000));
-    await screen.findByRole("alert");
+    await waitForConfirmAlert();
     loseAnswer = 3;
     fireEvent.click(screen.getByRole("button", { name: "Confirm Trident bed" }));
     await act(() => vi.advanceTimersByTimeAsync(4_000));
     await waitFor(() => expect(loseAnswer).toBe(0));
     expect(core.state.marked).toBe(2);
-    fireEvent.click(unit("bracket.stl unit 2"));
-    fireEvent.click(within(bed("Trident")).getByRole("checkbox", { name: "gear.stl unit 2" }));
-    fireEvent.click(screen.getByRole("button", { name: "Confirm 2 picked units" }));
+    confirmOneUnitPerBed();
     expect(await screen.findByText("Confirmed 3 units from Trident and Voron 2.4.")).toBeTruthy();
     expect(screen.getByRole("button", { name: "Undo" })).toBeTruthy();
     expect(new Set(core.posts.map((p) => p.body.idempotency_key)).size).toBe(2);
@@ -1248,17 +1244,9 @@ describe("UI5-02 one burst is one request and one undo entry", () => {
   it("replays every overlapping lost burst that landed, with one Undo for all of them", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     const core = fakeCore({ results: SHARED(), loseFirstAnswers: 6 });
-    renderToday(core);
-    await screen.findByRole("heading", { level: 3, name: "Voron 2.4" });
-    fireEvent.click(screen.getByRole("button", { name: "Confirm Voron 2.4 bed" }));
-    await act(() => vi.advanceTimersByTimeAsync(4_000));
-    await screen.findByRole("alert");
-    fireEvent.click(screen.getByRole("button", { name: "Confirm Trident bed" }));
-    await act(() => vi.advanceTimersByTimeAsync(4_000));
+    await confirmBothBedsWithoutReplies(core);
     await waitFor(() => expect(core.state.marked).toBe(5));
-    fireEvent.click(unit("bracket.stl unit 2"));
-    fireEvent.click(within(bed("Trident")).getByRole("checkbox", { name: "gear.stl unit 2" }));
-    fireEvent.click(screen.getByRole("button", { name: "Confirm 2 picked units" }));
+    confirmOneUnitPerBed();
     expect(await screen.findByText("Confirmed 5 units from Voron 2.4 and Trident.")).toBeTruthy();
     expect(new Set(core.posts.map((p) => p.body.idempotency_key)).size).toBe(2);
     expect(core.state.marked).toBe(5);
@@ -1275,19 +1263,11 @@ describe("UI5-02 one burst is one request and one undo entry", () => {
   it("names a burst undone elsewhere when another resent burst replays its receipt", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     const core = fakeCore({ results: SHARED(), loseFirstAnswers: 6 });
-    renderToday(core);
-    await screen.findByRole("heading", { level: 3, name: "Voron 2.4" });
-    fireEvent.click(screen.getByRole("button", { name: "Confirm Voron 2.4 bed" }));
-    await act(() => vi.advanceTimersByTimeAsync(4_000));
-    await screen.findByRole("alert");
-    fireEvent.click(screen.getByRole("button", { name: "Confirm Trident bed" }));
-    await act(() => vi.advanceTimersByTimeAsync(4_000));
+    await confirmBothBedsWithoutReplies(core);
     await waitFor(() => expect(core.state.marked).toBe(5));
     // The Voron burst is undone elsewhere before Today rereads; the Trident burst stands.
     core.state.undone.add([...core.state.receipts.values()][0]!.undo_token);
-    fireEvent.click(unit("bracket.stl unit 2"));
-    fireEvent.click(within(bed("Trident")).getByRole("checkbox", { name: "gear.stl unit 2" }));
-    fireEvent.click(screen.getByRole("button", { name: "Confirm 2 picked units" }));
+    confirmOneUnitPerBed();
     expect(await screen.findByText("Confirmed 2 units from Trident.")).toBeTruthy();
     expect(
       screen.getByText(
@@ -1300,34 +1280,13 @@ describe("UI5-02 one burst is one request and one undo entry", () => {
   it("says nothing was sent when no picked unit is still waiting", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     const core = fakeCore({ results: SHARED() });
-    const real = core.fetchMock.getMockImplementation()!;
-    let drops = 3;
-    core.fetchMock.mockImplementation(async (path: string, init?: RequestInit) => {
-      if (path === "/api/v2/printer-checkoff/verify-batch" && drops > 0) {
-        drops -= 1;
-        throw new TypeError("Failed to fetch");
-      }
-      return real(path, init);
-    });
-    renderToday(core);
-    await screen.findByRole("heading", { level: 3, name: "Voron 2.4" });
+    const real = dropFirstConfirmation(core);
+    await renderWithVoron(core);
     fireEvent.click(unit("bracket.stl unit 2"));
     fireEvent.click(screen.getByRole("button", { name: "Confirm 1 picked unit" }));
-    await act(() => vi.advanceTimersByTimeAsync(4_000));
-    await screen.findByRole("alert");
+    await waitForConfirmAlert();
     // Another window confirms unit 3 before Today rereads.
-    await real("/api/v2/printer-checkoff/verify-batch", {
-      method: "POST",
-      body: JSON.stringify({
-        idempotency_key: "elsewhere",
-        beds: [
-          {
-            link_id: "link-voron",
-            decisions: [{ part_id: 1, unit_index: 2, result: "confirmed" }],
-          },
-        ],
-      }),
-    });
+    await confirmElsewhere(real, "link-voron", { part_id: 1, unit_index: 2 });
     fireEvent.click(unit("bracket.stl unit 2"));
     fireEvent.click(unit("bracket.stl unit 3"));
     fireEvent.click(screen.getByRole("button", { name: "Confirm 1 picked unit" }));
@@ -1351,11 +1310,9 @@ describe("UI5-02 one burst is one request and one undo entry", () => {
       await real(path, init);
       throw new TypeError("Failed to fetch");
     });
-    renderToday(core);
-    await screen.findByRole("heading", { level: 3, name: "Voron 2.4" });
+    await renderWithVoron(core);
     fireEvent.click(screen.getByRole("button", { name: "Confirm Voron 2.4 bed" }));
-    await act(() => vi.advanceTimersByTimeAsync(4_000));
-    await screen.findByRole("alert");
+    await waitForConfirmAlert();
     mode = "drop";
     left = 3;
     fireEvent.click(screen.getByRole("button", { name: "Confirm Trident bed" }));
@@ -1363,24 +1320,13 @@ describe("UI5-02 one burst is one request and one undo entry", () => {
     await waitFor(() => expect(left).toBe(0));
     mode = "pass";
     // Another window confirms the whole Trident bed before Today rereads.
-    await real("/api/v2/printer-checkoff/verify-batch", {
-      method: "POST",
-      body: JSON.stringify({
-        idempotency_key: "elsewhere",
-        beds: [
-          {
-            link_id: "link-trident",
-            decisions: [
-              { part_id: 3, unit_index: 1, result: "confirmed" },
-              { part_id: 2, unit_index: 0, result: "confirmed" },
-            ],
-          },
-        ],
-      }),
-    });
-    fireEvent.click(unit("bracket.stl unit 2"));
-    fireEvent.click(within(bed("Trident")).getByRole("checkbox", { name: "gear.stl unit 2" }));
-    fireEvent.click(screen.getByRole("button", { name: "Confirm 2 picked units" }));
+    await confirmElsewhere(
+      real,
+      "link-trident",
+      { part_id: 3, unit_index: 1 },
+      { part_id: 2, unit_index: 0 },
+    );
+    confirmOneUnitPerBed();
     expect(await screen.findByText("Confirmed 3 units from Voron 2.4.")).toBeTruthy();
     expect(screen.getByText(/^Not marked on Trident: /)).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Undo" }));
@@ -1391,35 +1337,12 @@ describe("UI5-02 one burst is one request and one undo entry", () => {
   it("does not count a lost burst as landed when another write confirmed only part of it", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     const core = fakeCore({ results: SHARED() });
-    const real = core.fetchMock.getMockImplementation()!;
-    let drops = 3;
-    core.fetchMock.mockImplementation(async (path: string, init?: RequestInit) => {
-      if (path === "/api/v2/printer-checkoff/verify-batch" && drops > 0) {
-        drops -= 1;
-        throw new TypeError("Failed to fetch");
-      }
-      return real(path, init);
-    });
-    renderToday(core);
-    await screen.findByRole("heading", { level: 3, name: "Voron 2.4" });
-    fireEvent.click(unit("bracket.stl unit 2"));
-    fireEvent.click(within(bed("Trident")).getByRole("checkbox", { name: "gear.stl unit 2" }));
-    fireEvent.click(screen.getByRole("button", { name: "Confirm 2 picked units" }));
-    await act(() => vi.advanceTimersByTimeAsync(4_000));
-    await screen.findByRole("alert");
+    const real = dropFirstConfirmation(core);
+    await renderWithVoron(core);
+    confirmOneUnitPerBed();
+    await waitForConfirmAlert();
     // Another window confirms Trident's gear unit 2 before Today rereads.
-    await real("/api/v2/printer-checkoff/verify-batch", {
-      method: "POST",
-      body: JSON.stringify({
-        idempotency_key: "elsewhere",
-        beds: [
-          {
-            link_id: "link-trident",
-            decisions: [{ part_id: 3, unit_index: 1, result: "confirmed" }],
-          },
-        ],
-      }),
-    });
+    await confirmElsewhere(real, "link-trident", { part_id: 3, unit_index: 1 });
     fireEvent.click(within(bed("Trident")).getByRole("checkbox", { name: "gear.stl unit 2" }));
     fireEvent.click(screen.getByRole("button", { name: "Confirm 1 picked unit" }));
     expect(await screen.findByText("Confirmed 1 unit from Voron 2.4.")).toBeTruthy();
@@ -1447,8 +1370,7 @@ describe("UI5-02 one burst is one request and one undo entry", () => {
     );
     fireEvent.click(unit("bracket.stl unit 2"));
     fireEvent.click(screen.getByRole("button", { name: "Confirm 1 picked unit" }));
-    await act(() => vi.advanceTimersByTimeAsync(4_000));
-    await screen.findByRole("alert");
+    await waitForConfirmAlert();
     fireEvent.click(unit("bracket.stl unit 2"));
     fireEvent.click(unit("gear.stl unit 1"));
     fireEvent.click(screen.getByRole("button", { name: "Confirm 1 picked unit" }));
@@ -1476,17 +1398,9 @@ describe("UI5-02 one burst is one request and one undo entry", () => {
         );
       return real(path, init);
     });
-    renderToday(core);
-    await screen.findByRole("heading", { level: 3, name: "Voron 2.4" });
-    fireEvent.click(screen.getByRole("button", { name: "Confirm Voron 2.4 bed" }));
-    await act(() => vi.advanceTimersByTimeAsync(4_000));
-    await screen.findByRole("alert");
-    fireEvent.click(screen.getByRole("button", { name: "Confirm Trident bed" }));
-    await act(() => vi.advanceTimersByTimeAsync(4_000));
+    await confirmBothBedsWithoutReplies(core);
     await waitFor(() => expect(core.state.marked).toBe(5));
-    fireEvent.click(unit("bracket.stl unit 2"));
-    fireEvent.click(within(bed("Trident")).getByRole("checkbox", { name: "gear.stl unit 2" }));
-    fireEvent.click(screen.getByRole("button", { name: "Confirm 2 picked units" }));
+    confirmOneUnitPerBed();
     await screen.findByText("Confirmed 5 units from Voron 2.4 and Trident.");
     fireEvent.click(screen.getByRole("button", { name: "Undo" }));
     expect(await screen.findByText("Could not undo the confirmation.")).toBeTruthy();
@@ -1497,36 +1411,15 @@ describe("UI5-02 one burst is one request and one undo entry", () => {
   it("retries only the units still waiting when another write confirmed part of a lost burst", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     const core = fakeCore({ results: SHARED() });
-    const real = core.fetchMock.getMockImplementation()!;
-    let drops = 3;
-    core.fetchMock.mockImplementation(async (path: string, init?: RequestInit) => {
-      if (path === "/api/v2/printer-checkoff/verify-batch" && drops > 0) {
-        drops -= 1;
-        throw new TypeError("Failed to fetch");
-      }
-      return real(path, init);
-    });
-    renderToday(core);
-    await screen.findByRole("heading", { level: 3, name: "Voron 2.4" });
+    const real = dropFirstConfirmation(core);
+    await renderWithVoron(core);
     fireEvent.click(unit("bracket.stl unit 2"));
     fireEvent.click(unit("bracket.stl unit 3"));
     fireEvent.click(screen.getByRole("button", { name: "Confirm 2 picked units" }));
-    await act(() => vi.advanceTimersByTimeAsync(4_000));
-    await screen.findByRole("alert");
+    await waitForConfirmAlert();
     // Another window confirms unit 2 before the Retry.
-    await real("/api/v2/printer-checkoff/verify-batch", {
-      method: "POST",
-      body: JSON.stringify({
-        idempotency_key: "elsewhere",
-        beds: [
-          {
-            link_id: "link-voron",
-            decisions: [{ part_id: 1, unit_index: 1, result: "confirmed" }],
-          },
-        ],
-      }),
-    });
-    fireEvent.click(within(screen.getByRole("alert")).getByRole("button", { name: "Retry" }));
+    await confirmElsewhere(real, "link-voron", { part_id: 1, unit_index: 1 });
+    retryFromAlert();
     expect(await screen.findByText("Confirmed 1 unit from Voron 2.4.")).toBeTruthy();
     expect(
       core.posts.filter((p) => p.body.idempotency_key !== "elsewhere").map((p) => p.body.beds),
@@ -1555,12 +1448,10 @@ describe("UI5-02 one burst is one request and one undo entry", () => {
       }
       return answer;
     });
-    renderToday(core);
-    await screen.findByRole("heading", { level: 3, name: "Voron 2.4" });
+    await renderWithVoron(core);
     fireEvent.click(unit("bracket.stl unit 2"));
     fireEvent.click(screen.getByRole("button", { name: "Confirm 1 picked unit" }));
-    await act(() => vi.advanceTimersByTimeAsync(4_000));
-    await screen.findByRole("alert");
+    await waitForConfirmAlert();
     expect(core.state.marked).toBe(1);
     drop = 3;
     fireEvent.click(unit("bracket.stl unit 3"));
@@ -1569,19 +1460,8 @@ describe("UI5-02 one burst is one request and one undo entry", () => {
     await act(() => vi.advanceTimersByTimeAsync(4_000));
     await waitFor(() => expect(drop).toBe(0));
     // Another window confirms bracket unit 3 before the Retry.
-    await real("/api/v2/printer-checkoff/verify-batch", {
-      method: "POST",
-      body: JSON.stringify({
-        idempotency_key: "elsewhere",
-        beds: [
-          {
-            link_id: "link-voron",
-            decisions: [{ part_id: 1, unit_index: 2, result: "confirmed" }],
-          },
-        ],
-      }),
-    });
-    fireEvent.click(within(screen.getByRole("alert")).getByRole("button", { name: "Retry" }));
+    await confirmElsewhere(real, "link-voron", { part_id: 1, unit_index: 2 });
+    retryFromAlert();
     expect(await screen.findByText("Confirmed 2 units from Voron 2.4.")).toBeTruthy();
     expect(core.posts.at(-1)!.body.beds).toEqual([
       { link_id: "link-voron", decisions: [{ part_id: 3, unit_index: 0, result: "confirmed" }] },
@@ -1590,25 +1470,7 @@ describe("UI5-02 one burst is one request and one undo entry", () => {
   });
 
   it("sends a changed selection once when Confirm is double-clicked during the reread", async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true });
-    const core = fakeCore({ results: SHARED() });
-    const real = core.fetchMock.getMockImplementation()!;
-    let drops = 3;
-    core.fetchMock.mockImplementation(async (path: string, init?: RequestInit) => {
-      if (path === "/api/v2/printer-checkoff/verify-batch" && drops > 0) {
-        drops -= 1;
-        throw new TypeError("Failed to fetch");
-      }
-      return real(path, init);
-    });
-    renderToday(core);
-    await screen.findByRole("heading", { level: 3, name: "Voron 2.4" });
-    fireEvent.click(unit("bracket.stl unit 2"));
-    fireEvent.click(within(bed("Trident")).getByRole("checkbox", { name: "gear.stl unit 2" }));
-    fireEvent.click(screen.getByRole("button", { name: "Confirm 2 picked units" }));
-    await act(() => vi.advanceTimersByTimeAsync(4_000));
-    await screen.findByRole("alert");
-    fireEvent.click(within(bed("Trident")).getByRole("checkbox", { name: "gear.stl unit 2" }));
+    const core = await unpickTridentAfterDroppedConfirm();
     fireEvent.click(screen.getByRole("button", { name: "Confirm 1 picked unit" }));
     fireEvent.click(screen.getByRole("button", { name: "Confirm 1 picked unit" }));
     expect(await screen.findByText("Confirmed 1 unit from Voron 2.4.")).toBeTruthy();
@@ -1629,8 +1491,7 @@ describe("UI5-02 one burst is one request and one undo entry", () => {
           )
         : real(path, init),
     );
-    renderToday(core);
-    await screen.findByRole("heading", { level: 3, name: "Voron 2.4" });
+    await renderWithVoron(core);
     fireEvent.click(unit("bracket.stl unit 2"));
     fireEvent.click(screen.getByRole("button", { name: "Confirm 1 picked unit" }));
     expect((await screen.findByRole("alert")).textContent).toContain(
@@ -1642,8 +1503,7 @@ describe("UI5-02 one burst is one request and one undo entry", () => {
 
   it("confirms units from two beds in one request and undoes both with one token", async () => {
     const core = fakeCore({ results: SHARED() });
-    renderToday(core);
-    await screen.findByRole("heading", { level: 3, name: "Voron 2.4" });
+    await renderWithVoron(core);
     fireEvent.keyDown(within(bed("Voron 2.4")).getByRole("checkbox", { name: "gear.stl unit 1" }), {
       key: "f",
     });

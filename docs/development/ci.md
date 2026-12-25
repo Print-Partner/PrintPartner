@@ -4,7 +4,7 @@ A pull request, a push to `main`, and a merge group run four parts (GRE-1649):
 
 1. `actionlint` and `zizmor` in `.github/workflows/actionlint.yml`, unchanged.
 2. `rust (linux)` in `.github/workflows/rust-cross-os.yml`: `cargo fmt`, `cargo clippy -D warnings`, and `cargo nextest run` on the default build. After GRE-1646 that default is the Rust-only build. The commands pass no `--features` or `--no-default-features`. On `ubuntu-latest` (GRE-1664, rebalanced in GRE-1892) nextest runs as six `hash` partitions, and fmt plus clippy run on a separate part. The required check is the aggregate, still named `rust (linux)`.
-3. `ui` in `.github/workflows/web-ci.yml`: replacement UI lint, UI and generated Rust client tests, and a build of the replacement UI. The same workflow runs `ui-package` (non-required until A11; Node 24.21.0 with Chromium and WebKitGTK, `@print-partner/rust-client` `typecheck` and `test`, `knip`, and `@print-partner/ui` `typecheck`, `lint`, `test`, `build`, and `test:browser`), `ci-pins`, and `release-audit` on every ready PR, push and merge group.
+3. `ui` in `.github/workflows/web-ci.yml`: replacement UI lint, UI and generated Rust client tests, and a build of the replacement UI. The same workflow runs `ui-package` (non-required until A11; Node 24.21.0 with Chromium and WebKitGTK, `@print-partner/rust-client` `typecheck` and `test`, `knip`, and `@print-partner/ui` `build` and the `webkit` group of `test:browser`), `ui-chromium` (non-required; the `chromium` group), `ci-pins`, and `release-audit` on every ready PR, push and merge group.
 4. `rust image` and `rust image (arm64)` in `.github/workflows/rust-image.yml`: build `Dockerfile.rust` and run `scripts/docker-rust-smoke.py`, which includes sign-in, when image inputs change on a pull request (and on every push to `main` and merge group). `rust image` runs on `ubuntu-latest` (amd64) and `rust image (arm64)` on the native `ubuntu-24.04-arm` runner, so each architecture is built and run on its own hardware (GRE-1295).
 
 The general Linux Rust job runs `npm --prefix web run build` and `rust/scripts/build-desktop-manifest.py` to generate the compile input that `pp-core` embeds. Node parity and the legacy desktop smoke and packaging workflows remain dispatch-only. For desktop pull requests, see [Linux desktop check](#linux-desktop-check).
@@ -96,15 +96,15 @@ For the hosted result, check that `changes` logged `desktop-windows inputs chang
 
 `web-ci.yml` starts on every PR, pushes to `main` and `master`, merge groups,
 manual dispatch and reusable-workflow calls. Its jobs are `release-audit`,
-`ci-pins`, `ui` (required until A11), and `ui-package` (non-required until A11).
+`ci-pins`, `ui` (required until A11), and `ui-package` and `ui-chromium` (non-required until A11).
 There is no `web`, `web-build`, `sidecar` or Node `docker` job. The Rust
 image is `.github/workflows/rust-image.yml`, not this file.
 
-The `changes` job runs `ci-path-filter.py ui`. Both `ui` and `ui-package` need that output.
+The `changes` job runs `ci-path-filter.py ui`. `ui`, `ui-package` and `ui-chromium` need that output.
 The job fails if the selector fails, and runs the full UI checks if the diff is unknown. Draft PRs skip
 before runner allocation. The `ui` kind covers `web/apps/ui/`, `web/test/`, shared packages
 including `rust-client`, web scripts and configuration, fixtures, manifests,
-scripts (other than the non-build governance, sync and evidence scripts) and CI inputs. Both `ui` and `ui-package` run on Node 24.21.0:
+scripts (other than the non-build governance, sync and evidence scripts) and CI inputs. All three run on Node 24.21.0. `ui` runs:
 
 ```sh
 npm ci
@@ -120,8 +120,11 @@ npm run build --workspace @print-partner/ui
 `./.github/actions/linux-gui-deps`, sets `PLAYWRIGHT_CHROMIUM_EXECUTABLE=/usr/bin/google-chrome`,
 runs `npm run typecheck -w @print-partner/rust-client`,
 `npm test -w @print-partner/rust-client` (`client.mjs --verify`), and
-`npm run lint:dead` (`knip`), then runs `typecheck`, `lint`, `test`, `build`,
-and `dbus-run-session -- xvfb-run -a -s '-screen 0 1280x1024x24' npm run test:browser --workspace @print-partner/ui`.
+`npm run lint:dead` (`knip`), then runs `build` and
+`dbus-run-session -- xvfb-run -a -s '-screen 0 1280x1024x24' npm run test:browser --workspace @print-partner/ui -- webkit`.
+It leaves lint and the unit tests to `ui`, which runs on the same commits.
+`ui-chromium` builds the UI and runs the other browser checks with
+`npm run test:browser --workspace @print-partner/ui -- chromium` (GRE-2590). They need no WebKitGTK.
 The local `ui-package` step of `just ci` runs `@print-partner/ui` `lint`, `test`, `build`, and `test:browser`.
 
 The `web` kind remains in `scripts/ci-path-filter.py` so its tests stay, and no
@@ -517,7 +520,8 @@ typed on stays open when the session ends, and leaving it loads sign-in as a new
 document, so a save that still waited is never sent. `phone-tables` opens the Builds list, both Sources tables, a
 Plan's Parts, a Build's History and sends, the Farm log and the Filament deductions at 390 and 320 px: each row must
 be one card, every value named and no word broken that fits on its line. `all.mjs`
-lists its checks by name, so add a new `*.browser.mjs` file there. Under `xvfb-run` the harness reads the
+lists its checks by name in two groups, one per hosted job, so add a new `*.browser.mjs` file to one of them.
+With no group named, it runs both. Under `xvfb-run` the harness reads the
 script's stderr on its own descriptor, because `xvfb-run` merges stderr into
 stdout. A missing engine prints `SKIP <engine>`. `test/browser/all.mjs` runs
 every check even when one skips or fails, and exits with the worst status: a

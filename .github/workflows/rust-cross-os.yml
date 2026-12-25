@@ -192,6 +192,9 @@ jobs:
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: '24.21.0'
+          cache: ${{ runner.environment == 'github-hosted' && 'npm' || '' }}
+          cache-dependency-path: web/package-lock.json
+          package-manager-cache: false
       - name: Build desktop assets and generate measured manifest
         id: assets
         if: ${{ !cancelled() && steps.fmt.outcome == 'success' }}
@@ -205,7 +208,12 @@ jobs:
             sudo ln -sf "$node_path" /usr/bin/node
           fi
           npm --prefix web ci
-          npm --prefix web run build
+          for package in web/node_modules/@print-partner/rust-client/package.json web/apps/ui/package.json; do
+            if [[ ! -f "$package" ]]; then
+              echo "Missing $package after npm ci" >&2
+              exit 1
+            fi
+          done
           "$MANIFEST_PYTHON" rust/scripts/build-desktop-manifest.py --web web --output rust/bundle-manifest.json --commit "$GITHUB_SHA"
       - name: clippy
         if: ${{ !cancelled() && steps.assets.outcome == 'success' && (matrix.part == 'check' || matrix.part == '1/1') }}
@@ -275,7 +283,12 @@ jobs:
         run: |
           set -euo pipefail
           npm --prefix web ci
-          npm --prefix web run build
+          for package in web/node_modules/@print-partner/rust-client/package.json web/apps/ui/package.json; do
+            if [[ ! -f "$package" ]]; then
+              echo "Missing $package after npm ci" >&2
+              exit 1
+            fi
+          done
           "$MANIFEST_PYTHON" rust/scripts/build-desktop-manifest.py --web web --output rust/bundle-manifest.json --commit "$GITHUB_SHA"
       - name: Build the workspace
         run: cargo build --manifest-path rust/Cargo.toml --locked --workspace

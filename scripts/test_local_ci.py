@@ -1,11 +1,16 @@
 """Exercise the local CI command through its CLI entry point and the real workflows."""
 
 import contextlib
+import hashlib
 import importlib.util
 import io
 import json
+import os
 from pathlib import Path
 import re
+import shutil
+import subprocess
+import sys
 import tempfile
 import unittest
 import unittest.mock
@@ -82,6 +87,83 @@ class LocalReleaseArtifactTests(unittest.TestCase):
         self.assertFalse(artifacts.fresh(self.root, self.env, self.measure(self.stored)))
         self.manifest.unlink()
         self.assertFalse(artifacts.fresh(self.root, self.env, self.measure(self.stored)))
+
+
+class UiBuildTests(unittest.TestCase):
+    """Run the CLI and real manifest generator with npm recording workspace calls."""
+
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.script = self.root / "scripts/local-ci.py"
+        for source in ("scripts/local-ci.py", ".github/workflows/rust-deps-weekly.yml", "ruff.toml",
+                       "rust/scripts/build-desktop-manifest.py", "rust/scripts/desktop_workspaces.py"):
+            target = self.root / source
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(ROOT / source, target)
+        self.client = self.root / "web/node_modules/@print-partner/rust-client/package.json"
+        self.index = self.root / "web/apps/ui/dist/index.html"
+        for path in (self.client, self.index):
+            path.parent.mkdir(parents=True)
+        self.client.write_text("{}")
+        self.index.write_text("stale")
+        (self.root / "web/apps/ui/package.json").write_text("{}")
+        (self.root / "web/package.json").write_text('{"version":"1.0.0"}')
+        tools = fake_tools(self.root / "bin", {"node": TOOLS["node"]})
+        npm = tools / "npm"
+        npm.write_text("""#!/bin/sh
+set -eu
+[ "$1" = --prefix ]
+case "$3" in
+  ci) echo ci >> calls ;;
+  run)
+    if [ "$*" != "--prefix web run build" ]; then
+      [ "$5" = --workspace ]
+      [ "$6" = @print-partner/ui ]
+    fi
+    echo "$4" >> calls
+    if [ "$4" = build ]; then printf 'fresh' > web/apps/ui/dist/index.html; fi
+    if [ "$4" = test:browser ]; then grep -qx fresh web/apps/ui/dist/index.html; fi ;;
+  *) exit 2 ;;
+esac
+""")
+        npm.chmod(0o755)
+        self.env = {**os.environ, "PATH": str(tools) + os.pathsep + os.environ["PATH"],
+                    "GITHUB_SHA": "a" * 40}
+
+    def calls(self, *args, exit_code=0):
+        log = self.root / "calls"
+        log.write_text("")
+        result = subprocess.run([sys.executable, str(self.script), "--fail-on-skip", *args],
+                                cwd=self.root, env=self.env, text=True, capture_output=True)
+        self.assertEqual(result.returncode, exit_code, result.stdout + result.stderr)
+        return log.read_text().splitlines()
+
+    def test_browser_uses_the_single_build_measured_by_web_assets(self):
+        for flags in ((), ("--fast",)):
+            with self.subTest(flags=flags):
+                self.assertEqual(self.calls(*flags, "--only", "web-assets,ui-package"),
+                                 ["ci", "build", "lint", "test", "test:browser"])
+                manifest = json.loads((self.root / "rust/bundle-manifest.json").read_text())
+                self.assertEqual(manifest["replacement_frontend"],
+                                 {"index.html": hashlib.sha256(b"fresh").hexdigest()})
+
+    def test_standalone_or_skipped_assets_do_not_reuse_an_earlier_build(self):
+        self.assertEqual(self.calls("--only", "web-assets"), ["ci", "build"])
+        for flags in (("--only", "ui-package"),
+                      ("--only", "web-assets,ui-package", "--skip", "web-assets")):
+            with self.subTest(flags=flags):
+                self.index.write_text("stale")
+                self.assertEqual(self.calls(*flags), ["lint", "test", "build", "test:browser"])
+
+    def test_partial_install_cannot_measure_stale_files_and_ui_still_builds(self):
+        for missing in (self.client, self.root / "web/apps/ui/package.json"):
+            with self.subTest(missing=missing):
+                missing.unlink()
+                self.index.write_text("stale")
+                self.assertEqual(self.calls("--only", "web-assets,ui-package", exit_code=1),
+                                 ["ci", "lint", "test", "build", "test:browser"])
+                self.assertFalse((self.root / "rust/bundle-manifest.json").exists())
+                missing.write_text("{}")
 
 
 class LocalCi:
@@ -275,19 +357,6 @@ class LocalCiTests(unittest.TestCase):
         self.assertEqual(ci(), 0)
         self.assertLess(ci.ran.index("web-assets"), ci.ran.index("workaround-ratchet"))
         self.assertLess(ci.ran.index("web-assets"), ci.ran.index("duplication"))
-
-    def test_ui_package_runs_its_checks_after_web_assets_installs_node_modules(self):
-        ci = LocalCi(self)
-        self.assertEqual(ci(), 0)
-        self.assertLess(ci.ran.index("web-assets"), ci.ran.index("ui-package"))
-        step = next(step for step in local_ci.STEPS if step.id == "ui-package")
-        for script in ("lint", "test", "build"):
-            self.assertIn(f"npm --prefix web run {script} --workspace @print-partner/ui", step.setup)
-        self.assertNotIn("npm --prefix web run typecheck --workspace @print-partner/ui", step.setup)
-        build = step.setup.index("npm --prefix web run build --workspace @print-partner/ui")
-        browser = step.setup.index("npm --prefix web run test:browser --workspace @print-partner/ui")
-        self.assertLess(build, browser)
-        self.assertFalse([line for line in step.setup if "build-desktop-manifest.py" in line])
 
     def test_ui_package_reports_a_skipped_browser_engine_as_skip(self):
         ci = LocalCi(self, codes={"ui-package": 77})

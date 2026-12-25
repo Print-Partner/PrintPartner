@@ -49,7 +49,7 @@ export const printer = (id: string, name: string, state: State): Printer => ({
   id,
   name,
   model: "Voron Micron",
-  integration: { id: `${id}-host`, kind: "moonraker" },
+  integration: { id: `${id}-host`, kind: "moonraker", connection: `${id}-machine` },
   state,
   reason: null,
   last_heard_at: null,
@@ -130,16 +130,22 @@ const addRoute =
 /** The core's refusal of a Send now that names another printer than the item's. */
 const MOVED = "The core says that this file moved.";
 
+/** The core's refusal of a start that was confirmed for another machine. */
+const RECONNECTED = "The core says that this printer's connection changed.";
+
 /** Send now: the item becomes `sending`, then `done` at the next queue read. */
 const sendNowRoute =
-  (queue: Item[], dispatch?: (id: string) => Answer): Route =>
+  (queue: Item[], printers: Printer[], dispatch?: (id: string) => Answer): Route =>
   (path, init) => {
     const id = itemId(path, "/dispatch");
     if (!id || init?.method !== "POST") return undefined;
     if (dispatch) return dispatch(id);
     const found = queue.find((i) => i.id === id)!;
-    const body = JSON.parse(String(init.body)) as { printer_id: string };
+    const body = JSON.parse(String(init.body)) as { printer_id: string; connection: string | null };
     if (body.printer_id !== found.printer_id) return problem(409, "send_moved", MOVED);
+    const connection = printers.find((p) => p.id === found.printer_id)?.integration?.connection;
+    if (body.connection !== null && body.connection !== connection)
+      return problem(409, "send_connection_changed", RECONNECTED);
     found.state = "sending";
     found.upload_job_id = "job-1";
     return json({ item: found, job_id: "job-1" });
@@ -198,7 +204,7 @@ export function fakeCore({
   let next = 1;
   const writeRoutes = [
     addRoute(queue, () => `q${next++}`, add),
-    sendNowRoute(queue, dispatch),
+    sendNowRoute(queue, printers, dispatch),
     removeRoute(queue),
     reconcileRoute(queue, reconcile),
   ];

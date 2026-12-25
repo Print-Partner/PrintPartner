@@ -36,6 +36,8 @@ const UNCONFIRMED = (
 );
 const MOVED = "This file moved to another printer, so this window sent nothing.";
 const GONE = "This file is no longer waiting to be sent, so this window sent nothing.";
+const UNREAD =
+  "Print Partner could not read this printer's connection, so it sent nothing. Check the printer, then press Send now again.";
 const SIGNED_OUT = "You were signed out, so nothing was sent.";
 const REMOVED = "This file was removed from the send queue, so this window sent nothing.";
 const UNLISTED =
@@ -47,11 +49,17 @@ const WAITING = "Waiting for the core's answer.";
 /**
  * One write for a row. A 4xx is a refusal with the core's reason; a 5xx or no answer is not.
  * Send now names the row's printer, and the core refuses it when the item is on another one.
+ * For a confirmed start it also names the `connection` of the question, and the core refuses it
+ * when the printer has another one by now.
  */
-async function write(item: QueuedSend, action: RowAction): Promise<ReactNode> {
+async function write(
+  item: QueuedSend,
+  action: RowAction,
+  connection: string | null,
+): Promise<ReactNode> {
   const { id, printer_id } = item;
   try {
-    if (action === "send-now") await writeCore("sendQueuedNow", { id }, { printer_id });
+    if (action === "send-now") await writeCore("sendQueuedNow", { id }, { printer_id, connection });
     else if (action === "remove") await writeCore("removeQueuedSend", { id: item.id });
     else {
       const body = { printed: action === "printed", job_id: item.upload_job_id };
@@ -72,8 +80,9 @@ const whyGone = (item: BuildSend) =>
 type StartTarget = {
   item: QueuedSend;
   printerName: string;
+  /** Which machine the question is about. */
+  connection: string;
   bedToClear: boolean;
-  stateUnknown: boolean;
 };
 
 /**
@@ -123,12 +132,12 @@ export function SendRowActions({
     if (document.activeElement === document.body) focusRow();
   });
 
-  const run = async (item: QueuedSend, action: RowAction) => {
+  const run = async (item: QueuedSend, action: RowAction, connection: string | null = null) => {
     const row = group.current ?? undefined;
     setConfirm(null);
     onAsk(false);
     try {
-      const answer = await write(item, action);
+      const answer = await write(item, action, connection);
       endPress(row);
       setNotice(answer);
     } catch (error) {
@@ -160,11 +169,16 @@ export function SendRowActions({
     // The question may be about another printer by now, and then only the row changes.
     endPress(row);
     setBusy(false);
+    // Without its connection the start could go to a machine that nobody was asked about.
+    if (!printer?.integration) {
+      onAsk(false);
+      return setNotice(UNREAD);
+    }
     setConfirm({
       item,
-      printerName: printer?.name ?? item.printer_id,
-      bedToClear: printer?.state.display === "bed_to_clear",
-      stateUnknown: !printer,
+      printerName: printer.name,
+      connection: printer.integration.connection,
+      bedToClear: printer.state.display === "bed_to_clear",
     });
   };
 
@@ -218,14 +232,13 @@ export function SendRowActions({
           file={confirm.item.filename}
           printerName={confirm.printerName}
           bedToClear={confirm.bedToClear}
-          stateUnknown={confirm.stateUnknown}
           onCancel={() => {
             setConfirm(null);
             onAsk(false);
           }}
           onStart={() => {
             setBusy(true);
-            void run(confirm.item, "send-now");
+            void run(confirm.item, "send-now", confirm.connection);
           }}
         />
       )}

@@ -1135,7 +1135,12 @@ mod tests {
     struct NoTargets;
 
     impl pp_api::send_queue::SendTargets for NoTargets {
-        fn prepare(&self, _: &Value, _: bool) -> pp_api::send_queue::Prepared {
+        fn prepare(
+            &self,
+            _: &Value,
+            _: bool,
+            _: Option<&pp_storage::printer_hosts::HostIdentity>,
+        ) -> pp_api::send_queue::Prepared {
             unreachable!("no sample item is sendable")
         }
         fn host(&self, _: &str) -> Result<String, (axum::http::StatusCode, String)> {

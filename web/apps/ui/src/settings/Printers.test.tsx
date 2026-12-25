@@ -46,7 +46,7 @@ const printer = (id: string, name: string, integration: Printer["integration"]):
   progress_percent: null,
   loaded_filaments: [],
 });
-const VORON = printer("p-1", "Voron", { id: "i-1", kind: "moonraker" });
+const VORON = printer("p-1", "Voron", { id: "i-1", kind: "moonraker", connection: "c0de" });
 const VIEW = { id: "i-9", kind: "moonraker", name: "Micron", enabled: true, base_url: "http://micron.test", username: null, has_api_key: true, has_password: false, revision: "fixture-revision" };
 const CONFIG = { id: "p-9", name: "Micron", model: "Micron+", bed_width_mm: 180, bed_depth_mm: 180, bed_height_mm: 160, margin_mm: 4, max_filament_slots: 1, integration_id: "i-9" };
 const PROBE = { kind: "moonraker", reachable: true, credentials_needed: false, reason: "Printer responded successfully.", capabilities: ["status"] };
@@ -144,7 +144,7 @@ describe("Adding a printer", () => {
       "POST /api/v2/printers/probe": () => json(PROBE),
       "POST /api/v2/integrations": () => json(VIEW),
       "POST /api/v2/printers": () => {
-        printers = [printer("p-9", "Micron", { id: "i-9", kind: "moonraker" })];
+        printers = [printer("p-9", "Micron", { id: "i-9", kind: "moonraker", connection: "c0de" })];
         return json(CONFIG);
       },
     });
@@ -226,7 +226,7 @@ describe("A printer write whose answer was lost", () => {
       "POST /api/v2/printers/probe": () => json(PROBE),
       "POST /api/v2/integrations": () => json(VIEW),
       "POST /api/v2/printers": () => {
-        printers = [printer("p-9", "Micron", { id: "i-9", kind: "moonraker" })];
+        printers = [printer("p-9", "Micron", { id: "i-9", kind: "moonraker", connection: "c0de" })];
         return problem(504, "Gateway timeout");
       },
     });
@@ -398,7 +398,7 @@ describe("Editing a printer", () => {
   it.each([
     ["no connection", printer("p-1", "Voron", null), [STORED], "This printer has no connection. Only its name and bed size can be changed."],
     ["a connection that is gone", VORON, [], "This printer's connection cannot be edited here. Only its name and bed size can be changed."],
-    ["a Bambu connection", printer("p-1", "Voron", { id: "i-1", kind: "bambu" }), [{ ...STORED, kind: "bambu", base_url: null }], "This printer's connection cannot be edited here. Only its name and bed size can be changed."],
+    ["a Bambu connection", printer("p-1", "Voron", { id: "i-1", kind: "bambu", connection: "c0de" }), [{ ...STORED, kind: "bambu", base_url: null }], "This printer's connection cannot be edited here. Only its name and bed size can be changed."],
   ])("lets only the name change for %s", async (_case, shown, integrations, note) => {
     const { writes, dialog } = await openEdit(
       { [CONNECTIONS]: () => json({ integrations }), "PATCH /api/v2/printers/p-1": () => json({ ...CONFIG, id: "p-1", name: "Big Voron" }) },
@@ -565,7 +565,7 @@ describe("Editing a printer", () => {
     const { writes, dialog } = await openEdit({
       [CONNECTIONS]: () => json({ integrations: [PRUSA] }),
       "PATCH /api/v2/integrations/i-1": (body) => json({ ...PRUSA, ...(body as object) }),
-    }, [printer("p-1", "Voron", { id: "i-1", kind: "prusalink" })]);
+    }, [printer("p-1", "Voron", { id: "i-1", kind: "prusalink", connection: "c0de" })]);
     expect(((await within(dialog).findByLabelText("Username")) as HTMLInputElement).value).toBe("maker");
     type("Username", "");
     type("New password", "new-password-canary");
@@ -710,7 +710,7 @@ describe("Deleting a printer", () => {
 
 describe("Redirected writes and reconciliation reads in Printer Settings", () => {
   let servers: Awaited<ReturnType<typeof redirectServers>>;
-  beforeAll(async () => { servers = await redirectServers({ printers: [printer("p-9", "Micron", { id: "i-9", kind: "moonraker" })] }); });
+  beforeAll(async () => { servers = await redirectServers({ printers: [printer("p-9", "Micron", { id: "i-9", kind: "moonraker", connection: "c0de" })] }); });
   afterAll(() => servers.close());
 
   const runCreate = async (answers: Record<string, Answer>) => {
@@ -839,9 +839,9 @@ describe("Redirected writes and reconciliation reads in Printer Settings", () =>
 });
 
 describe("missing restored printer credentials (GRE-2168)", () => {
-  const PRUSA_PRINTER = printer("p-prusa", "MK4", { id: "i-prusa", kind: "prusalink" });
-  const MOON_RESTORED = printer("p-moon", "Voron Restored", { id: "i-moon", kind: "moonraker" });
-  const MOON_SAVED = printer("p-saved", "RatRig", { id: "i-saved", kind: "moonraker" });
+  const PRUSA_PRINTER = printer("p-prusa", "MK4", { id: "i-prusa", kind: "prusalink", connection: "c0de" });
+  const MOON_RESTORED = printer("p-moon", "Voron Restored", { id: "i-moon", kind: "moonraker", connection: "c0de" });
+  const MOON_SAVED = printer("p-saved", "RatRig", { id: "i-saved", kind: "moonraker", connection: "c0de" });
 
   it("shows missing-credential cues on restored printer rows and edit forms, and clears them when saved", async () => {
     let prusaPasswordSaved = false;

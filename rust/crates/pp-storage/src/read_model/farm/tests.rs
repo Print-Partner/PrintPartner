@@ -119,7 +119,8 @@ fn farm_printer_reasons_are_distinct_and_only_enabled_printers_are_observed() {
     assert_eq!(
         moon,
         json!({"id": "p-moon", "name": "Micron", "model": "Voron Micron",
-            "integration": {"id": "moon", "kind": "moonraker"},
+            "integration": {"id": "moon", "kind": "moonraker",
+                "connection": HostIdentity::new("moonraker", "moon", "http://printer.test")},
             "state": {"execution": "printing", "bed_clear": "needs_clearing", "display": "printing"},
             "reason": null, "last_heard_at": "2026-11-05T02:00:00.000Z", "progress_percent": 42,
             "loaded_filaments": [{"slot": 1, "filament_color_id": null, "label": ""}],

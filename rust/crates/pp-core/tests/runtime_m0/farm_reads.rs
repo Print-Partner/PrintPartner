@@ -229,9 +229,10 @@ fn check_printers(printers: &Value) {
     let moon = &printers["printers"][0];
     assert_eq!(moon["state"]["bed_clear"], "needs_clearing");
     assert_eq!(moon["progress_percent"], RECORDED_PROGRESS_PERCENT);
+    let integration = &moon["integration"];
     assert_eq!(
-        moon["integration"],
-        json!({"id": "moon-1", "kind": "moonraker"})
+        json!([integration["id"], integration["kind"]]),
+        json!(["moon-1", "moonraker"])
     );
     let heard = moon["last_heard_at"].as_str().expect("last heard time");
     assert!(heard.ends_with('Z') && heard.len() == 24, "{heard}");

@@ -27,7 +27,7 @@ const result = (id: string, printerId: string, filename: string): Result => ({
 
 const PRINTER = {
   model: "Voron 2.4",
-  integration: { id: "sim-moonraker", kind: "moonraker" },
+  integration: { id: "sim-moonraker", kind: "moonraker", connection: "c0de" },
   state: { execution: "idle", bed_clear: "needs_clearing", display: "bed_to_clear" },
   ...{ reason: null, last_heard_at: null, progress_percent: null, loaded_filaments: [] },
 };

@@ -299,7 +299,7 @@ status routes.
 | Route | Answer |
 | --- | --- |
 | `POST /printer-send-queue` (Add to queue) | 200 `QueuedSendReceipt` with `state: "queued"`. A `multipart/form-data` upload; see [Add to queue](#add-to-queue-gre-1227). |
-| `POST /printer-send-queue/{id}/dispatch` (Send now) | 200 `SendNowReceipt`. Body `SendNowRequest`, `{"printer_id": "<the printer the user saw>"}`. When the item is on another printer by now, 409 `send_moved` and nothing is sent (GRE-2551); a body that is not that shape, or names no printer or two, is 400. `"force": true` skips the idle check; the replacement UI never sends it. |
+| `POST /printer-send-queue/{id}/dispatch` (Send now) | 200 `SendNowReceipt`. Body `SendNowRequest`, `{"printer_id": "<the printer the user saw>", "connection": "<its integration.connection>" or null}`. When the item is on another printer by now, 409 `send_moved` and nothing is sent (GRE-2551). When `connection` is a string and the printer has another one by now, 409 `send_connection_changed` and nothing is sent; see [A start that was confirmed](#a-start-that-was-confirmed-gre-2554); a body that is not that shape, or names no printer or two, is 400. `"force": true` skips the idle check; the replacement UI never sends it. |
 | `POST /printer-send-queue/drain` (Send ready) | 200 `{results: [{item_id, job_id} or {item_id, error}]}`, or one 403 `FEATURE_DISABLED` / 500 `FEATURE_TOGGLES_INVALID` when Farm refuses a ready item. Optional `printer_id` must be a non-empty string. |
 | `POST /printer-send-queue/{id}/reconcile` | 200 `QueuedSendReceipt`. Body `ReconcileSendRequest`, `{"printed": true|false, "job_id": "<upload_job_id>"}`; `job_id` may be omitted or null only when the item has no `upload_job_id`. A `job_id` for another send is 409 `send_changed`; a body that is not that shape is 400. |
 | `DELETE /printer-send-queue/{id}` (Remove) | 200 `QueuedSendReceipt`, and the item's staged directory is deleted. |
@@ -760,6 +760,24 @@ before the effect is admitted and again after, denying the admitted effect.
 Status checks before Send now never trim the queue's terminal history. A
 host that is not Moonraker or PrusaLink fails with "Upload is not supported
 for <type>".
+
+### A start that was confirmed (GRE-2554)
+
+Someone who confirms a start stood at one machine. `integration.connection` in
+the printers read ([Farm reads](farm-reads.md#printers)) names that machine: it
+is the same digest as `checked_host`, so it changes when the printer is linked to
+another host or its host gets another address, and not when a name or credential
+changes. The page sends back the one it had when the question opened. Send now
+compares it with the host it checked, before it looks at that host's status and
+before it claims the item. A different one
+answers 409 `send_connection_changed`: no job is created, no printer is contacted
+and the item stays as it was. An equal one goes into the job, so an edit after
+that is refused by the worker as above.
+
+`connection` is null, or left out, when nobody confirmed a machine. The UI does
+that for Upload only, and Send ready never compares one. Such an item goes to its
+printer's present address, so a corrected address reaches files that were already
+waiting.
 
 ### Lost printer start reply (GRE-2028)
 

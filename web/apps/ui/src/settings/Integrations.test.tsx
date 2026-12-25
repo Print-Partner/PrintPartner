@@ -317,7 +317,7 @@ describe("the list follows the Printers section", () => {
       id: "printer-1",
       name: "Voron",
       model: "Voron 2.4",
-      integration: { id: "m1", kind: "moonraker" },
+      integration: { id: "m1", kind: "moonraker", connection: "c0de" },
       state: { execution: "idle", bed_clear: "clear", display: "ready" },
       reason: null,
       last_heard_at: null,

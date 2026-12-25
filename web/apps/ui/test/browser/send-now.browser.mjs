@@ -420,7 +420,7 @@ const IDLE_PRINTER = {
   id: "micron",
   name: "Micron",
   model: "Voron Micron",
-  integration: { id: "h", kind: "moonraker" },
+  integration: { id: "h", kind: "moonraker", connection: "micron-machine" },
   state: { execution: "idle", bed_clear: "clear", display: "ready" },
   reason: null,
   last_heard_at: null,

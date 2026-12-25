@@ -1,6 +1,6 @@
-// Verifies GRE-2576 in real Chromium. At 390 and 320 px wide, the Builds list, the Library's
-// Sources, a Build's Sources and a Plan's Parts are one card per row: no word breaks that fits on a line, each
-// value says what it is, nothing scrolls sideways, and axe finds no WCAG 2.2 AA violation. At
+// Verifies GRE-2576 and GRE-2578 in real Chromium. At 390 and 320 px wide, the Builds list, the
+// Library's Sources, a Build's Sources, a Plan's Parts, a Build's History and sends, the Farm log and
+// the Filament deductions are one card per row: no word breaks that fits on a line, each value says what it is, nothing scrolls sideways, and axe finds no WCAG 2.2 AA violation. At
 // 1440 px they are tables. Synthetic data only. Run `npm run build` first. Standalone:
 // `node test/browser/phone-tables.browser.mjs [screenshot-dir]`. Exits 77 without Chromium.
 import { log } from "node:console";
@@ -35,7 +35,37 @@ const source = (id, name, extra = {}) => ({
   doc_count: 0,
   ...extra,
 });
+const deduction = (id, state, extra = {}) => ({
+  id,
+  state,
+  reason: null,
+  link_id: `link-${id}`,
+  profile_id: 2,
+  units: 2,
+  integration_id: "local",
+  spool_id: 7,
+  grams: 20,
+  grams_basis: "measured",
+  failure: null,
+  failure_status: null,
+  created_at: "2026-11-17T15:00:00Z",
+  updated_at: "2026-11-17T15:00:01Z",
+  ...extra,
+});
+const UNKNOWN = deduction(3, "unknown", { failure: "reply_lost" });
 const BODIES = {
+  "/api/v2/spoolman/deductions": {
+    deductions: [
+      UNKNOWN,
+      deduction(2, "applied"),
+      deduction(1, "skipped", { reason: "no_pinned_spool", spool_id: null }),
+    ],
+  },
+  "/api/v2/spoolman/deductions/3": {
+    deduction: UNKNOWN,
+    grams_before: { kind: "known", grams: 820 },
+    grams_now: { kind: "known", grams: 800 },
+  },
   "/api/v1/sources": {
     sources: [
       source(1, "Fixture frame kit"),
@@ -63,6 +93,14 @@ const profiles = base("/api/v2/plans").body.profiles.map((build, index) =>
 );
 const core = (pathname, request) => {
   if (BODIES[pathname]) return { status: 200, body: BODIES[pathname] };
+  // The fixture has Spoolman off, and the deductions are only listed while it is on.
+  if (pathname === "/health") {
+    const { body, ...answer } = base(pathname, request);
+    const modules = body.modules.map((one) =>
+      one.module === "spoolman" ? { module: "spoolman", state: "on" } : one,
+    );
+    return { ...answer, body: { ...body, modules } };
+  }
   if (pathname === "/api/v2/plans") return { status: 200, body: { profiles } };
   return base(pathname, request);
 };
@@ -91,7 +129,11 @@ const cellProblems = (table) =>
         Math.round(first?.left ?? 0) === Math.round(element.getClientRects()[0].left);
       if (!isOwnLine) problems.push(`"${cell.textContent}" is beside another cell`);
       const label = globalThis.getComputedStyle(cell, "::before").content;
-      const isNamed = cell.matches("th") || cell.querySelector("label") || label !== "none";
+      // A button, and why there is none, say themselves what they are.
+      const isAction =
+        cell.querySelector("button") || /^Not (undoable|restorable)/.test(cell.textContent);
+      const isNamed =
+        cell.matches("th") || cell.querySelector("label") || label !== "none" || isAction;
       if ((cell.textContent || cell.querySelector("input")) && !isNamed)
         problems.push(`"${cell.textContent}" has no name`);
     }
@@ -135,6 +177,10 @@ const TABLES = [
   ["/library", "Sources"],
   ["/builds/3/sources", "Build Sources"],
   ["/builds/3/plan", "Parts"],
+  ["/builds/3/history", "History"],
+  ["/builds/3/production", "Sends"],
+  ["/farm/log", "Farm log"],
+  ["/farm/log", "Filament deductions"],
 ];
 try {
   for (const width of [390, 320, 1440])
@@ -151,7 +197,7 @@ try {
       await table.locator("tbody tr").first().waitFor({ timeout: 20_000 });
       // Such as the revision in a Build's Sources, which a second read brings.
       await page.waitForFunction(
-        (element) => !/\bLoading\b/.test(element.textContent),
+        (element) => !/\b(Loading|Reading)\b/.test(element.textContent),
         await table.elementHandle(),
       );
       await page.evaluate(() => globalThis.document.fonts.ready);
@@ -162,6 +208,7 @@ try {
       else if (!(await isTable(table))) problems.push("is not a table with headings");
       problems.push(...(await axeViolations(page)));
       if (name === "Builds") problems.push(...(await lostFocus(page, table)));
+      if (SHOTS) await table.scrollIntoViewIfNeeded();
       if (SHOTS)
         await page.screenshot({
           path: path.join(SHOTS, `${name.replace(" ", "-").toLowerCase()}-${width}.png`),

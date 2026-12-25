@@ -45,8 +45,8 @@ Settings and can then be closed.
 
 ## Edit
 
-"Edit" opens a form with the printer's name and, for a Moonraker or PrusaLink
-connection, its address and credentials. The connection is read from
+"Edit" opens a form with the printer's name and bed size and, for a Moonraker or
+PrusaLink connection, its address and credentials. The connection is read from
 `GET /api/v2/integrations` when the form opens. A key or password is write-only:
 the form says whether one is set and never shows it. Leaving the field empty
 keeps the stored one; "Remove the stored API key" (or password) clears it.
@@ -59,9 +59,14 @@ only if a core ever answers such text. Saving the address unchanged sends no
 address, so the stored one stays.
 
 Saving sends only what changed: `updateIntegration` first, then `updatePrinter`
-for the name. A refused connection change therefore leaves the name as it was.
-If the name write fails after the connection saved, the form says so, locks the
-connection fields and sends only the name on the next save.
+for the name and bed size. A refused connection change therefore leaves those as
+they were. If the printer write fails after the connection saved, the form says
+so, locks the connection fields and sends only the printer write on the next save.
+
+The bed width, depth and height are read from `GET /api/v2/printers/{id}` when
+the form opens, and only the sides that were given another size are sent. An
+imported printer can have no bed height; it can be typed here. While the bed
+size cannot be read, the form offers "Reload bed size" and changes only the rest.
 
 When the address changes and a key or password is stored, the core accepts the
 change only if that secret is sent again or removed, so a stored secret never
@@ -72,7 +77,7 @@ and changes nothing.
 
 When the printer has no connection, its connection is gone or of a kind this
 form cannot edit, or the connection cannot be read, the form says so and only
-the name can be changed.
+the name and bed size can be changed.
 
 ## Delete
 

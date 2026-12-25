@@ -199,7 +199,13 @@ policy; see [Content security policy](../../../docs/network-sharing.md#content-s
 - **Sign out** is in the header. It calls `/auth/logout`, drops cached reads and
   replaces the page with `/login`; Back loads the page before afresh, which asks for sign-in
   again. If sign-out
-  does not finish, the header says so and the page stays.
+  does not finish, the header says so and the page stays. Writes wait for the answer to a sign-out,
+  and to revoking this device (`endSession` in `src/core/client.ts`). If that answer is lost or cut
+  off, or is a 5xx, the session may have ended and the user can sign in from another tab. The page
+  then sends no write until it is loaded afresh, says so, and still offers the sign-out again; going
+  to another page loads that afresh. A refusal of that second sign-out does not end the doubt. Reads,
+  and requests that change nothing such as the send preview, go on, so a 401 to one opens sign-in as
+  always.
 
 ## Builds
 
@@ -245,8 +251,10 @@ save the field keeps the typed value, and only typing in it again, or Enter in i
 sends that value. The status line names such edits, also after a later save of
 another field went through or was refused too. It keeps apart those that the core
 refused and those that it never confirmed. When a save fails, those that waited
-behind it are not sent. When the Plan cannot be read after a save, its fields are
-read-only until it can ([Plan autosave](../../../docs/plan-autosave.md)).
+behind it are not sent. When the last save was refused because the session had
+ended, it asks to sign in and names no edits. When the Plan cannot be read after a
+save, its fields are read-only until it can
+([Plan autosave](../../../docs/plan-autosave.md)).
 
 A save is for the draft on screen when its value was typed. If another draft takes
 its place, or another window changes the same field meanwhile, the save is not

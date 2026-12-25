@@ -224,6 +224,7 @@ a.pp-header-button {
 }
 
 /* Offline mutations stay focusable so the reason can be read, and never look filled. */
+.pp-button:disabled,
 .pp-button[aria-disabled="true"] {
   border: 1px dashed var(--line-strong);
   background: var(--surface-base);
@@ -646,12 +647,6 @@ a.pp-header-button {
   display: grid;
   gap: 8px;
   justify-items: start;
-}
-
-.pp-sync-cell .pp-button:disabled {
-  border-style: dashed;
-  color: var(--text-muted);
-  cursor: not-allowed;
 }
 
 .pp-farm-table :is(th, td),
@@ -1650,11 +1645,4 @@ p[data-credential-status="missing"] {
   align-items: center;
   gap: 8px 16px;
   margin-top: 16px;
-}
-
-.pp-first-run-footer .pp-button:disabled {
-  border-style: dashed;
-  background: var(--surface-base);
-  color: var(--text-muted);
-  cursor: not-allowed;
 }

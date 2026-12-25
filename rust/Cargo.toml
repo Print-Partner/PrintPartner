@@ -35,6 +35,11 @@ regex = "=1.13.1"
 tracing = "=0.1.44"
 thiserror = "=2.0.21"
 
+# Many storage tests open a fresh database. Spend more time compiling SQLite
+# once so repeated schema setup costs less across the suite.
+[profile.dev.package.libsqlite3-sys]
+opt-level = 1
+
 [profile.dev.package.sha2]
 opt-level = 3
 

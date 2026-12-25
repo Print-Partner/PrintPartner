@@ -435,6 +435,7 @@ Except where noted below, each step runs the command lines of its workflow step 
 - It does not set the CI-only `CARGO_PROFILE_*_DEBUG` and mold `RUSTFLAGS` values. They change debug info and the linker, not test results, and setting them would invalidate your local build cache.
 - `nextest` always runs. Use `--skip nextest` for a shorter run. `--fast` runs `nextest-affected` instead.
 - The nextest profile is `default` unless you set `NEXTEST_PROFILE`. CI uses `default`.
+- In local and CI builds, the Cargo dev and test profiles compile bundled SQLite (`libsqlite3-sys`) at optimization level 1. This adds time to a cold build and can make stepping through SQLite less predictable. Repeated database setup in the storage tests uses less CPU. Application code and the release profile keep their existing settings.
 
 The command does not cover these checks:
 

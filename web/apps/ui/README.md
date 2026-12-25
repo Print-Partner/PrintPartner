@@ -78,9 +78,8 @@ shortcuts, the palette and the shortcut list read it. `/` redirects to `/today`.
   after the first try, as when the computer slept (`retryOnTime`). So nothing goes
   out because the user came back to the window. Reads run again on reconnect, except on
   Board and account setup, where a refused read would drop typed text. An action that
-  could publish, replace or drop the draft (Restore as draft, Apply, revoking this
-  device) is off, with the reason, while a Plan save is running (`usePlanSaving` in
-  `src/core/planSaves.ts`).
+  could publish or replace the draft (Restore as draft, Apply) is off, with the
+  reason, while a Plan save is running (`usePlanSaving` in `src/core/planSaves.ts`).
 
 Every screen renders through `ScreenTemplate` (`src/screen/ScreenTemplate.tsx`).
 Loading reserves its
@@ -196,7 +195,10 @@ policy; see [Content security policy](../../../docs/network-sharing.md#content-s
 - **Messages.** A wrong email or password, 20 attempts in a minute (429), and an
   unreachable core each have their own text, with no account detail. An
   unreachable core offers Try again.
-- **Sign out** is in the header. It calls `/auth/logout`, drops cached reads and
+- **Sign out** in the header and **Revoke this device** in Settings list unsaved Plan edits by
+  Build before asking for confirmation. A pending save stays on the list even if the user types
+  its value again. Cancel keeps the edits. Plan fields are read-only while either request is in
+  flight. Sign out calls `/auth/logout`, drops cached reads and
   replaces the page with `/login`; Back loads the page before afresh, which asks for sign-in
   again. If sign-out
   does not finish, the header says so and the page stays. Writes wait for the answer to a sign-out,

@@ -233,9 +233,12 @@ export function fakeCore({
   return { fetchMock, queue };
 }
 
-export function renderAt(fetchMock: ReturnType<typeof fakeCore>["fetchMock"]) {
+export function renderAt(
+  fetchMock: ReturnType<typeof fakeCore>["fetchMock"],
+  entry = "/builds/2/production",
+) {
   vi.stubGlobal("fetch", fetchMock);
-  const router = createMemoryRouter(routes, { initialEntries: ["/builds/2/production"] });
+  const router = createMemoryRouter(routes, { initialEntries: [entry] });
   const queryClient = createQueryClient();
   queryClient.setDefaultOptions({
     queries: { ...queryClient.getDefaultOptions().queries, retryDelay: 0 },

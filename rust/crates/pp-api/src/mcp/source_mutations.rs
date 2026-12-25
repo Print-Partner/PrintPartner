@@ -1211,7 +1211,10 @@ impl ProductMcp {
                 Decision::confirmed(json!({"ok": true, "result": {"job_id": job.job_id}}))
             }
             Ok(Err(error)) if !matches!(error.downcast_ref(), Some(JobFailure::CommitUnknown)) => {
-                super::recipe_edits::to_decision(writer_failure(&error.into()), UNKNOWN_MSG)
+                super::recipe_edits::to_decision(
+                    super::write_result::read_failure(error),
+                    UNKNOWN_MSG,
+                )
             }
             _ => Decision::unknown(UNKNOWN_MSG),
         }
@@ -1605,7 +1608,6 @@ impl ProductMcp {
         .await
         {
             Ok(Ok(result)) => Decision::confirmed(json!({ "ok": true, "result": result })),
-            Ok(Err(r)) if r.code == Code::OutcomeUnknown => Decision::unknown(UNKNOWN_MSG),
             Ok(Err(r)) => Decision::confirmed(r.confirmation()),
             Err(_) => Decision::unknown(UNKNOWN_MSG),
         }

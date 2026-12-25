@@ -120,6 +120,10 @@ async fn source_sync_enqueues_only_after_browser_apply() {
         super::session_keys::ui(&c.s, axum::http::Method::POST, &format!("/{id}/apply")).await;
     assert_eq!((status, body), (200, json!("applied")));
     assert_eq!(jobs(), 1);
+    let (status, _) =
+        super::session_keys::ui(&c.s, axum::http::Method::POST, &format!("/{id}/apply")).await;
+    assert_eq!(status, 409);
+    assert_eq!(jobs(), 1);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

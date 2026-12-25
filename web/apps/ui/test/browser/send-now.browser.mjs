@@ -179,9 +179,14 @@ async function holdQueueRead(page) {
   }
 }
 
+async function closeAfterRead(page) {
+  await page.unrouteAll({ behavior: "wait" });
+  await page.context().close();
+}
+
 async function tapAcrossRead(browser, origin, width, name, isMouse) {
   const opened = await open(browser, origin, width);
-  const { page, context, button, move } = opened;
+  const { page, button, move } = opened;
   const mouse = {
     down: async (x, y) => {
       await page.mouse.move(x, y);
@@ -203,13 +208,13 @@ async function tapAcrossRead(browser, origin, width, name, isMouse) {
   await up();
   await page.waitForTimeout(400);
   const problems = writes.length ? [`${name} held across a read made ${writes}`] : [];
-  await context.close();
+  await closeAfterRead(page);
   return problems;
 }
 
 /** Two taps on one spot. The queue is read again between them, and that moves the buttons. */
 async function tapAcrossChange(browser, origin, width, change) {
-  const { page, context, button, down, up, move } = await open(browser, origin, width, change);
+  const { page, button, down, up, move } = await open(browser, origin, width, change);
   const made = [];
   page.on("request", (request) => {
     if (request.method() !== "GET") made.push(`${request.method()} ${request.url()}`);
@@ -242,7 +247,7 @@ async function tapAcrossChange(browser, origin, width, change) {
   await up();
   await page.waitForTimeout(400);
   releaseSlow();
-  await context.close();
+  await closeAfterRead(page);
   // The question asks first, so there the first tap sends nothing either.
   const extra = isQuestion ? made : made.slice(1);
   return extra.length ? [`the second tap made ${extra}`] : [];
@@ -250,7 +255,7 @@ async function tapAcrossChange(browser, origin, width, change) {
 
 /** A finger goes down below a button, where there is none. A file added above moves it there. */
 async function touchOnEmptyPlace(browser, origin, width, name) {
-  const { page, context, button, down, up } = await open(browser, origin, width);
+  const { page, button, down, up } = await open(browser, origin, width);
   // High enough for the whole page, so that nothing scrolls.
   await page.setViewportSize({ width, height: 2000 });
   const release = await holdQueueRead(page);
@@ -273,7 +278,7 @@ async function touchOnEmptyPlace(browser, origin, width, name) {
   await up();
   await page.waitForTimeout(400);
   if (writes.length) problems.push(`${name} got a touch that began beside it: ${writes}`);
-  await context.close();
+  await closeAfterRead(page);
   return problems;
 }
 
@@ -282,7 +287,7 @@ async function touchOnEmptyPlace(browser, origin, width, name) {
  * elsewhere, so the page gets shorter and the browser scrolls it, which moves the button there.
  */
 async function touchAcrossScroll(browser, origin, name) {
-  const { page, context, button, down, up } = await open(browser, origin, 1380, "long list");
+  const { page, button, down, up } = await open(browser, origin, 1380, "long list");
   const problems = [];
   // The list is read again while the finger is down, and not before.
   const release = await holdQueueRead(page);
@@ -302,7 +307,7 @@ async function touchAcrossScroll(browser, origin, name) {
   await up();
   await page.waitForTimeout(400);
   if (writes.length) problems.push(`${name} got a touch that began beside it: ${writes}`);
-  await context.close();
+  await closeAfterRead(page);
   return problems;
 }
 
@@ -338,7 +343,7 @@ async function tapOnName(browser, origin, name, what, apart) {
   const problems = [];
   let point;
   for (const isRehearsal of [true, false]) {
-    const { page, context, button, down, up } = await open(browser, origin, 390);
+    const { page, button, down, up } = await open(browser, origin, 390);
     items = list();
     if (isRehearsal && !rehearse) change();
     await page.reload({ waitUntil: "load" });
@@ -376,7 +381,7 @@ async function tapOnName(browser, origin, name, what, apart) {
       await page.waitForTimeout(400);
       if (writes.length) problems.push(`the second tap made ${writes}`);
     }
-    await context.close();
+    await closeAfterRead(page);
   }
   return problems;
 }

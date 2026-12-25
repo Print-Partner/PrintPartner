@@ -271,14 +271,19 @@ test("a folder removal failure leaves the other folder and Docker cleanup runnin
   assert.deepEqual(fake.listings, [0, 0, 0, 0]);
 });
 
-/**
- * Node source for a group leader that starts `member` (Node source, tied to this test's
- * process) in its own group with `mark` on its command line, then exits at once.
- */
-const leaderOf = (member, mark) =>
-  `require("node:child_process")
-     .spawn(process.execPath, ["-e", ${JSON.stringify(`${tiedTo(process.pid)} ${member}`)}, "--", ${JSON.stringify(mark)}], { stdio: "ignore" })
-     .unref();`;
+// The runner starts its group cleanup timer on leader exit. Keep the leader
+// alive until the member has installed its handlers, even on a slow machine.
+const leaderOf = (member, mark) => {
+  const source = `${tiedTo(process.pid)} ${member} process.send("ready");`;
+  return `const child = require("node:child_process").spawn(
+    process.execPath, ["-e", ${JSON.stringify(source)}, "--", ${JSON.stringify(mark)}],
+    { stdio: ["ignore", "ignore", "ignore", "ipc"] },
+  );
+  child.once("message", () => {
+    child.disconnect();
+    child.unref();
+  });`;
+};
 const markOf = () => join(tmpdir(), `pp-daily-loop-runner-test-${process.pid}-${Date.now()}`);
 
 test("a command with a group of its own counts as done only once its whole group has exited", { timeout: 20_000 }, async () => {
@@ -300,7 +305,7 @@ test("a command with a group of its own counts as done only once its whole group
 async function startGroup(t, keepLeader) {
   const mark = mkdtempSync(join(tmpdir(), "pp-daily-loop-runner-test-"));
   t.after(() => rmSync(mark, { recursive: true, force: true }));
-  const runner = createRunner({ cwd: tmpdir(), grace: 300 });
+  const runner = createRunner({ cwd: tmpdir(), grace: keepLeader ? 300 : 1_500 });
   const member = `
     const fs = require("node:fs");
     process.on("SIGTERM", () => fs.writeFileSync(process.argv[1] + "/signal", ""));

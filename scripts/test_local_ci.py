@@ -503,9 +503,19 @@ class LocalCiTests(unittest.TestCase):
         step = next(step for step in local_ci.fast_steps() if step.id == "nextest-affected")
         nextest = next(step for step in local_ci.STEPS if step.id == "nextest")
         self.assertEqual(step.commands, nextest.commands)
-        self.assertNotIn("--features desktop_rebuild", step.commands[0])
-        self.assertNotIn("--no-default-features", step.commands[0])
-        self.assertIn('-E "$NEXTEST_FILTER"', step.commands[0])
+        with tempfile.TemporaryDirectory() as directory:
+            cargo = Path(directory) / "cargo"
+            cargo.write_text('#!/bin/sh\nprintf "%s\\n" "$@"\n')
+            cargo.chmod(0o755)
+            result = subprocess.run(
+                ["bash", "-ec", step.commands[0]], cwd=ROOT, check=True, text=True,
+                capture_output=True,
+                env={**env, "PATH": directory + os.pathsep + os.environ["PATH"]},
+            )
+        self.assertEqual(result.stdout.splitlines(), [
+            "nextest", "run", "--manifest-path", "rust/Cargo.toml", "--locked", "--workspace",
+            "--no-fail-fast", "--no-tests=warn", "-E", env["NEXTEST_FILTER"], "--partition", "hash:1/1",
+        ])
 
     def test_fast_lists_its_own_steps_and_accepts_only_and_skip(self):
         ci = LocalCi(self)

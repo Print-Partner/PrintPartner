@@ -9,8 +9,10 @@ import { PulseLine } from "../farm/PulseLine";
 import { CommandPalette, type Command } from "./CommandPalette";
 import { ConnectionProvider, useConnection } from "./connection";
 import { DESTINATIONS, shortcutLabel } from "./destinations";
+import { Dialog } from "./Dialog";
 import { HelpDialog } from "./HelpDialog";
 import { SignedOutBanner, useKeptPage } from "./SignedOutBanner";
+import { useUnsavedWork } from "./unsavedWork";
 import { useNativeMenu } from "./useNativeMenu";
 import { SingleKeys, useCharacterShortcuts, useShortcuts } from "./useShortcuts";
 
@@ -29,16 +31,19 @@ function ConnectionLine() {
  * return to it. Cached reads are then dropped, so no earlier page shows signed-in
  * content; the sign-in screen's own status read stays. A failed sign-out says so and
  * stays here, since the session may still be valid. If it may have ended, this page sends no
- * more writes (`endSession`).
+ * more writes (`endSession`). The page goes with any edit that is not saved, so those are named
+ * first.
  */
 function SignOutButton() {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState(false);
+  const [asking, setAsking] = useState(false);
   const signedOut = useKeptPage() !== null;
+  const unsaved = useUnsavedWork();
   const signOut = () => {
-    if (busy) return;
+    setAsking(false);
     setBusy(true);
     setFailed(false);
     endSession(() => writeCore("signOut", {}))
@@ -58,7 +63,11 @@ function SignOutButton() {
         type="button"
         className="pp-header-button"
         aria-disabled={busy || undefined}
-        onClick={signOut}
+        onClick={() => {
+          if (busy) return;
+          if (unsaved.isAny()) setAsking(true);
+          else signOut();
+        }}
       >
         Sign out
       </button>
@@ -66,6 +75,19 @@ function SignOutButton() {
         <p role="alert" className="pp-auth-problem">
           Sign-out did not finish. Try again.{signOutInDoubt() && ` ${SENDS_NOTHING}`}
         </p>
+      )}
+      {asking && (
+        <Dialog title="Sign out?" onClose={() => setAsking(false)}>
+          {unsaved.list(<p role="status">Every edit is saved now.</p>)}
+          <div className="pp-dialog-actions">
+            <button type="button" className="pp-button" onClick={() => setAsking(false)}>
+              Cancel
+            </button>
+            <button type="button" className="pp-button pp-button-primary" onClick={signOut}>
+              Sign out anyway
+            </button>
+          </div>
+        </Dialog>
       )}
     </>
   );

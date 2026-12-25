@@ -1,32 +1,18 @@
-import type { Health } from "@print-partner/rust-client";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { createMemoryRouter } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { App, createQueryClient } from "../App";
+import { signedInHealth } from "../core/health.test-utils";
 import { routes } from "../routes";
 import { CHECKOFF_KEY_SUMMARY, PLAN_HELP, WORKFLOW_TOPICS, type WorkflowTopicId } from "./workflowHelp";
 
 const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
 
-const HEALTH: Health = {
-  ok: true,
-  authenticated: true,
-  authentication_required: true,
-  capabilities: [],
-  degraded_detail: null,
-  discord_oauth_configured: false,
-  github_oauth_configured: false,
-  multi_user: false,
-  owner_mapping_required: false,
-  registration_open: false,
-  single_user_auth: true,
-  single_user_setup_required: false,
-  modules: [
-    { module: "farm", state: "on" },
-    { module: "orders", state: "on" },
-  ],
-};
+const HEALTH = signedInHealth([
+  { module: "farm", state: "on" },
+  { module: "orders", state: "on" },
+]);
 
 function renderRoute(path: string, extra: Record<string, unknown> = {}) {
   const requests = vi.fn((rawPath: string, _init?: RequestInit) => {

@@ -204,31 +204,56 @@ export const requestsEnded = () => ended;
 let inDoubt = false;
 /** Settles once every sign-out that is on its way has its answer, or has lost it. */
 let signingOut: Promise<unknown> | undefined;
-/** True while `endSession` starts its own request, which waits for no other one. */
-let isEnding = false;
+/** Set only while `endSession` starts its own request, which waits for no other one. */
+let endingSignal: AbortSignal | undefined;
 /** True when this page sends no more writes: its session ended, or may have. */
 export const writesStopped = () => ended || inDoubt;
 export const signOutInDoubt = () => inDoubt;
+
+/** While waiting for sign-out, a new edit would be lost without confirmation. */
+const signOutListeners = new Set<() => void>();
+export const isSigningOut = () => signingOut !== undefined;
+export function onSignOutChange(listener: () => void) {
+  signOutListeners.add(listener);
+  return () => void signOutListeners.delete(listener);
+}
 
 /** What the page says after such a sign-out, as long as it stays open. */
 export const SENDS_NOTHING =
   "This page now saves and sends nothing. To keep working here, reload it.";
 
-/**
- * Sends what ends this page's session: **Sign out**, or revoking this device. Writes wait for its
- * answer. A lost answer does not say whether the session ended, and the user can sign in from
- * another tab next, so this page then sends no write until it is loaded afresh. Reads still go
- * out: the first 401 to one tells that the session did end. The sign-out can be sent again, but a
- * refusal of that one says nothing about the first, so the doubt stays.
- */
-export async function endSession<T>(send: () => Promise<T>): Promise<T> {
-  isEnding = true;
+/** How long an answer to a sign-out may take before it counts as lost. */
+export const SIGN_OUT_ANSWER_MS = 15_000;
+
+function signOutRequest<T>(send: () => Promise<T>): Promise<T> {
+  const request = new AbortController();
+  endingSignal = request.signal;
   let answer: Promise<T>;
   try {
     answer = send();
   } finally {
-    isEnding = false;
+    endingSignal = undefined;
   }
+  let timer: ReturnType<typeof setTimeout>;
+  const late = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      reject(new Error("The core did not answer in time"));
+      // A late logout response can clear the cookie from a later sign-in.
+      request.abort();
+    }, SIGN_OUT_ANSWER_MS);
+  });
+  return Promise.race([answer, late]).finally(() => clearTimeout(timer));
+}
+
+/**
+ * Signs out or revokes this device. Writes wait for the answer for up to `SIGN_OUT_ANSWER_MS`.
+ * If the answer is lost, the user may have signed in from another tab since the session ended.
+ * This page then sends no write until it is loaded afresh. Reads still go
+ * out: the first 401 to one tells that the session did end. The sign-out can be sent again, but a
+ * refusal of that one says nothing about the first, so the doubt stays.
+ */
+export async function endSession<T>(send: () => Promise<T>): Promise<T> {
+  const answer = signOutRequest(send);
   const settled = answer.then(
     () => endRequests(true),
     (error: unknown) => {
@@ -237,8 +262,11 @@ export async function endSession<T>(send: () => Promise<T>): Promise<T> {
   );
   const all = Promise.all([signingOut, settled]);
   signingOut = all;
+  for (const listener of signOutListeners) listener();
   void all.then(() => {
-    if (signingOut === all) signingOut = undefined;
+    if (signingOut !== all) return;
+    signingOut = undefined;
+    for (const listener of signOutListeners) listener();
   });
   await settled;
   return answer;
@@ -295,8 +323,11 @@ export function onWritten(listener: () => void): () => void {
   return () => void written.delete(listener);
 }
 
-async function send(path: string, init: RequestInit, write: boolean, options?: FetchOptions) {
+async function send(path: string, init: RequestInit, changesData: boolean, options?: FetchOptions) {
   try {
+    if (changesData && endingSignal) {
+      init.signal = init.signal ? AbortSignal.any([endingSignal, init.signal]) : endingSignal;
+    }
     const response = await fetch(path, init);
     // Before the listeners hear of the write: a page whose session ended reads nothing again. What
     // a redirect led to is not the core's refusal, where none is followed.
@@ -304,7 +335,7 @@ async function send(path: string, init: RequestInit, write: boolean, options?: F
     if (response.status === 401 && isAnswer) reportUnauthorized(options, path);
     return response;
   } finally {
-    if (write && !options?.asks) for (const listener of written) listener();
+    if (changesData) for (const listener of written) listener();
   }
 }
 
@@ -322,14 +353,15 @@ export async function fetchCore(
   const method = (init?.method ?? "GET").toUpperCase();
   const write = method !== "GET" && method !== "HEAD";
   const manual = write || options?.rejectRedirect === true;
-  // Read before anything is awaited, as `endSession` sets it only while it calls this.
-  const isHeld = write && !options?.asks && !isEnding;
+  const changesData = write && !options?.asks;
+  // The sign-out request must reach fetch before endSession clears its signal.
+  const isHeld = changesData && !endingSignal;
   while (isHeld && signingOut) await signingOut;
   refuseEnded(path, isHeld);
   // A followed 307 or 308 sends the write again to the Location.
   const sent: RequestInit = { ...init, credentials: "same-origin" };
   if (manual) sent.redirect = "manual";
-  const response = await send(path, sent, write, options);
+  const response = await send(path, sent, changesData, options);
   if (manual && redirectAnswer(response)) {
     throw write
       ? new RedirectedWrite(method, path, response.status, response.redirected)

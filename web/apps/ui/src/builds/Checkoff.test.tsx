@@ -1,9 +1,10 @@
-import type { CheckoffUnits, Health } from "@print-partner/rust-client";
+import type { CheckoffUnits } from "@print-partner/rust-client";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { createMemoryRouter } from "react-router";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { App, createQueryClient } from "../App";
 import { endRequests } from "../core/client";
+import { signedInHealth } from "../core/health.test-utils";
 import { redirectServers } from "../core/redirectServers.test-utils";
 import { OFFLINE_REASON } from "../frame/connection";
 import { routes } from "../routes";
@@ -25,24 +26,10 @@ const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
 
 // Farm and Spoolman are off: the tab must not need either.
-const HEALTH: Health = {
-  ok: true,
-  authenticated: true,
-  authentication_required: true,
-  capabilities: [],
-  degraded_detail: null,
-  discord_oauth_configured: false,
-  github_oauth_configured: false,
-  multi_user: false,
-  owner_mapping_required: false,
-  registration_open: false,
-  single_user_auth: true,
-  single_user_setup_required: false,
-  modules: [
-    { module: "farm", state: "off", reason: "default_off" },
-    { module: "spoolman", state: "off", reason: "default_off" },
-  ],
-};
+const HEALTH = signedInHealth([
+  { module: "farm", state: "off", reason: "default_off" },
+  { module: "spoolman", state: "off", reason: "default_off" },
+]);
 
 const BASIS = {
   profile_id: 2,

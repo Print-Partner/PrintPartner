@@ -34,6 +34,9 @@ mod transition;
 #[path = "send_import_transition.rs"]
 mod import_transition;
 
+#[path = "send_connection.rs"]
+mod connection;
+
 #[path = "send_bambu_refusal.rs"]
 mod bambu_refusal;
 

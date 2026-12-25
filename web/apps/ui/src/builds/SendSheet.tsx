@@ -43,34 +43,35 @@ type Mode = "upload" | "start";
 /**
  * Add, then Send now, for one file. `goOn` runs between the two: false leaves the file in the
  * queue as Not sent. A refusal or an uncertain answer is reported, never retried: the queue is
- * read again and the user decides.
+ * read again and the user decides. `connection` is the one the start question was about, and null
+ * for Upload only.
  */
 async function send({
   build,
   printer,
   file,
-  start,
+  connection,
   binding,
   goOn,
 }: {
   build: number;
   printer: string;
   file: File;
-  start: boolean;
+  connection: string | null;
   binding: string | null;
   goOn: () => boolean;
 }): Promise<SendOutcome> {
   const { name } = file;
   let id: string;
   try {
-    id = (await addSend(build, printer, file, start, binding)).item.id;
+    id = (await addSend(build, printer, file, connection !== null, binding)).item.id;
   } catch (error) {
     if (uncertain(error)) return { kind: "lost", file: name };
     throw error;
   }
   if (!goOn()) return { kind: "stopped", file: name, id };
   try {
-    await writeCore("sendQueuedNow", { id }, { printer_id: printer });
+    await writeCore("sendQueuedNow", { id }, { printer_id: printer, connection });
     return { kind: "sent", file: name };
   } catch (error) {
     if (uncertain(error)) return { kind: "lost", file: name };
@@ -101,7 +102,6 @@ export function StartConfirm({
   file,
   printerName,
   bedToClear,
-  stateUnknown = false,
   step = "idle",
   onCancel,
   onStart,
@@ -109,8 +109,6 @@ export function StartConfirm({
   file: string;
   printerName: string;
   bedToClear: boolean;
-  /** The printer's current state could not be read, so the bed may need clearing. */
-  stateUnknown?: boolean;
   step?: Step;
   onCancel: () => void;
   onStart: () => void;
@@ -120,12 +118,6 @@ export function StartConfirm({
       {bedToClear && (
         <p className="pp-banner" data-kind="attention" role="note">
           The bed needs clearing. Clear it before you start this print.
-        </p>
-      )}
-      {stateUnknown && (
-        <p className="pp-banner" data-kind="attention" role="note">
-          Print Partner could not read this printer's current state. Check that the bed is clear
-          before you start this print.
         </p>
       )}
       <p>
@@ -329,6 +321,46 @@ function UnitsField({
   );
 }
 
+function FileField({
+  file,
+  problem,
+  onChange,
+}: {
+  file: File | null;
+  problem: string | null;
+  onChange: (file: File | null) => void;
+}) {
+  const picker = useRef<HTMLInputElement>(null);
+  const filename = useId();
+  return (
+    <div className="pp-row-actions">
+      <input
+        ref={picker}
+        hidden
+        aria-label="Sliced file"
+        type="file"
+        accept=".gcode,.gco,.bgcode"
+        onChange={(event) => {
+          onChange(event.currentTarget.files?.[0] ?? null);
+          event.currentTarget.value = "";
+        }}
+      />
+      <button
+        type="button"
+        className="pp-button"
+        aria-describedby={filename}
+        onClick={() => picker.current?.click()}
+      >
+        {file ? "Change sliced file" : "Choose sliced file"}
+      </button>
+      <span id={filename} aria-live="polite" className="pp-digest">
+        {file?.name ?? "No file chosen"}
+      </span>
+      {problem && <p role="alert">{problem}</p>}
+    </div>
+  );
+}
+
 /**
  * "Send a file": choose a sliced file, a printer and upload-only or upload-and-start. Taking the
  * sheet away before Add answers, by any way to close it or by leaving the screen, cancels the
@@ -349,7 +381,10 @@ export function SendSheet({
   const [printerId, setPrinterId] = useState("");
   // Upload only is selected every time the sheet opens.
   const [mode, setMode] = useState<Mode>("upload");
-  const [confirming, setConfirming] = useState(false);
+  /** The machine the start question is about, as it was when that opened, while it is open. */
+  const [confirming, setConfirming] = useState<{ printerName: string; connection: string } | null>(
+    null,
+  );
   const here = useHere();
   const [step, setStep] = useState<Step>("idle");
   /** The same, for a press that comes before the page shows it. */
@@ -366,7 +401,7 @@ export function SendSheet({
     if (step !== "adding") endPress();
   }, [step]);
   const [problem, setProblem] = useState<{ file: string; why: string } | null>(null);
-  const ids = { file: useId(), printer: useId() };
+  const printerFieldId = useId();
   const offline = useConnection() === "offline";
 
   const printer = printers.data?.printers.filter(sendable).find((p) => p.id === printerId);
@@ -381,7 +416,7 @@ export function SendSheet({
   const chosen: Mode = refusal ? "upload" : mode;
   const ready = Boolean(printer) && settled && step === "idle";
 
-  const run = async (start: boolean) => {
+  const run = async (connection: string | null) => {
     if (!file || !printer || now.current !== "idle") return;
     goTo("adding");
     sending.current = file.name;
@@ -396,7 +431,7 @@ export function SendSheet({
     };
     try {
       const binding = linked?.binding ?? null;
-      const outcome = await send({ build, printer: printer.id, file, start, binding, goOn });
+      const outcome = await send({ build, printer: printer.id, file, connection, binding, goOn });
       // A lost answer to Add, when Send now never went out, leaves no doubt about the printer.
       const isStopped = outcome.kind === "lost" && !isOut && !isWanted();
       onOutcome(isStopped ? { kind: "stopped", file: file.name, id: null } : outcome);
@@ -407,13 +442,19 @@ export function SendSheet({
         return onOutcome({ kind: "not-sent", file: file.name, id: null, reason: why });
       // Add was refused: nothing is queued, so the sheet stays open with the reason.
       setProblem({ file: file.name, why });
-      setConfirming(false);
+      setConfirming(null);
       // The Build's units changed since the preview: read it again before another Send.
       if (error instanceof CoreError && error.code === UNITS_CHANGED) void preview.refetch();
     } finally {
       goTo("idle");
       void queryClient.invalidateQueries({ queryKey: sendQueueQuery.queryKey });
     }
+  };
+
+  const press = () => {
+    if (chosen === "upload") void run(null);
+    else if (printer?.integration)
+      setConfirming({ printerName: printer.name, connection: printer.integration.connection });
   };
 
   const close = () => {
@@ -428,29 +469,20 @@ export function SendSheet({
     return (
       <StartConfirm
         file={file.name}
-        printerName={printer.name}
+        printerName={confirming.printerName}
         bedToClear={printer.state.display === "bed_to_clear"}
         step={step}
-        onCancel={() => (now.current === "idle" ? setConfirming(false) : close())}
-        onStart={() => void run(true)}
+        onCancel={() => (now.current === "idle" ? setConfirming(null) : close())}
+        onStart={() => void run(confirming.connection)}
       />
     );
   }
   return (
     <DetailSheet title="Send a file" onClose={close} stops={step === "adding"}>
-      <div className="pp-field">
-        <label htmlFor={ids.file}>Sliced file</label>
-        <input
-          id={ids.file}
-          type="file"
-          accept=".gcode,.gco,.bgcode"
-          onChange={(event) => setFile(event.target.files?.[0] ?? null)}
-        />
-        {fileProblem && <p role="alert">{fileProblem}</p>}
-      </div>
+      <FileField file={file} problem={fileProblem} onChange={setFile} />
       {sliced && <UnitsField preview={preview} linked={linked} />}
       <PrinterField
-        id={ids.printer}
+        id={printerFieldId}
         printers={printers}
         printerId={printerId}
         onChange={setPrinterId}
@@ -476,7 +508,7 @@ export function SendSheet({
         {ready || offline ? (
           <MutationButton
             primary
-            onClick={() => (chosen === "start" ? setConfirming(true) : void run(false))}
+            onClick={press}
           >
             Send
           </MutationButton>

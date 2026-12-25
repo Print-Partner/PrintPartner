@@ -8,7 +8,7 @@ import {
   type QueryKey,
   type QueryObserverOptions,
 } from "@tanstack/react-query";
-import { useEffect } from "react";
+import { useEffect, useMemo } from "react";
 import { createPath, RouterProvider, type createBrowserRouter } from "react-router";
 import { isAuthPath, signInFor } from "./auth/next";
 import {
@@ -23,13 +23,14 @@ import {
   signOutInDoubt,
   writesStopped,
 } from "./core/client";
-import { hasUnsaved, OffScreenEdits } from "./builds/unsavedEdits";
+import { hasUnsaved, OffScreenEdits, unsavedPlanWork } from "./builds/unsavedEdits";
 import { editsOf, keepsEdits, writeOf } from "./core/keepEdits";
 import { rereadOpen } from "./core/reread";
 import { resendable } from "./core/writes";
 import { leaveTo } from "./frame/leave";
 import { keptPage, signInNote } from "./frame/SignedOutBanner";
 import { forgetTyped, typedHere } from "./frame/typedText";
+import { UnsavedWorkProvider } from "./frame/unsavedWork";
 
 type AppRouter = ReturnType<typeof createBrowserRouter>;
 type MutationOptionsAny = NonNullable<Parameters<QueryClient["defaultMutationOptions"]>[0]>;
@@ -284,9 +285,12 @@ function useSignInOnUnauthorized(router: AppRouter, queryClient: QueryClient) {
 
 export function App({ router, queryClient }: { router: AppRouter; queryClient: QueryClient }) {
   useSignInOnUnauthorized(router, queryClient);
+  const unsavedWork = useMemo(() => unsavedPlanWork(queryClient), [queryClient]);
   return (
     <QueryClientProvider client={queryClient}>
-      <RouterProvider router={router} />
+      <UnsavedWorkProvider value={unsavedWork}>
+        <RouterProvider router={router} />
+      </UnsavedWorkProvider>
     </QueryClientProvider>
   );
 }

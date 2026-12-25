@@ -93,6 +93,37 @@ class MergeGroupWorkflowTests(unittest.TestCase):
                 # skipped a group would leave the required check pending.
                 self.assertEqual(workflow["on"].get("merge_group"), {"types": [EVENT["action"]]})
 
+    def test_file_checks_and_ruff_share_a_checkout_but_report_independent_failures(self):
+        workflow = yaml.load((ROOT / ".github/workflows/actionlint.yml").read_text(), Loader=yaml.BaseLoader)
+        jobs = workflow["jobs"]
+        self.assertFalse({"large-files", "case-collisions"} & jobs.keys())
+        lint = jobs["python-lint"]
+        self.assertEqual(lint["if"], "github.event_name != 'pull_request' || !github.event.pull_request.draft")
+        self.assertNotIn("needs", lint)
+        self.assertNotIn("continue-on-error", lint)
+        checkout, sizes, paths, install, ruff = lint["steps"]
+        self.assertEqual(checkout["id"], "checkout")
+        self.assertEqual(install["id"], "install")
+        self.assertTrue(checkout["uses"].startswith("actions/checkout@"))
+        self.assertEqual(checkout["with"]["persist-credentials"], "false")
+        for step in lint["steps"]:
+            self.assertNotIn("continue-on-error", step)
+        self.assertNotIn("if", sizes)
+        # A previous failure must not silence the next independent diagnostic.
+        for step in (paths, install):
+            self.assertEqual(step["if"], "${{ !cancelled() && steps.checkout.outcome == 'success' }}")
+        self.assertEqual(ruff["if"], "${{ !cancelled() && steps.install.outcome == 'success' }}")
+        for step, name in ((sizes, "large-files"), (paths, "case-collisions")):
+            self.assertEqual(step["run"].splitlines(), [
+                f"python3 -B -m unittest discover -s scripts -p test_check_{name.replace('-', '_')}.py -v",
+                f"python3 -B scripts/check-{name}.py",
+            ])
+        self.assertIn('pip" install -r requirements-dev.txt', install["run"])
+        self.assertEqual(ruff["run"].splitlines(), [
+            "python3 -B -m unittest discover -s scripts -p test_ruff_lint.py -v",
+            "ruff check scripts rust/scripts web/scripts slicer-sidecar .claude/hooks",
+        ])
+
     def test_release_audit_runs_without_path_selection_or_dependencies(self):
         workflow = yaml.load((ROOT / ".github/workflows/web-ci.yml").read_text(),
                              Loader=yaml.BaseLoader)
@@ -319,6 +350,29 @@ class MergeGroupWorkflowTests(unittest.TestCase):
         self.assertEqual([step["name"] for step in checks], ["cargo fmt", "clippy"])
         self.assertIn("matrix.part == 'check' || matrix.part == '1/1'", checks[1]["if"])
 
+    def test_rust_jobs_let_the_manifest_builder_compile_the_ui_once(self):
+        jobs = yaml.load((ROOT / ".github/workflows/rust-cross-os.yml").read_text(),
+                         Loader=yaml.BaseLoader)["jobs"]
+        for job in ("rust-linux-parts", "rust-nightly"):
+            with self.subTest(job=job):
+                assets, = [s for s in jobs[job]["steps"] if "build-desktop-manifest.py" in s.get("run", "")]
+                self.assertEqual(assets["env"]["VITE_PRINT_PARTNER_DESKTOP"], "1")
+                commands = assets["run"].splitlines()
+                self.assertEqual([c for c in commands if c.startswith("npm ")], ["npm --prefix web ci"])
+                self.assertIn("web/node_modules/@print-partner/rust-client/package.json", assets["run"])
+                self.assertIn("web/apps/ui/package.json", assets["run"])
+                self.assertIn("rust/scripts/build-desktop-manifest.py --web web", commands[-1])
+
+    def test_only_the_hosted_linux_manifest_step_reuses_web_ci_npm_downloads(self):
+        jobs = yaml.load((ROOT / ".github/workflows/rust-cross-os.yml").read_text(),
+                         Loader=yaml.BaseLoader)["jobs"]
+        fixture, manifest = [s["with"] for s in jobs["rust-linux-parts"]["steps"]
+                             if s.get("uses", "").startswith("actions/setup-node@")]
+        self.assertNotIn("cache", fixture)
+        self.assertEqual(manifest["cache"], "${{ runner.environment == 'github-hosted' && 'npm' || '' }}")
+        self.assertEqual(manifest["package-manager-cache"], "false")
+        self.assertEqual(manifest["cache-dependency-path"], "web/package-lock.json")
+
     def test_pushes_to_main_run_linux_rust_only(self):
         """A push to main runs the Linux job. Windows and macOS stay on the nightly build."""
         workflow = yaml.load((ROOT / ".github/workflows/rust-cross-os.yml").read_text(),
@@ -360,6 +414,39 @@ class MergeGroupWorkflowTests(unittest.TestCase):
                                         "GITHUB_OUTPUT": str(output),
                                         "GITHUB_STEP_SUMMARY": str(Path(directory, "summary"))})
                     self.assertEqual(output.read_text(), f"macos={macos}\nintel={intel}\n")
+
+    def test_named_windows_tests_read_the_nightly_cache_without_writing(self):
+        jobs = yaml.load((ROOT / ".github/workflows/rust-cross-os.yml").read_text(),
+                         Loader=yaml.BaseLoader)["jobs"]
+
+        def cache(job):
+            step, = [s for s in jobs[job]["steps"] if s.get("uses", "").startswith("Swatinem/rust-cache@")]
+            return step["with"]
+
+        writer = cache("rust-nightly")
+        reader = cache("rust-windows-tests")
+        self.assertEqual(writer["shared-key"], "rust-nightly")
+        self.assertEqual(writer.get("save-if", "true"), "true")
+        self.assertEqual(reader, {"shared-key": writer["shared-key"],
+                                  "workspaces": writer["workspaces"], "save-if": "false"})
+
+    def test_windows_measures_the_ui_without_building_it_twice(self):
+        jobs = yaml.load((ROOT / ".github/workflows/rust-cross-os.yml").read_text(),
+                         Loader=yaml.BaseLoader)["jobs"]
+        step, = [s for s in jobs["rust-windows-tests"]["steps"]
+                 if "build-desktop-manifest.py" in s.get("run", "")]
+        # Record the commands as Git Bash runs them. The manifest generator
+        # builds the UI when npm links the workspace and its Rust client.
+        commands = subprocess.run(
+            ["bash", "-c", 'npm() { echo "npm $*"; }\npython3() { echo "$VITE_PRINT_PARTNER_DESKTOP $*"; }\n'
+             + step["run"]], check=True, text=True, capture_output=True,
+            env={**os.environ, **step["env"], "GITHUB_SHA": "a" * 40},
+        )
+        self.assertEqual(commands.stdout.splitlines(), [
+            "npm --prefix web ci --workspace @print-partner/ui",
+            "1 rust/scripts/build-desktop-manifest.py --web web --output rust/bundle-manifest.json --commit "
+            + "a" * 40,
+        ])
 
     def test_nightly_builds_do_not_use_the_cross_os_label(self):
         rust = (ROOT / ".github/workflows/rust-cross-os.yml").read_text()

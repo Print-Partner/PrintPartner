@@ -32,46 +32,34 @@ jobs:
           python3 -B -m unittest discover -s scripts -p test_agent_guard.py -v
           python3 -B -m unittest discover -s scripts -p test_pre_commit_sparse_snapshot.py -v
 
-  large-files:
+  python-lint:
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: ubuntu-latest
-    timeout-minutes: 2
+    timeout-minutes: 3
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Check tracked file sizes
         run: |
           python3 -B -m unittest discover -s scripts -p test_check_large_files.py -v
           python3 -B scripts/check-large-files.py
-
-  case-collisions:
-    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
-    runs-on: ubuntu-latest
-    timeout-minutes: 2
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
+      # Run the other checks after a failure, but only if their prerequisites passed.
       - name: Check tracked path case collisions
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' }}
         run: |
           python3 -B -m unittest discover -s scripts -p test_check_case_collisions.py -v
           python3 -B scripts/check-case-collisions.py
-
-  python-lint:
-    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
-    runs-on: ubuntu-latest
-    timeout-minutes: 3
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
       - name: Install pinned Ruff
+        id: install
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' }}
         run: |
           python3 -m venv "$RUNNER_TEMP/ruff"
           "$RUNNER_TEMP/ruff/bin/pip" install -r requirements-dev.txt
           echo "$RUNNER_TEMP/ruff/bin" >> "$GITHUB_PATH"
       - name: Lint Python with Ruff
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: |
           python3 -B -m unittest discover -s scripts -p test_ruff_lint.py -v
           ruff check scripts rust/scripts web/scripts slicer-sidecar .claude/hooks

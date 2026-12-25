@@ -1,13 +1,13 @@
 import type {
   DeductionView,
   FilamentShortfalls,
-  Health,
   ProfileSummary,
 } from "@print-partner/rust-client";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { createMemoryRouter } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { App, createQueryClient } from "../App";
+import { signedInHealth } from "../core/health.test-utils";
 import { OFFLINE_REASON } from "../frame/connection";
 import { routes } from "../routes";
 import { skippedText } from "./FilamentDeductions";
@@ -33,21 +33,7 @@ const BUILD: ProfileSummary = {
   due_date: null,
 };
 
-const health: Health = {
-  ok: true,
-  authenticated: true,
-  authentication_required: true,
-  capabilities: [],
-  degraded_detail: null,
-  discord_oauth_configured: false,
-  github_oauth_configured: false,
-  multi_user: false,
-  owner_mapping_required: false,
-  registration_open: false,
-  single_user_auth: true,
-  single_user_setup_required: false,
-  modules: [{ module: "spoolman", state: "on" }],
-};
+const health = signedInHealth([{ module: "spoolman", state: "on" }]);
 
 type Row = Extract<FilamentShortfalls, { kind: "ready" }>["filaments"][number];
 const MEASURED: Row["grams_needed"] = { kind: "measured", grams: 42, job_count: 1 };

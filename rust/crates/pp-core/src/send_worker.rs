@@ -436,7 +436,7 @@ pub(crate) struct QueueTargets {
 }
 
 impl SendTargets for QueueTargets {
-    fn prepare(&self, item: &Value, idle: bool) -> Prepared {
+    fn prepare(&self, item: &Value, idle: bool, confirmed: Option<&HostIdentity>) -> Prepared {
         let refused = |status, detail: &str| Prepared::Refused {
             status,
             detail: detail.to_owned(),
@@ -445,22 +445,41 @@ impl SendTargets for QueueTargets {
             return refused(StatusCode::BAD_REQUEST, NOT_SLICED);
         }
         let printer = item["printer_id"].as_str().unwrap_or_default();
-        let host = check_host(&self.settings, printer);
-        if let HostCheck::Unsupported(kind) = &host {
-            return refused(
-                StatusCode::BAD_REQUEST,
-                &format!("Upload is not supported for {kind}"),
-            );
-        }
+        // Missing marks the item as an error. A stale confirmation must
+        // leave it queued, even if the file has gone missing too.
+        let target = match check_host(&self.settings, printer) {
+            HostCheck::Read(host) => {
+                let identity = host.identity();
+                if confirmed.is_some_and(|shown| *shown != identity) {
+                    return Prepared::ConnectionChanged;
+                }
+                Ok((host, identity))
+            }
+            HostCheck::Unsupported(kind) => {
+                return refused(
+                    StatusCode::BAD_REQUEST,
+                    &format!("Upload is not supported for {kind}"),
+                );
+            }
+            // A missing file still takes precedence over a failed host lookup.
+            HostCheck::NotFound => Err((StatusCode::NOT_FOUND, "Fleet printer not found")),
+            HostCheck::NotLinked => {
+                Err((StatusCode::BAD_REQUEST, "Printer is not linked to a host"))
+            }
+            HostCheck::NotAvailable => Err((StatusCode::BAD_REQUEST, "Linked host not found")),
+            HostCheck::SettingsUnavailable => {
+                Err((StatusCode::SERVICE_UNAVAILABLE, SETTINGS_UNAVAILABLE))
+            }
+        };
         let path = Path::new(item["artifact_path"].as_str().unwrap_or_default());
         match staged(&self.exports, path) {
             Ok(_) => {}
             Err(MISSING_ARTIFACT) => return Prepared::Missing,
             Err(reason) => return refused(StatusCode::BAD_REQUEST, reason),
         }
-        let host = match prepared_host(host) {
-            Ok(host) => host,
-            Err((status, detail)) => return Prepared::Refused { status, detail },
+        let (host, identity) = match target {
+            Ok(target) => target,
+            Err((status, detail)) => return refused(status, detail),
         };
         if idle {
             let wait = "wait for Idle or force dispatch";
@@ -494,7 +513,7 @@ impl SendTargets for QueueTargets {
         match printer_hosts::send_labels(&self.settings, READER_WAIT, printer) {
             Ok(labels) => Prepared::Ready {
                 host_name: labels.host_name.unwrap_or_default(),
-                host: host.identity(),
+                host: identity,
             },
             Err(_) => refused(StatusCode::SERVICE_UNAVAILABLE, SETTINGS_UNAVAILABLE),
         }
@@ -584,25 +603,6 @@ fn check_host(settings: &SettingsClient, printer: &str) -> HostCheck {
     match crate::printer_host::host(integration) {
         Some(crate::printer_host::Host::Read(_)) => HostCheck::Read(host),
         _ => HostCheck::Unsupported(host.kind),
-    }
-}
-
-fn prepared_host(host: HostCheck) -> Result<ReadHost, (StatusCode, String)> {
-    match host {
-        HostCheck::Read(host) => Ok(host),
-        HostCheck::Unsupported(kind) => Err((
-            StatusCode::BAD_REQUEST,
-            format!("Upload is not supported for {kind}"),
-        )),
-        HostCheck::NotFound => Err((StatusCode::NOT_FOUND, "Fleet printer not found".into())),
-        HostCheck::NotLinked => Err((
-            StatusCode::BAD_REQUEST,
-            "Printer is not linked to a host".into(),
-        )),
-        HostCheck::NotAvailable => Err((StatusCode::BAD_REQUEST, "Linked host not found".into())),
-        HostCheck::SettingsUnavailable => {
-            Err((StatusCode::SERVICE_UNAVAILABLE, SETTINGS_UNAVAILABLE.into()))
-        }
     }
 }
 

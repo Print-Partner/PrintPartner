@@ -2,13 +2,13 @@ import type {
   BuildHistoryPage,
   DraftAcceptPreview,
   DraftWorkspace,
-  Health,
 } from "@print-partner/rust-client";
 import { focusManager, onlineManager } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { createMemoryRouter } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { App, createQueryClient } from "../App";
+import { signedInHealth } from "../core/health.test-utils";
 import { overviewOf } from "../core/overview.test-utils";
 import { routes } from "../routes";
 import { HISTORY_EMPTY } from "./planCopy";
@@ -16,24 +16,12 @@ import { HISTORY_EMPTY } from "./planCopy";
 const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
 
-const health = (farm: "on" | "off"): Health => ({
-  ok: true,
-  authenticated: true,
-  authentication_required: true,
-  capabilities: [],
-  degraded_detail: null,
-  discord_oauth_configured: false,
-  github_oauth_configured: false,
-  multi_user: false,
-  owner_mapping_required: false,
-  registration_open: false,
-  single_user_auth: true,
-  single_user_setup_required: false,
-  modules:
+const health = (farm: "on" | "off") =>
+  signedInHealth(
     farm === "on"
       ? [{ module: "farm", state: "on" }]
       : [{ module: "farm", state: "off", reason: "default_off" }],
-});
+  );
 
 type Handler = (path: string, init?: RequestInit) => Response | Promise<Response>;
 

@@ -214,7 +214,6 @@ async fn printer_routes(origin: &str, cookie: &str, host: &str, spoolman: &str) 
 
 /// The Farm list shows exactly `printer`, linked to `host` and printing.
 async fn listed_live(origin: &str, cookie: &str, printer: &str, host: &str) {
-    let link = json!({"id": host, "kind": "moonraker"});
     let live = tokio::time::timeout(Duration::from_secs(20), async {
         loop {
             let (code, farm, _) = call(origin, cookie, "GET", "/api/v2/printers", None).await;
@@ -222,7 +221,8 @@ async fn listed_live(origin: &str, cookie: &str, printer: &str, host: &str) {
             let listed = farm["printers"].as_array().unwrap();
             let one = listed.len() == 1 && listed[0]["id"] == printer;
             if one
-                && listed[0]["integration"] == link
+                && listed[0]["integration"]["id"] == host
+                && listed[0]["integration"]["kind"] == "moonraker"
                 && listed[0]["state"]["execution"] == "printing"
             {
                 return;

@@ -3,7 +3,6 @@ import type {
   DraftAcceptPreview,
   DraftHeaderView,
   DraftWorkspace,
-  Health,
 } from "@print-partner/rust-client";
 import { focusManager, onlineManager, type QueryClient } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
@@ -11,6 +10,7 @@ import { createMemoryRouter } from "react-router";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { App, createQueryClient } from "../App";
 import { endRequests } from "../core/client";
+import { signedInHealth } from "../core/health.test-utils";
 import { build } from "../core/overview.test-utils";
 import { redirectServers } from "../core/redirectServers.test-utils";
 import { clickAt, newPlace } from "../frame/clickAt.test-utils";
@@ -32,27 +32,14 @@ const problem = (status: number, code: string) =>
     },
   );
 
-const health = (orders: "on" | "off"): Health => ({
-  ok: true,
-  authenticated: true,
-  authentication_required: true,
-  capabilities: [],
-  degraded_detail: null,
-  discord_oauth_configured: false,
-  github_oauth_configured: false,
-  multi_user: false,
-  owner_mapping_required: false,
-  registration_open: false,
-  single_user_auth: true,
-  single_user_setup_required: false,
-  modules: [
+const health = (orders: "on" | "off") =>
+  signedInHealth([
     orders === "on"
       ? { module: "orders", state: "on" }
       : { module: "orders", state: "off", reason: "default_off" },
     { module: "farm", state: "off", reason: "default_off" },
     { module: "spoolman", state: "off", reason: "default_off" },
-  ],
-});
+  ]);
 
 const DIGEST = "a".repeat(64);
 const BASE = { revision_id: 4, plan_version: 3 };
@@ -138,6 +125,13 @@ const preview = (
         filename: "gear.stl",
         field: "quantity_override",
         old: null,
+        new: { kind: "integer", value: 4 },
+      },
+      {
+        draft_part_id: 12,
+        filename: "gear.stl",
+        field: "quantity_effective",
+        old: { kind: "integer", value: 2 },
         new: { kind: "integer", value: 4 },
       },
     ],
@@ -1563,7 +1557,9 @@ describe("UI6-02 Accept gate", () => {
     const header = within(gate).getByRole("row", { name: /Name/ });
     expect(header.textContent).toContain("Bracket kit");
     expect(header.textContent).toContain("Bracket kit v2");
-    expect(within(gate).getByText("gear.stl: Quantity none to 4")).toBeTruthy();
+    // The core lists the typed quantity and the one that counts; the gate says it once.
+    const quantities = within(gate).getAllByText(/^gear\.stl: Quantity/);
+    expect(quantities.map((line) => line.textContent)).toEqual(["gear.stl: Quantity 2 to 4"]);
     expect(within(gate).getByText("gear.stl, unit 1: printed")).toBeTruthy();
     expect(within(gate).getByText("Plate 1 on Voron 2.4 is cleared (3 units)")).toBeTruthy();
     expect(
@@ -2618,15 +2614,15 @@ describe("GRE-2549 a Plan field that is not saved when the session ends", () => 
   });
 
   /** The lists of unsaved edits, each with the Build it names. */
-  const kept = async () => {
-    const said = (await screen.findByText(/^You were signed out\./)).closest("[role=alert]")!;
-    return [...said.querySelectorAll("ul")].map((list) => ({
+  const listedEdits = (container: Element) =>
+    [...container.querySelectorAll("ul")].map((list) => ({
       build: /^These edits to the Plan of (.+) were not saved/.exec(
         list.previousElementSibling!.textContent!,
       )?.[1],
       edits: [...list.children].map((li) => li.textContent),
     }));
-  };
+  const kept = async () =>
+    listedEdits((await screen.findByText(/^You were signed out\./)).closest("[role=alert]")!);
   const openLibrary = async () => {
     fireEvent.click(screen.getByRole("link", { name: "Library" }));
     await screen.findByRole("heading", { name: "Library" });
@@ -2654,13 +2650,19 @@ describe("GRE-2549 a Plan field that is not saved when the session ends", () => 
       fireEvent.blur(field("Customer"));
       await openLibrary();
     }
-    ended = true;
-    await act(() => queryClient.invalidateQueries({ queryKey: ["core"] }));
     const edits = ["Name: (blank)", "Customer: Acme Tools"];
-    expect(await kept()).toEqual([
+    const both = [
       { build: "Bracket kit", edits },
       { build: "Spool rack", edits },
-    ]);
+    ];
+    fireEvent.click(screen.getByRole("button", { name: "Sign out" }));
+    const question = screen.getByRole("dialog", { name: "Sign out?" });
+    expect(listedEdits(question)).toEqual(both);
+    fireEvent.click(within(question).getByRole("button", { name: "Cancel" }));
+    expect(writes(fetchMock)).toEqual([]);
+    ended = true;
+    await act(() => queryClient.invalidateQueries({ queryKey: ["core"] }));
+    expect(await kept()).toEqual(both);
   });
 
   it.each([
@@ -2752,6 +2754,42 @@ describe("GRE-2549 a Plan field that is not saved when the session ends", () => 
     await waitFor(() => expect(sentTo(app.fetchMock, HEADER)).toHaveLength(1));
     return { ...app, land: () => act(async () => land()) };
   };
+
+  it("updates the sign-out question when a pending save lands after retyping its value", async () => {
+    const { land, fetchMock } = await openWithSave();
+    enter(field("Customer"), "Acme Tools!");
+    enter(field("Customer"), "Acme Tools");
+    fireEvent.blur(field("Customer"));
+    fireEvent.click(screen.getByRole("button", { name: "Sign out" }));
+    expect(fetchMock.mock.calls.map(([path]) => path)).not.toContain("/auth/logout");
+    const dialog = screen.getByRole("dialog", { name: "Sign out?" });
+    expect(listedEdits(dialog)).toEqual([{ build: "Bracket kit", edits: ["Customer: Acme Tools"] }]);
+    await land();
+    await within(dialog).findByText("Every edit is saved now.");
+    expect(listedEdits(dialog)).toEqual([]);
+  });
+
+  it("keeps a retyped quantity in the sign-out question if its save fails", async () => {
+    const { promise, resolve } = Promise.withResolvers<Response>();
+    const { fetchMock } = await openPlan(() => promise);
+    const box = quantity("bracket");
+    enter(box, "7");
+    fireEvent.blur(box);
+    await waitFor(() => expect(writes(fetchMock)).toHaveLength(1));
+    enter(box, "78");
+    enter(box, "7");
+    fireEvent.blur(box);
+    fireEvent.click(screen.getByRole("button", { name: "Sign out" }));
+    const dialog = screen.getByRole("dialog", { name: "Sign out?" });
+    const expected = [{ build: "Bracket kit", edits: ["stl/bracket.stl quantity: 7"] }];
+    expect(listedEdits(dialog)).toEqual(expected);
+    resolve(problem(409, "draft_changed"));
+    await screen.findByText(/^Not saved: The draft changed/);
+    expect(listedEdits(dialog)).toEqual(expected);
+    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    expect(quantity("bracket").value).toBe("7");
+    expect(writes(fetchMock)).toHaveLength(1);
+  });
 
   it("no longer lists an edit once its save lands after all", async () => {
     const { endSession, land } = await openWithSave();

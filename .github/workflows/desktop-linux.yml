@@ -3,13 +3,24 @@ name: Desktop Linux
 on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review, converted_to_draft]
+  # Seed the default branch cache. A PR can only share its own writes with reruns.
+  push:
+    branches: [main]
+    paths:
+      - rust/Cargo.lock
+      - rust/**/Cargo.toml
+      - .cargo/config.toml
+      - rust/**/.cargo/config.toml
+      - rust/**/rust-toolchain*
+      - rust-toolchain.toml
+      - .github/workflows/desktop-linux.yml
 
 permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name == 'pull_request' && 'pr' || github.event_name == 'push' && github.ref == 'refs/heads/main' && github.run_attempt == '1' && 'main' || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 defaults:
   run:
@@ -64,6 +75,9 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: rust -> target
+          # rust-cache hashes member manifests but skips the virtual workspace's profiles.
+          key: ${{ hashFiles('rust/Cargo.toml') }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         with:
           tool: nextest@0.9.148

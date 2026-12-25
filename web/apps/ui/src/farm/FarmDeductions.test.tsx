@@ -2,37 +2,24 @@ import type {
   DeductionDetail,
   DeductionView,
   FarmLogPage,
-  Health,
 } from "@print-partner/rust-client";
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { createMemoryRouter } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { App, createQueryClient } from "../App";
+import { signedInHealth } from "../core/health.test-utils";
 import { routes } from "../routes";
 
 const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
 
-const health = (spoolman: "on" | "off"): Health => ({
-  ok: true,
-  authenticated: true,
-  authentication_required: true,
-  capabilities: [],
-  degraded_detail: null,
-  discord_oauth_configured: false,
-  github_oauth_configured: false,
-  multi_user: false,
-  owner_mapping_required: false,
-  registration_open: false,
-  single_user_auth: true,
-  single_user_setup_required: false,
-  modules: [
+const health = (spoolman: "on" | "off") =>
+  signedInHealth([
     { module: "farm", state: "on" },
     spoolman === "on"
       ? { module: "spoolman", state: "on" }
       : { module: "spoolman", state: "off", reason: "default_off" },
-  ],
-});
+  ]);
 
 const LOG: FarmLogPage = {
   entries: [

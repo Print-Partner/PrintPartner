@@ -71,7 +71,7 @@ describe("Production row actions", () => {
     expect(dispatches(fetchMock)).toEqual([]);
     fireEvent.click(actions.getByRole("button", { name: "Send now" }));
     await waitFor(() => expect(dispatches(fetchMock)).toHaveLength(1));
-    expect(sentTo(fetchMock)).toEqual([{ printer_id: "p1" }]);
+    expect(sentTo(fetchMock)).toEqual([{ printer_id: "p1", connection: null }]);
   });
 
   it("an Outcome unknown row offers the two answers and Remove, and no Send now", async () => {
@@ -173,12 +173,19 @@ describe("Production row actions", () => {
     expect(writes(fetchMock)).toEqual([]);
   });
 
-  it("a start row whose printer cannot be read says so in the confirmation", async () => {
-    const start = item("s", { filename: "start.gcode", printer_id: "gone", start: true });
-    renderAt(fakeCore({ items: [start] }).fetchMock);
+  const UNREAD =
+    "Print Partner could not read this printer's connection, so it sent nothing. Check the printer, then press Send now again.";
+
+  it.each([
+    ["is gone", [printer("p2", "Micron", READY)]],
+    ["has no connection", [{ ...printer("p1", "Voron 2.4", READY), integration: null }]],
+  ])("a start row whose printer %s asks nothing and says why", async (_, printers) => {
+    const { fetchMock } = fakeCore({ items: [START], printers });
+    renderAt(fetchMock);
     fireEvent.click((await row("start.gcode")).getByRole("button", { name: "Send now" }));
-    const confirm = await screen.findByRole("dialog", { name: "Start this print?" });
-    expect(confirm.textContent).toMatch(/could not read this printer's current state/);
+    expect(await screen.findByText(UNREAD)).toBeTruthy();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(writes(fetchMock)).toEqual([]);
   });
 
   const TWO_PRINTERS = [printer("p1", "Voron 2.4", READY), printer("p2", "Micron", READY)];
@@ -200,7 +207,7 @@ describe("Production row actions", () => {
     const again = await screen.findByRole("dialog", { name: "Start this print?" });
     expect(again.textContent).toContain("Micron");
     fireEvent.click(within(again).getByRole("button", { name: "Start print" }));
-    await waitFor(() => expect(sentTo(fetchMock)).toEqual([{ printer_id: "p2" }]));
+    await waitFor(() => expect(sentTo(fetchMock)).toEqual([{ printer_id: "p2", connection: "p2-machine" }]));
   });
 
   /** Opens the start question from the keyboard; `reread` applies a change from another window. */
@@ -354,7 +361,10 @@ describe("Production row actions", () => {
     vi.spyOn(performance, "now").mockReturnValue(performance.now() + 1000);
     click("Send now");
     await waitFor(() =>
-      expect(sentTo(fetchMock)).toEqual([{ printer_id: "p1" }, { printer_id: "p2" }]),
+      expect(sentTo(fetchMock)).toEqual([
+        { printer_id: "p1", connection: null },
+        { printer_id: "p2", connection: null },
+      ]),
     );
   });
 
@@ -378,7 +388,29 @@ describe("Production row actions", () => {
     await move("p1", "Voron 2.4");
     expect(pressed.isConnected).toBe(false);
     fireEvent.click(sendNow());
-    await waitFor(() => expect(sentTo(fetchMock)).toEqual([{ printer_id: "p1" }]));
+    await waitFor(() => expect(sentTo(fetchMock)).toEqual([{ printer_id: "p1", connection: null }]));
+  });
+
+  it("starts nothing when the printer's connection changed while the question was open", async () => {
+    const printers = [printer("p1", "Voron 2.4", READY)];
+    const { fetchMock, queue } = fakeCore({ items: [START], printers });
+    const { queryClient } = renderAt(fetchMock);
+    const start = async () => {
+      fireEvent.click((await row("start.gcode")).getByRole("button", { name: "Send now" }));
+      return screen.findByRole("dialog", { name: "Start this print?" });
+    };
+    const confirm = await start();
+    // Another window points the printer at another machine, and this one reads that.
+    printers[0]!.integration!.connection = "other-machine";
+    await act(() => queryClient.invalidateQueries({ queryKey: ["core"] }));
+    fireEvent.click(within(confirm).getByRole("button", { name: "Start print" }));
+    await screen.findByText("The core says that this printer's connection changed.");
+    expect(sentTo(fetchMock)).toEqual([{ printer_id: "p1", connection: "p1-machine" }]);
+    expect(queue[0]!.state).toBe("queued");
+    // The next question is about the new machine.
+    fireEvent.click(within(await start()).getByRole("button", { name: "Start print" }));
+    await waitFor(() => expect(dispatches(fetchMock)).toHaveLength(2));
+    expect(sentTo(fetchMock)[1]).toEqual({ printer_id: "p1", connection: "other-machine" });
   });
 
   it("starts nothing when the item moved before this window read the queue again", async () => {
@@ -389,7 +421,7 @@ describe("Production row actions", () => {
     queue[0]!.printer_id = "p2";
     fireEvent.click(within(confirm).getByRole("button", { name: "Start print" }));
     await screen.findByText("The core says that this file moved.");
-    expect(sentTo(fetchMock)).toEqual([{ printer_id: "p1" }]);
+    expect(sentTo(fetchMock)).toEqual([{ printer_id: "p1", connection: "p1-machine" }]);
     expect(queue[0]!.state).toBe("queued");
     await waitFor(() =>
       expect(screen.getByText("start.gcode").closest("tr")!.textContent).toContain("Micron"),

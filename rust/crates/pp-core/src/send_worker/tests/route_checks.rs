@@ -106,8 +106,18 @@ fn item(printer: &str, filename: &str, path: &Path) -> Value {
 /// Send now (`idle` false) or Send ready (`idle` true), through the routes'
 /// checks.
 async fn prepare(targets: &Arc<QueueTargets>, item: &Value, idle: bool) -> Prepared {
+    prepare_confirmed(targets, item, idle, None).await
+}
+
+/// The same, for a start the user confirmed on the host `confirmed`.
+async fn prepare_confirmed(
+    targets: &Arc<QueueTargets>,
+    item: &Value,
+    idle: bool,
+    confirmed: Option<HostIdentity>,
+) -> Prepared {
     let (targets, item) = (Arc::clone(targets), item.clone());
-    tokio::task::spawn_blocking(move || targets.prepare(&item, idle))
+    tokio::task::spawn_blocking(move || targets.prepare(&item, idle, confirmed.as_ref()))
         .await
         .unwrap()
 }
@@ -295,6 +305,24 @@ async fn gre_1267_send_ready_waits_for_the_watchers_to_see_idle() {
             ready(&farm, id),
             "{id}"
         );
+        // GRE-2554: a start confirmed on another host is refused for that,
+        // whatever the present host's status is.
+        let shown = HostIdentity::new("moonraker", id, "http://127.0.0.1:1");
+        for idle in [true, false] {
+            assert_eq!(
+                prepare_confirmed(&targets, &item, idle, Some(shown.clone())).await,
+                Prepared::ConnectionChanged,
+                "{id} {idle}"
+            );
+        }
+        let Prepared::Ready { host, .. } = ready(&farm, id) else {
+            unreachable!()
+        };
+        assert_eq!(
+            prepare_confirmed(&targets, &item, true, Some(host)).await,
+            expected,
+            "{id}"
+        );
     }
 
     // Once the watchers are gone nothing is observed, so even the idle
@@ -440,8 +468,8 @@ async fn gre_1267_send_checks_take_only_a_sliced_file_staged_in_printer_uploads(
         .count();
     assert_eq!(after, staging, "no directory left behind");
 
-    // The staged file is gone: Missing, for Send now and Send ready, and
-    // before the host is checked. Requeue has nothing to copy.
+    // With no confirmed connection, a missing file takes precedence over
+    // a missing printer. Requeue has nothing to copy.
     std::fs::remove_file(&path).unwrap();
     assert_eq!(targets.restage(&staged).unwrap(), Restaged::Missing);
     for idle in [false, true] {
@@ -453,6 +481,35 @@ async fn gre_1267_send_checks_take_only_a_sliced_file_staged_in_printer_uploads(
         Prepared::Missing
     );
     gateway.stop().await.unwrap();
+}
+
+async fn check_missing_file(current: &str, confirmed: &str, expected: Prepared) {
+    let farm = Farm::open(&[host("moon", "moonraker", json!({"base_url": current}))]);
+    let (gateway, targets) = watched(&farm).await;
+    let staged = staged_item(&farm, "q1", "p-moon");
+    std::fs::remove_file(staged["artifact_path"].as_str().unwrap()).unwrap();
+    let shown = HostIdentity::new("moonraker", "moon", confirmed);
+    for idle in [false, true] {
+        assert_eq!(
+            prepare_confirmed(&targets, &staged, idle, Some(shown.clone())).await,
+            expected,
+            "wait_for_idle={idle}"
+        );
+    }
+    gateway.stop().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn gre_2586_changed_connection_precedes_a_missing_file() {
+    let first = RecordedPrinter::start(vec![(200, MOONRAKER_IDLE)]).unwrap();
+    let second = RecordedPrinter::start(vec![(200, MOONRAKER_IDLE)]).unwrap();
+    check_missing_file(second.url(), first.url(), Prepared::ConnectionChanged).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn gre_2586_confirmed_connection_still_reports_a_missing_file() {
+    let printer = RecordedPrinter::start(vec![(200, MOONRAKER_IDLE)]).unwrap();
+    check_missing_file(printer.url(), printer.url(), Prepared::Missing).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]

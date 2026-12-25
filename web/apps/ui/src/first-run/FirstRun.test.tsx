@@ -1,7 +1,6 @@
 import type {
   FarmPrinterList,
   FirstRunStatus,
-  Health,
   PrinterProbeResult,
   ProfileSummary,
   SourceList,
@@ -11,6 +10,7 @@ import axe from "axe-core";
 import { createMemoryRouter } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { App, createQueryClient } from "../App";
+import { signedInHealth } from "../core/health.test-utils";
 import { FIRST_BUILD_STEPS } from "../frame/workflowHelp";
 import { routes } from "../routes";
 import { deriveFirstRunState, FIRST_RUN_STEPS, formatImportBytes, parseFirstRunStep } from "./firstRun";
@@ -32,12 +32,7 @@ const problem = (status: number, detail: string, code?: string) =>
     { status, headers: { "content-type": "application/problem+json" } },
   );
 
-const HEALTH: Health = {
-  ok: true, authenticated: true, authentication_required: true, capabilities: [], degraded_detail: null,
-  discord_oauth_configured: false, github_oauth_configured: false, multi_user: false, owner_mapping_required: false,
-  registration_open: false, single_user_auth: true, single_user_setup_required: false,
-  modules: [{ module: "farm", state: "on" }],
-};
+const HEALTH = signedInHealth([{ module: "farm", state: "on" }]);
 const FRESH_STATUS: FirstRunStatus = { data_state: "fresh", import_summary: null, sharing_off: true, explicit_listener: false };
 const IMPORTED_STATUS: FirstRunStatus = {
   data_state: "imported",
@@ -63,7 +58,7 @@ const build = (id: number, name: string): ProfileSummary => ({
   archived_at: null, last_used_at: null, customer: null, due_date: null,
 });
 const printer = (id: string, name: string): Printer => ({
-  id, name, model: "Voron 2.4", integration: { id: `int-${id}`, kind: "moonraker" },
+  id, name, model: "Voron 2.4", integration: { id: `int-${id}`, kind: "moonraker", connection: "c0de" },
   state: { execution: "idle", bed_clear: "clear", display: "ready" },
   reason: null, last_heard_at: null, progress_percent: null, loaded_filaments: [],
 });

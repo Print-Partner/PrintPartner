@@ -14,6 +14,7 @@ use super::Credential;
 use crate::{
     Envelope, Shared, WriterOwner, auth,
     printer_display_state::{BedClearState, PrinterExecutionState, PrinterStateView},
+    printer_hosts::{self, HostIdentity},
 };
 use anyhow::{Result, bail, ensure};
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
@@ -117,6 +118,11 @@ pub enum IntegrationKind {
 pub struct PrinterIntegration {
     pub id: String,
     pub kind: IntegrationKind,
+    /// Where the printer's files go, as a digest that names no address. A
+    /// confirmed Send now hands it back, and is refused once it differs
+    /// (GRE-2554).
+    #[cfg_attr(feature = "codegen", schemars(with = "String"))]
+    pub connection: HostIdentity,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -504,9 +510,11 @@ struct StoredPrinter {
     loaded_filaments: Vec<LoadedFilament>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 struct StoredIntegration {
     kind: Option<IntegrationKind>,
+    /// The host a send to this integration goes to.
+    connection: HostIdentity,
     enabled: bool,
     /// False for a Moonraker or PrusaLink host the watchers never poll: no
     /// usable address, or past their host cap.
@@ -854,8 +862,8 @@ impl Farm {
             })
             .collect();
         open.drain(..open.len().saturating_sub(MAX_UNMATCHED));
-        let polled =
-            crate::printer_hosts::polled_ids(Some(&Value::Array(integrations.clone()).to_string()));
+        let stored = Value::Array(integrations.clone());
+        let polled = printer_hosts::polled_ids(Some(&stored.to_string()));
         Self {
             printers: fleet.iter().filter_map(printer).collect(),
             integrations: integrations
@@ -885,6 +893,7 @@ impl Farm {
                         id.to_owned(),
                         StoredIntegration {
                             kind,
+                            connection: printer_hosts::stored_identity(&stored, id)?,
                             enabled,
                             monitorable,
                         },
@@ -1090,10 +1099,11 @@ impl Farm {
             .iter()
             .map(|printer| {
                 let integration = printer.integration_id.as_ref().and_then(|id| {
-                    let kind = self.integrations.get(id)?.kind?;
+                    let stored = self.integrations.get(id)?;
                     Some(PrinterIntegration {
                         id: id.clone(),
-                        kind,
+                        kind: stored.kind?,
+                        connection: stored.connection.clone(),
                     })
                 });
                 let observation = integration

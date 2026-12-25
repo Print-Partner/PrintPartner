@@ -115,6 +115,9 @@ class DependencyLayerTest(unittest.TestCase):
             (rust / "crates/pp-core/src/lib.rs").write_text("pub fn changed() {}\n")
             (rust / "crates/pp-core/src/added.rs").write_text("")
             (rust / "crates/pp-core/tests/added.rs").write_text("")
+            tool = rust / "crates/pp-core/src/bin/added.rs"
+            tool.parent.mkdir(exist_ok=True)
+            tool.write_text("fn main() {}")
 
         self.assertEqual(self.tree(edit), self.tree())
 
@@ -130,6 +133,26 @@ class DependencyLayerTest(unittest.TestCase):
         tree = self.tree(edit)
         self.assertEqual(tree["crates/pp-core/tests/nested/probe.rs"], "")
         self.assertNotIn("crates/pp-core/tests/custom.rs", tree)
+
+    def test_declared_directory_targets_do_not_gain_competing_files(self):
+        def edit(rust):
+            crate = rust / "crates/pp-core"
+            with (crate / "Cargo.toml").open("a") as manifest:
+                manifest.write('\n[[test]]\nname="group"\n[[bin]]\nname="tool"\n')
+            for folder in ("tests/group", "src/bin/tool"):
+                (crate / folder).mkdir(parents=True)
+                (crate / folder / "main.rs").write_text("fn main() {}")
+
+        tree = self.tree(edit)
+        self.assertIn("crates/pp-core/tests/group/main.rs", tree)
+        self.assertIn("crates/pp-core/src/bin/tool/main.rs", tree)
+        self.assertNotIn("crates/pp-core/tests/group.rs", tree)
+        self.assertNotIn("crates/pp-core/src/bin/tool.rs", tree)
+
+    def test_stub_crates_are_removed_before_the_real_tree_is_copied(self):
+        stage = (ROOT / "Dockerfile.rust").read_text().split(" AS rust\n")[1].split("\nFROM ")[0]
+        self.assertLess(stage.index("cargo clean"), stage.index("rm -rf rust/crates"))
+        self.assertLess(stage.index("rm -rf rust/crates"), stage.index("COPY rust/ rust/"))
 
     def test_a_lockfile_change_rebuilds_the_dependency_layer(self):
         def edit(rust):

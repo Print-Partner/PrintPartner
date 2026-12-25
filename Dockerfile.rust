@@ -53,7 +53,8 @@ COPY --from=rust-manifests /src/rust rust/
 # The clean drops what the stub crates built. Cargo compares timestamps, so it could
 # otherwise take a stub for the real crate copied in below.
 RUN cargo build --locked --release --manifest-path rust/Cargo.toml -p pp-server && \
-    cargo clean --locked --release --manifest-path rust/Cargo.toml --workspace
+    cargo clean --locked --release --manifest-path rust/Cargo.toml --workspace && \
+    rm -rf rust/crates
 COPY LICENSE LICENSE-SUMMARY.md ATTRIBUTION.md THIRD_PARTY_NOTICES.md ./
 COPY rust/ rust/
 COPY fixtures/ fixtures/

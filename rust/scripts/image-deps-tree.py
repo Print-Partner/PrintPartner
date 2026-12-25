@@ -35,18 +35,24 @@ def dependency_tree(source, output):
         if (crate / library).is_file():
             stub(target, library)
         build = package["package"].get("build", "build.rs")
-        binaries = [crate / "src/main.rs", *crate.glob("src/bin/*.rs"), *crate.glob("src/bin/*/main.rs")]
-        if build:
-            binaries.append(crate / (build if isinstance(build, str) else "build.rs"))
-        for binary in binaries:
-            if binary.is_file():
-                stub(target, binary.relative_to(crate), "fn main() {}\n")
-        # Cargo validates declared targets even when we only build pp-server.
+        if build and not isinstance(build, str):
+            build = "build.rs"
+        if build and (crate / build).is_file():
+            stub(target, build, "fn main() {}\n")
+        if (crate / "src/main.rs").is_file():
+            stub(target, "src/main.rs", "fn main() {}\n")
+
+        # Cargo also validates explicitly declared targets outside the server build.
         for kind, folder in (("test", "tests"), ("bench", "benches"), ("example", "examples"), ("bin", "src/bin")):
             for entry in package.get(kind, []):
-                path = entry.get("path", f"{folder}/{entry['name']}.rs")
-                if kind == "bin" and "path" not in entry and not (crate / path).is_file():
-                    continue
+                path = entry.get("path")
+                if path is None:
+                    name = entry["name"]
+                    path = f"{folder}/{name}.rs"
+                    if (crate / folder / name / "main.rs").is_file():
+                        path = f"{folder}/{name}/main.rs"
+                    elif kind == "bin" and name == package["package"]["name"] and (crate / "src/main.rs").is_file():
+                        path = "src/main.rs"
                 stub(target, path, "fn main() {}\n" if kind == "bin" else "")
 
 

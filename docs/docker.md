@@ -22,7 +22,7 @@ The build has four stages:
 
 1. `web` (Node 24.21.0): `npm ci`, then `rust/scripts/build-desktop-manifest.py`, which builds the replacement UI (`@print-partner/ui`), stages the shipped community manifests from `manifests/` into `web/dist/manifests`, and writes the measured release manifest, which lists `apps/ui/dist` as `replacement_frontend` and `dist/manifests` as `community_manifests`. The stage fails if `web/apps/ui/dist/index.html` or `web/dist/manifests/registry-index.yaml` is missing.
 2. `rust-manifests` copies the Cargo manifests and lockfile and generates stub targets in a new directory. Source edits leave that tree unchanged.
-3. `rust` (Rust 1.99.0) builds the dependencies and cleans the workspace packages. It copies in the real sources and runs `cargo build --release -p pp-server`. The manifest is embedded through `PP_DESKTOP_RELEASE_MANIFEST`.
+3. `rust` (Rust 1.99.0) builds the dependencies, cleans the workspace packages and removes the stub crates. It copies in the real sources and runs `cargo build --release -p pp-server`. The manifest is embedded through `PP_DESKTOP_RELEASE_MANIFEST`.
 4. `runtime` (Debian bookworm-slim): the `pp-server` binary, the measured replacement UI (`apps/ui/dist`, which it serves), the community manifests (`dist/manifests`), `web/package.json` for the version, `ca-certificates`, `tini`, and the license and notice files in `/usr/share/doc/print-partner/`.
 
 The runtime stage has no Node, npm, npx, Python, GUI or slicer. `scripts/docker-rust-smoke.py` checks this. Every base image is pinned by tag and digest. Release builds pass `PP_APP_VERSION`, `PP_TAG` and `PP_BUILD_DATE` for the OCI labels. `scripts/release.mjs` keeps the `PP_APP_VERSION` default equal to `web/package.json`.

@@ -1,36 +1,18 @@
 import type {
-  Health,
   ProfileLayers,
   ProfileSummary,
   SourceFileList,
   StepPartTree,
 } from "@print-partner/rust-client";
-import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
-import { createMemoryRouter } from "react-router";
+import { act, cleanup, fireEvent, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { App, createQueryClient } from "../App";
+import { mountApp } from "../App.test-utils";
+import { signedInHealth } from "../core/health.test-utils";
+import { json } from "../core/response.test-utils";
 import { OFFLINE_REASON } from "../frame/connection";
-import { routes } from "../routes";
 import { attachedSourcesInLayerOrder, stepFilesOf } from "./machine";
 
-const json = (body: unknown, status = 200) =>
-  new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
-
-const HEALTH: Health = {
-  ok: true,
-  authenticated: true,
-  authentication_required: true,
-  capabilities: [],
-  degraded_detail: null,
-  discord_oauth_configured: false,
-  github_oauth_configured: false,
-  multi_user: false,
-  owner_mapping_required: false,
-  registration_open: false,
-  single_user_auth: true,
-  single_user_setup_required: false,
-  modules: [{ module: "orders", state: "on" }],
-};
+const HEALTH = signedInHealth([{ module: "orders", state: "on" }]);
 
 const BUILD_SUMMARY: ProfileSummary = {
   id: 2,
@@ -125,12 +107,7 @@ function renderMachine(handler: Handler, initialPath = "/builds/2/machine") {
     return Promise.resolve(handler(url.pathname, url));
   });
   vi.stubGlobal("fetch", fetchMock);
-  const router = createMemoryRouter(routes, { initialEntries: [initialPath] });
-  const queryClient = createQueryClient();
-  queryClient.setDefaultOptions({
-    queries: { ...queryClient.getDefaultOptions().queries, retryDelay: 0 },
-  });
-  render(<App router={router} queryClient={queryClient} />);
+  const { router, queryClient } = mountApp(initialPath, { queries: { retryDelay: 0 } });
   return { router, queryClient, fetchMock };
 }
 
@@ -518,12 +495,7 @@ describe("GRE-1967 Machine tab", () => {
       return Promise.resolve(json({}, 404));
     });
     vi.stubGlobal("fetch", fetchMock);
-    const router = createMemoryRouter(routes, { initialEntries: ["/builds/2/machine"] });
-    const queryClient = createQueryClient();
-    queryClient.setDefaultOptions({
-      queries: { ...queryClient.getDefaultOptions().queries, retryDelay: 0 },
-    });
-    render(<App router={router} queryClient={queryClient} />);
+    const { queryClient } = mountApp("/builds/2/machine", { queries: { retryDelay: 0 } });
 
     await screen.findByText("Printer");
     online = false;

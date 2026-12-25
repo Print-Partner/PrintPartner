@@ -1,9 +1,7 @@
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { createMemoryRouter } from "react-router";
+import { cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { App, createQueryClient } from "../App";
+import { mountApp } from "../App.test-utils";
 import { FIRST_BUILD_STEPS, PLAN_HELP } from "../builds/planCopy";
-import { routes } from "../routes";
 import { DESTINATIONS, shortcutLabel } from "./destinations";
 
 function openHelp(path = "/today") {
@@ -13,8 +11,7 @@ function openHelp(path = "/today") {
       Promise.resolve(new Response("{}", { headers: { "content-type": "application/json" } })),
     );
   vi.stubGlobal("fetch", requests);
-  const router = createMemoryRouter(routes, { initialEntries: [path] });
-  render(<App router={router} queryClient={createQueryClient()} />);
+  const { router } = mountApp(path);
   const opener = screen.getByRole("button", { name: "Help" });
   opener.focus();
   fireEvent.click(opener);

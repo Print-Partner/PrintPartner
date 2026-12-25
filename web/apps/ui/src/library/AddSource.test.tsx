@@ -1,34 +1,17 @@
-import type { CreateSourceRequest, Health, SourceList } from "@print-partner/rust-client";
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { createMemoryRouter } from "react-router";
+import type { CreateSourceRequest, SourceList } from "@print-partner/rust-client";
+import { cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { App, createQueryClient } from "../App";
+import { mountApp } from "../App.test-utils";
+import { signedInHealth } from "../core/health.test-utils";
 import { redirectServers } from "../core/redirectServers.test-utils";
+import { json } from "../core/response.test-utils";
 import { OFFLINE_REASON } from "../frame/connection";
 import { typeOnPage } from "../frame/typedText.test-utils";
-import { routes } from "../routes";
 import { missing, sourceRequest } from "./AddSourceDialog";
 
 // A scripted core that keeps Sources and answers `POST /api/v1/sources` as Rust does:
 // a name already in use is a 400 with the reason, and nothing is added.
-const json = (body: unknown, status = 200) =>
-  new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
-
-const health: Health = {
-  ok: true,
-  authenticated: true,
-  authentication_required: true,
-  capabilities: [],
-  degraded_detail: null,
-  discord_oauth_configured: false,
-  github_oauth_configured: false,
-  multi_user: false,
-  owner_mapping_required: false,
-  registration_open: false,
-  single_user_auth: true,
-  single_user_setup_required: false,
-  modules: [],
-};
+const health = signedInHealth([]);
 
 type Source = SourceList["sources"][number];
 
@@ -96,12 +79,7 @@ function scriptedCore({
 
 function renderLibrary(fetchMock: ReturnType<typeof scriptedCore>["fetchMock"]) {
   vi.stubGlobal("fetch", fetchMock);
-  const router = createMemoryRouter(routes, { initialEntries: ["/library"] });
-  const queryClient = createQueryClient();
-  queryClient.setDefaultOptions({
-    queries: { ...queryClient.getDefaultOptions().queries, retry: false },
-  });
-  render(<App router={router} queryClient={queryClient} />);
+  mountApp("/library", { queries: { retry: false } });
 }
 
 afterEach(() => {

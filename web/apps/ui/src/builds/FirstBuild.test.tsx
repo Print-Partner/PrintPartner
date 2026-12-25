@@ -5,12 +5,12 @@ import type {
   ProfileSummary,
   SourceList,
 } from "@print-partner/rust-client";
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { createMemoryRouter } from "react-router";
+import { cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import { App, createQueryClient } from "../App";
+import type { createQueryClient } from "../App";
+import { mountApp } from "../App.test-utils";
 import { redirectServers } from "../core/redirectServers.test-utils";
-import { routes } from "../routes";
+import { json } from "../core/response.test-utils";
 import { createStore, resetCreateBuild } from "./createBuild";
 import { health } from "./sendQueueFake.test-utils";
 import { FIRST_BUILD_STEPS } from "./planCopy";
@@ -18,8 +18,6 @@ import { FIRST_BUILD_STEPS } from "./planCopy";
 // GRE-1401: a scripted core on disposable, in-memory data. It keeps Sources, Builds and layers
 // and answers createBuild as Rust does (docs/gre-792-builds-http.md): a name already in use is
 // 400, the 65th Build is 409, and a refusal writes nothing.
-const json = (body: unknown, status = 200) =>
-  new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
 const problem = (status: number, detail: string, type = "validation") =>
   new Response(
     JSON.stringify({ type: `urn:print-partner:problem:${type}`, title: "Refused", status, detail }),
@@ -176,12 +174,7 @@ let lastClient: ReturnType<typeof createQueryClient>;
 
 function renderAt(path: string, core: ReturnType<typeof scriptedCore>) {
   vi.stubGlobal("fetch", core.fetchMock);
-  const router = createMemoryRouter(routes, { initialEntries: [path] });
-  const queryClient = createQueryClient();
-  queryClient.setDefaultOptions({
-    queries: { ...queryClient.getDefaultOptions().queries, retry: false },
-  });
-  render(<App router={router} queryClient={queryClient} />);
+  const { router, queryClient } = mountApp(path, { queries: { retry: false } });
   lastClient = queryClient;
   return router;
 }

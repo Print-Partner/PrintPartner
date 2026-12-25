@@ -14,6 +14,7 @@ import axe from "axe-core";
 import { createMemoryRouter, MemoryRouter } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { App, createQueryClient } from "../App";
+import { json } from "../core/response.test-utils";
 import { fleetSpool, SPOOL_ID, SPOOLS_OFF, spoolsReady } from "../core/spools.test-utils";
 import { OFFLINE_REASON } from "../frame/connection";
 import { routes } from "../routes";
@@ -24,9 +25,6 @@ type Result = CheckoffResultList["results"][number];
 type Printer = FarmPrinterList["printers"][number];
 type Task = TaskFeed["tasks"][number];
 type Display = Printer["state"]["display"];
-
-const json = (body: unknown, status = 200) =>
-  new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
 
 const EXECUTION: Record<Display, Printer["state"]["execution"]> = {
   printing: "printing",

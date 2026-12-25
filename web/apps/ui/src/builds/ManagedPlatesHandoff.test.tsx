@@ -1,10 +1,9 @@
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { createMemoryRouter } from "react-router";
+import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { App, createQueryClient } from "../App";
+import { mountApp } from "../App.test-utils";
+import { json } from "../core/response.test-utils";
 import { OFFLINE_REASON } from "../frame/connection";
-import { routes } from "../routes";
-import { health, json, problem } from "./sendQueueFake.test-utils";
+import { health, problem } from "./sendQueueFake.test-utils";
 
 const READY_PLATES = {
   kind: "ready",
@@ -79,12 +78,7 @@ function setup({
     );
   });
   vi.stubGlobal("fetch", fetchMock);
-  const router = createMemoryRouter(routes, { initialEntries: ["/builds/2/production"] });
-  const queryClient = createQueryClient();
-  queryClient.setDefaultOptions({
-    queries: { ...queryClient.getDefaultOptions().queries, retryDelay: 0 },
-  });
-  render(<App router={router} queryClient={queryClient} />);
+  const { router, queryClient } = mountApp("/builds/2/production", { queries: { retryDelay: 0 } });
   return { fetchMock, queryClient, router };
 }
 

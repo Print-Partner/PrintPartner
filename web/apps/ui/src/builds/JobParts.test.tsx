@@ -7,11 +7,11 @@ import type {
 } from "@print-partner/rust-client";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import axe from "axe-core";
-import { createMemoryRouter } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { App, createQueryClient } from "../App";
-import { routes } from "../routes";
+import { mountApp } from "../App.test-utils";
+import { signedInHealth } from "../core/health.test-utils";
 import { slotFromCore, type LoadedSlot } from "../core/filament";
+import { json } from "../core/response.test-utils";
 import { fleetSpool, SPOOL_ID, spoolsReady } from "../core/spools.test-utils";
 import {
   checkFilament,
@@ -26,24 +26,6 @@ import { INITIAL_ROWS, VirtualizedPartsList } from "../screen/VirtualizedPartsLi
 type Job = CheckoffResultList["results"][number];
 type Need = Extract<FilamentShortfalls, { kind: "ready" }>["filaments"][number];
 
-const json = (body: unknown, status = 200) =>
-  new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
-
-const health = (modules: Health["modules"]): Health => ({
-  ok: true,
-  authenticated: true,
-  authentication_required: true,
-  capabilities: [],
-  degraded_detail: null,
-  discord_oauth_configured: false,
-  github_oauth_configured: false,
-  multi_user: false,
-  owner_mapping_required: false,
-  registration_open: false,
-  single_user_auth: true,
-  single_user_setup_required: false,
-  modules,
-});
 const FARM_ON: NonNullable<Health["modules"]> = [{ module: "farm", state: "on" }];
 
 const FILAMENT_ID = "spoolman:local:filament:2";
@@ -119,7 +101,7 @@ function core({
 } = {}) {
   return vi.fn(async (path: string, init?: RequestInit) => {
     if (init?.method && init.method !== "GET") throw new Error(`unexpected write ${path}`);
-    if (path === "/health") return json(health(FARM_ON));
+    if (path === "/health") return json(signedInHealth(FARM_ON));
     if (path === "/api/v2/printers") return json({ printers });
     if (path === "/api/v2/printer-send-queue") return json({ items: [] });
     if (path === "/api/v2/printer-checkoff") return json({ results: jobs });
@@ -134,12 +116,7 @@ function core({
 
 function renderProduction(fetchMock: ReturnType<typeof core>) {
   vi.stubGlobal("fetch", fetchMock);
-  const router = createMemoryRouter(routes, { initialEntries: ["/builds/2/production"] });
-  const queryClient = createQueryClient();
-  queryClient.setDefaultOptions({
-    queries: { ...queryClient.getDefaultOptions().queries, retry: false },
-  });
-  render(<App router={router} queryClient={queryClient} />);
+  mountApp("/builds/2/production", { queries: { retry: false } });
 }
 
 const panel = () => screen.findByRole("region", { name: "Job & Parts" });
@@ -779,7 +756,7 @@ describe("Loaded fact in the Overview's Filament section", () => {
   function renderOverview(printers: Printer[], spools: FleetSpoolList | null = null) {
     const fetchMock = vi.fn(async (path: string) => {
       if (path === "/health")
-        return json(health([...FARM_ON, { module: "spoolman", state: "on" }]));
+        return json(signedInHealth([...FARM_ON, { module: "spoolman", state: "on" }]));
       if (path === "/api/v2/plans/2/filament-shortfalls") return json(ready([need()]));
       if (path === "/api/v2/spoolman/deductions") return json({ deductions: [] });
       if (path === "/api/v2/printers") return json({ printers });
@@ -789,12 +766,7 @@ describe("Loaded fact in the Overview's Filament section", () => {
       return json({ status: 404 }, 404);
     });
     vi.stubGlobal("fetch", fetchMock);
-    const router = createMemoryRouter(routes, { initialEntries: ["/builds/2"] });
-    const queryClient = createQueryClient();
-    queryClient.setDefaultOptions({
-      queries: { ...queryClient.getDefaultOptions().queries, retry: false },
-    });
-    render(<App router={router} queryClient={queryClient} />);
+    mountApp("/builds/2", { queries: { retry: false } });
   }
   const loadedFact = async () => {
     const section = await screen.findByRole("region", { name: "Filament" });

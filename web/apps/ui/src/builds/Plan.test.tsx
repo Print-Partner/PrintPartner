@@ -3,26 +3,24 @@ import type {
   DraftAcceptPreview,
   DraftHeaderView,
   DraftWorkspace,
-  Health,
 } from "@print-partner/rust-client";
 import { focusManager, onlineManager, type QueryClient } from "@tanstack/react-query";
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { createMemoryRouter } from "react-router";
+import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import type { createMemoryRouter } from "react-router";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import { App, createQueryClient } from "../App";
+import { mountApp } from "../App.test-utils";
 import { endRequests } from "../core/client";
+import { signedInHealth } from "../core/health.test-utils";
 import { build } from "../core/overview.test-utils";
 import { redirectServers } from "../core/redirectServers.test-utils";
+import { json } from "../core/response.test-utils";
 import { clickAt, newPlace } from "../frame/clickAt.test-utils";
 import { OFFLINE_REASON } from "../frame/connection";
 import { typeOnPage } from "../frame/typedText.test-utils";
-import { routes } from "../routes";
 import { ACCEPT_ANSWER_MS, planQuery, REFRESH_ANSWER_MS } from "./BuildPlan";
 import { DRAFT_OPEN, NO_DRAFT, PLATES_CLEARED } from "./planCopy";
 import { renameBuild } from "./renameBuild";
 
-const json = (body: unknown, status = 200) =>
-  new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
 const problem = (status: number, code: string) =>
   new Response(
     JSON.stringify({ type: "urn:print-partner:problem:conflict", title: "Conflict", status, code }),
@@ -32,27 +30,14 @@ const problem = (status: number, code: string) =>
     },
   );
 
-const health = (orders: "on" | "off"): Health => ({
-  ok: true,
-  authenticated: true,
-  authentication_required: true,
-  capabilities: [],
-  degraded_detail: null,
-  discord_oauth_configured: false,
-  github_oauth_configured: false,
-  multi_user: false,
-  owner_mapping_required: false,
-  registration_open: false,
-  single_user_auth: true,
-  single_user_setup_required: false,
-  modules: [
+const health = (orders: "on" | "off") =>
+  signedInHealth([
     orders === "on"
       ? { module: "orders", state: "on" }
       : { module: "orders", state: "off", reason: "default_off" },
     { module: "farm", state: "off", reason: "default_off" },
     { module: "spoolman", state: "off", reason: "default_off" },
-  ],
-});
+  ]);
 
 const DIGEST = "a".repeat(64);
 const BASE = { revision_id: 4, plan_version: 3 };
@@ -219,14 +204,10 @@ const renderAt = (fetchImpl: ReturnType<typeof core>) => renderRouted(fetchImpl)
 
 function renderRouted(fetchImpl: ReturnType<typeof core>) {
   vi.stubGlobal("fetch", fetchImpl);
-  const router = createMemoryRouter(routes, { initialEntries: ["/builds/2/plan"] });
-  const queryClient = createQueryClient();
-  queryClient.setDefaultOptions({
-    queries: { ...queryClient.getDefaultOptions().queries, retryDelay: 0 },
-    mutations: { ...queryClient.getDefaultOptions().mutations, retryDelay: 0 },
+  return mountApp("/builds/2/plan", {
+    queries: { retryDelay: 0 },
+    mutations: { retryDelay: 0 },
   });
-  render(<App router={router} queryClient={queryClient} />);
-  return { router, queryClient };
 }
 
 const writes = (fetchMock: ReturnType<typeof core>) =>

@@ -7,7 +7,7 @@ A pull request, a push to `main`, and a merge group run four parts (GRE-1649):
 3. `ui` in `.github/workflows/web-ci.yml`: replacement UI lint, UI and generated Rust client tests, and a build of the replacement UI. The same workflow runs `ui-package` (non-required until A11; Node 24.21.0 with Chromium and WebKitGTK, `@print-partner/rust-client` `typecheck` and `test`, `knip`, and `@print-partner/ui` `typecheck`, `lint`, `test`, `build`, and `test:browser`), `ci-pins`, and `release-audit` on every ready PR, push and merge group.
 4. `rust image` and `rust image (arm64)` in `.github/workflows/rust-image.yml`: build `Dockerfile.rust` and run `scripts/docker-rust-smoke.py`, which includes sign-in, when image inputs change on a pull request (and on every push to `main` and merge group). `rust image` runs on `ubuntu-latest` (amd64) and `rust image (arm64)` on the native `ubuntu-24.04-arm` runner, so each architecture is built and run on its own hardware (GRE-1295).
 
-The general Linux Rust job runs `npm --prefix web run build` and `rust/scripts/build-desktop-manifest.py` to generate the compile input that `pp-core` embeds. Node parity and the legacy desktop smoke and packaging workflows remain dispatch-only. For desktop pull requests, see [Linux desktop check](#linux-desktop-check).
+The Linux Rust job runs `rust/scripts/build-desktop-manifest.py`. It builds the UI and writes the manifest that `pp-core` embeds. Node parity and the legacy desktop smoke and packaging workflows remain dispatch-only. For desktop pull requests, see [Linux desktop check](#linux-desktop-check).
 
 The nightly schedule (`37 7 * * *`) and a manual dispatch of Rust cross-OS build the workspace on `windows-latest` and `macos-26`. Those legs are named `rust (windows)` and `rust (macos)`. They compile with `cargo build --locked --workspace`. They do not run nextest, and they do not run on pull requests, pushes, or merge groups. A manual dispatch does not also run the Linux nextest job. A nightly `rust (macos)` failure opens the `ci-macos-main` issue. The daily-loop test runs on each push to `main`; see [Daily loop](#daily-loop).
 
@@ -25,14 +25,29 @@ The filter skips the job only when every changed path is on the skip list:
 
 Any other path selects it: everything under `rust/`, non-test `web/` paths (including `web/apps/ui/src/*.tsx` and `web/packages/rust-client`), `fixtures/` and other `scripts/`, any other root file, and any new top-level directory. Over-selection is intended, so a new input cannot be forgotten. A change that mixes skipped and other paths runs the job. So do an empty diff, a missing or malformed base or head SHA, a failed `git diff`, and every manual dispatch.
 
-The job installs `web/`, builds the desktop assets (including `@print-partner/ui` via `build-desktop-manifest.py`) and writes `rust/bundle-manifest.json`. Each line below is one `cargo nextest run --locked --no-fail-fast --no-tests=fail` call, and the job summary gets one result row per call:
+The `rust-windows-tests` job restores the Windows dependencies that the scheduled or manually dispatched `rust-nightly` build saves on `main` (GRE-2603). Both jobs use `shared-key: rust-nightly`. The cache action separates operating systems, CPU architectures and toolchains. The test job never saves, even on dispatch. A cache miss still runs a full build.
+
+The Windows job installs the UI workspace and its dependencies, including the Rust client. `build-desktop-manifest.py` builds that UI once and writes `rust/bundle-manifest.json`. Each row below is a separate `cargo nextest run --locked --no-fail-fast --no-tests=fail` call with its own result in the job summary.
 
 | Ticket | Tests |
 | --- | --- |
 | GRE-1796 | `slice0_mount::slice0_mount_over_limit_body_gets_the_413_over_a_real_socket` (pp-gateway) |
 | GRE-1799 | `health::tests::*` in the `pp-server` binary |
+| GRE-1680 | Names matching `ticket_gre_1679` in `pp-core` |
+| GRE-1680 | Names matching `ticket_gre_1679`, `ticket_gre_1680` or `ticket_t_38_` in `pp-gateway` |
+| GRE-1680 | Names matching `ticket_gre_1679` or `ticket_gre_1680` in `pp-desktop` |
 
-Both calls use the default build of `-p pp-gateway -p pp-server`. `--no-tests=fail` fails a call that matches no test, so renaming the single-test call fails it. The GRE-1799 call matches `health::tests::` by prefix, so it fails only if all seven tests leave that module. A pass proves only these tests on `windows-latest`. It does not prove the rest of the workspace on Windows, and a pull request that changes only skip-list paths does not run it. Pull requests restore the `rust-windows-tests` cache and never save it; a dispatch on `main` saves it. There is no local equivalent on Linux, and `just ci` does not run it. On a Windows machine with Node 24.21.0, run the job's two steps from Git Bash: `npm --prefix web ci`, `npm --prefix web run build` and `build-desktop-manifest.py`, then, for example, `cargo nextest run --manifest-path rust/Cargo.toml --locked -p pp-gateway -E 'test(=slice0_mount::slice0_mount_over_limit_body_gets_the_413_over_a_real_socket)'`.
+The first two calls share `-p pp-gateway -p pp-server`. The remaining calls select their own packages. A filter that selects no tests fails. The health check selects by prefix, so it still runs if one test leaves the module and others remain. The job stages the desktop and launches the same installation twice.
+
+This job covers only those selections on `windows-latest`. It has no local equivalent on Linux and `just ci` does not run it. To reproduce the setup and the first filter on Windows with Node 24.21.0, run these commands in Git Bash.
+
+```bash
+export VITE_PRINT_PARTNER_DESKTOP=1
+npm --prefix web ci --workspace @print-partner/ui
+python3 rust/scripts/build-desktop-manifest.py --web web --output rust/bundle-manifest.json --commit "$(git rev-parse HEAD)"
+cargo nextest run --manifest-path rust/Cargo.toml --locked --no-fail-fast --no-tests=fail \
+  -p pp-gateway -p pp-server -E 'package(pp-gateway) & test(=slice0_mount::slice0_mount_over_limit_body_gets_the_413_over_a_real_socket)'
+```
 
 Draft pull requests skip CI jobs before runner allocation, while each job still reports a skipped check. Marking a PR ready starts CI. Converting it back to a draft cancels its older PR run.
 
@@ -54,7 +69,9 @@ This page covers what the jobs run and how to reproduce them. [Change a CI workf
 
 Desktop CI on pull requests is the `desktop (linux)` job in `desktop-linux.yml` (GRE-1677) and the `desktop (windows)` job in `desktop-windows.yml` (GRE-1681); see [Windows desktop build](#windows-desktop-build). The macOS desktop build stays in the nightly workspace job and its manual dispatch.
 
-On each ready PR, `scripts/ci-path-filter.py desktop-linux` checks the full PR diff. It selects Rust workspace crates, including `pp-desktop` and its dependencies, plus `desktop/`, desktop workflows, bundle staging and assembly tools, the replacement UI and Rust client, staged package manifests, and shared Cargo, Web package and Linux dependency inputs. A draft or an unrelated diff skips it. An unknown diff runs it. The check is advisory under the current ruleset and runs only on pull requests.
+On each ready PR, `scripts/ci-path-filter.py desktop-linux` checks the full PR diff. It selects Rust workspace crates, including `pp-desktop` and its dependencies, plus `desktop/`, desktop workflows, bundle staging and assembly tools, the replacement UI and Rust client, staged package manifests, and shared Cargo, Web package and Linux dependency inputs. A draft or an unrelated diff skips it. An unknown diff runs it. The check is advisory under the current ruleset.
+
+Both desktop workflows also run on a push to `main` that changes a Rust manifest, the lockfile, Cargo configuration, the toolchain or the workflow itself (GRE-2591). That run saves the dependency cache. The cache key includes the virtual workspace manifest so a profile change invalidates compiled dependencies. Pull requests only restore caches because other pull requests cannot read their writes.
 
 The job installs the Linux Tauri libraries, builds the binary, and runs the crate's tests with nextest and the `desktop-linux` profile. The profile excludes four origin-change tests that execute JavaScript in Node and the scratch audit that reruns the whole library test binary. The job uses a compile-only manifest that release verification rejects and starts no application Node process, UI, or desktop app. Installed startup and runtime bundle verification require a measured release and separate smoke testing.
 
@@ -76,7 +93,7 @@ For the hosted result, check that `changes` logged `desktop-linux inputs changed
 
 ### Windows desktop build
 
-`desktop (windows)` in `desktop-windows.yml` builds the Rust desktop binary on `windows-latest` with `cargo build --locked -p pp-desktop` (GRE-1681). It generates the same compile-only manifest as the Linux job with Python. It has no `setup-node`, `npm` or UI build step, runs no tests, and does not start Node, the old UI or the desktop app. It runs only on ready pull requests. It is not a required check, so a red run does not block a merge; only Chad adds `desktop (windows)` to the ruleset. The nightly `rust (windows)` workspace build and `rust (windows tests)` are separate jobs.
+`desktop (windows)` in `desktop-windows.yml` builds the Rust desktop binary on `windows-latest` with `cargo build --locked -p pp-desktop` (GRE-1681). It generates the same compile-only manifest as the Linux job with Python. It has no `setup-node`, `npm` or UI build step, runs no tests, and does not start Node, the old UI or the desktop app. On a pull request it runs only when ready. It is not a required check, so a red run does not block a merge; only Chad adds `desktop (windows)` to the ruleset. The nightly `rust (windows)` workspace build and `rust (windows tests)` are separate jobs.
 
 `scripts/ci-path-filter.py desktop-windows` selects the job from the full PR diff. A draft or an unrelated diff skips it. An unknown diff runs it. It selects the same paths as `desktop-linux` except `.github/actions/linux-gui-deps/action.yml` and `rust/.config/nextest.toml`, which only the Linux job uses. It also selects `fixtures/**`, `web/apps/server/src/data/**` and `web/scripts/desktop-contracts/schemas/**`, which crates in the `pp-desktop` dependency tree embed at compile time.
 
@@ -123,6 +140,7 @@ runs `npm run typecheck -w @print-partner/rust-client`,
 `npm run lint:dead` (`knip`), then runs `typecheck`, `lint`, `test`, `build`,
 and `dbus-run-session -- xvfb-run -a -s '-screen 0 1280x1024x24' npm run test:browser --workspace @print-partner/ui`.
 The local `ui-package` step of `just ci` runs `@print-partner/ui` `lint`, `test`, `build`, and `test:browser`.
+It skips its own build when `web-assets` has already passed in [the same run](#replacement-ui-package).
 
 The `web` kind remains in `scripts/ci-path-filter.py` so its tests stay, and no
 job calls it. It covers non-Markdown files under `web/`, `scripts/`, `fixtures/`,
@@ -158,7 +176,7 @@ The job also tests the agent safety guard and the staged-Rust snapshot in the op
 
 ## Large-file and pre-commit checks
 
-The `large-files` job in `actionlint.yml` fails when any file in the Git index
+The file size step of `python-lint` in `actionlint.yml` fails when any file in the Git index
 is larger than 1.5 MiB (1,572,864 bytes). The largest tracked file today is a
 1.2 MB parity fixture. Generate bigger test data at test time or publish it as
 an artifact. Run the check with `python3 scripts/check-large-files.py`.
@@ -171,7 +189,7 @@ The hook is opt-in; CI runs the same checks either way.
 
 ## Case-collision check
 
-The `case-collisions` job in `actionlint.yml` runs
+The case-collision step of `python-lint` in `actionlint.yml` runs
 `scripts/test_check_case_collisions.py` and `scripts/check-case-collisions.py`
 on every ready PR, push to `main` and `master`, merge group, and manual dispatch.
 It scans every Git-tracked path (`git ls-files -z`) for case- and
@@ -212,7 +230,12 @@ criterion or add broad source exclusions to manufacture a pass.
 
 ## Python lint
 
-The `python-lint` job in `actionlint.yml` runs `ruff check` with the pinned Ruff
+The `python-lint` job in `actionlint.yml` checks file sizes, case collisions
+and Python lint from one checkout (GRE-2614). Each has its own step. If a
+step fails, the job fails and the remaining independent checks still run.
+The Ruff step requires a successful tool install.
+
+The job runs `ruff check` with the pinned Ruff
 from `requirements-dev.txt` on repository scripts, hooks and the legacy sidecar.
 It runs on every ready PR and main push. It enforces two rules from `ruff.toml`:
 
@@ -342,6 +365,8 @@ The Linux parts do not run on the nightly schedule or on a manual dispatch. See 
 
 Build caching and linking:
 
+- Hosted Linux parts reuse Web CI's npm downloads for `web/package-lock.json`. A miss still runs the full `npm ci`. The local runner keeps its own npm cache.
+- Linux and the nightly Windows and macOS jobs install all web dependencies, check for the linked Rust client and UI packages, then run `build-desktop-manifest.py`. It builds the desktop UI once and measures the output. A missing package fails the job before the builder can reuse an old UI.
 - Hosted parts restore `Swatinem/rust-cache` with `shared-key: rust-linux`. The `1/6` part saves that key on a pull request and on `main`. The other parts only restore. pp-local parts skip the action and use the container's sccache instead.
 - Linux installs `mold` and links with it through `CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C link-arg=-fuse-ld=mold`. The nightly Windows and macOS builds keep their default linkers.
 - On GitHub-hosted Linux runners only, a part prints `df -h /` and deletes preinstalled toolchains it never uses (`/usr/share/dotnet`, `/usr/local/lib/android`, `/opt/ghc`, `/usr/local/.ghcup` and CodeQL in the tool cache) when fewer than 50G are free. The GRE-1649 warm run spent about two minutes on that delete while 80G were still free, and one default-feature tree fits without it. pp-local skips the step. A hosted part prints `df -h /` again after nextest.
@@ -379,6 +404,11 @@ PP_SCHEMA_PARITY_NODE=/path/to/node-v22.23.3 just ci
 
 It runs the steps below in the order that `just ci --list` prints and continues after ordinary step failures. An artifact-freshness failure is an exception: it stops the run before nextest, and later steps are not run or listed. The summary prints `PASS`, `FAIL` or `SKIP` for each completed or skipped step and exits 1 if any step failed. To see the step ids, use `just ci --list`. To select steps, use `just ci --only fmt,clippy` or `just ci --skip nextest`.
 
+`web-assets` installs the web dependencies, checks that the UI and Rust client
+workspaces are present, then runs the desktop manifest generator. The generator
+typechecks and builds the UI before it measures the files. A partial install
+fails this step even if a previous run left a build on disk.
+
 Runtime nextest needs matching web builds and `rust/bundle-manifest.json`. Selecting
 `nextest`, or `--fast --only nextest-affected`, also runs `web-assets`
 first, even with `--only`. This applies to `pp-check iter` too: it calls this script.
@@ -409,16 +439,16 @@ If `sccache` is on `PATH`, or at `/opt/agent-fleet/bin/sccache`, both the full a
 | `perf-baseline-tests` | The unit tests of the Node-versus-Rust baseline harness in `scripts/perf-baseline` | None yet. A local-only line; see [Performance](performance.md). |
 | `actionlint` | `actionlint -color` | `actionlint` (required) |
 | `agent-guidance` | `test_agent_guidance.py` and `check-agent-guidance.py`: local links and anchors in every tracked Markdown page, and the guidance title and skill rules | `agent-guidance` in `actionlint.yml` |
-| `large-files` | `test_check_large_files.py` and `check-large-files.py`: tracked file size limit | `large-files` in `actionlint.yml` |
-| `case-collisions` | `test_check_case_collisions.py` and `check-case-collisions.py`: case-insensitive path, directory, and JS/TS script-stem collisions across every tracked path | `case-collisions` in `actionlint.yml` |
+| `large-files` | `test_check_large_files.py` and `check-large-files.py`: tracked file size limit | `python-lint` in `actionlint.yml` |
+| `case-collisions` | `test_check_case_collisions.py` and `check-case-collisions.py`: case-insensitive path, directory, and JS/TS script-stem collisions across every tracked path | `python-lint` in `actionlint.yml` |
 | `zizmor` | `zizmor --min-severity informational --config .github/zizmor.yml .` | `zizmor` (required) |
 | `ast-grep` | `ast-grep test`, `test_ast_grep.py` and `check-ast-grep.py` against `origin/main` | `ast-grep ratchet` |
 | `boundaries` | `check-boundaries.py --self-test` and `check-domain-deps.py --self-test` | `actionlint.yml` |
 | `historical-schema` | `rust/scripts/fetch-historical-schema-commits.sh`, which fetches the pinned commits that the pp-storage tests archive. It runs before nextest. | `rust (linux)` (required) |
 | `fmt` | Step 4 of the OS jobs, with the Linux `--workspace` scope | `rust (linux)` (required) |
 | `rust-deps` | Scanner negative controls and `cargo machete rust`, pinned to 0.9.2 | `cargo-machete` in `rust-deps-weekly.yml` |
-| `web-assets` | Desktop web build and `rust/bundle-manifest.json` | `rust (linux)` (required) |
-| `ui-package` | `lint`, `test`, `build` and `test:browser` for `@print-partner/ui`, on Node 24.21.0. Vitest fails the step when it finds no tests. `test:browser` exits 77 for a missing browser engine, which the step reports as SKIP. | `ui-package` (and `ui` for lint, tests and build) in `web-ci.yml` |
+| `web-assets` | Install dependencies, typecheck and build the UI, and write `rust/bundle-manifest.json`. | `rust (linux)` (required) |
+| `ui-package` | Lint, run Vitest and check the UI in browsers on Node 24.21.0. Build before browser tests if `web-assets` did not pass in this run. Vitest fails on zero tests. Exit 77 from `test:browser` means a browser engine is missing and the step reports SKIP. | `ui-package` (and `ui` for lint, tests and build) in `web-ci.yml` |
 | `workaround-ratchet` | `scripts/workaround-ratchet.mjs` and its tests, which cap `TODO`, `eslint-disable` and Rust `#[allow]` markers, on Node 22.23.3. It runs after `web-assets`, which installs its parser. | None. Local only. |
 | `duplication` | jscpd negative controls and the five-area duplicated-token baseline, on Node 22.23.3 | None. Local only; there is no hosted duplication job. |
 | `clippy`, `nextest` | Clippy and nextest on the default build, with the Linux `--workspace` scope | `rust (linux)` (required) |
@@ -432,6 +462,7 @@ unless `PP_AST_GREP_ALLOW_BASELINE_RAISE=1`. This step runs in both
 Except where noted below, each step runs the command lines of its workflow step without changes. The script sets the same environment that CI sets: `NEXTEST_FILTER`, `VITE_PRINT_PARTNER_DESKTOP`, and `RUNNER_TEMP`. The cargo steps also get `INSTA_UPDATE=no`, so a snapshot mismatch fails the step instead of writing a `.snap.new` file. `RUNNER_TEMP` is under `$CARGO_TARGET_DIR/local-ci`, or under `rust/target/local-ci` if `CARGO_TARGET_DIR` is not set. The local command differs from CI in these ways:
 
 - It does not install tools. If a tool is not on `PATH`, or if its version is not the version that CI pins, the step is reported as `SKIP` with the reason. The pinned versions are Node 24.21.0, ast-grep 0.50.0, actionlint 1.7.12 and zizmor 1.31.1. The `workaround-ratchet` and `duplication` steps are also skipped when `PP_SCHEMA_PARITY_NODE` does not point to Node 22.23.3.
+- Local CI sets `PP_DESKTOP_RELEASE_MANIFEST` to the absolute path of this checkout's `rust/bundle-manifest.json` unless you set it yourself. When checkouts share a Cargo target directory, the change in path tells Cargo to rerun the `pp-core` build script and embed the current manifest.
 - `ast-grep` fetches `origin/main` without `--depth=1`, because a shallow fetch would make a full clone shallow.
 - It does not set the CI-only `CARGO_PROFILE_*_DEBUG` and mold `RUSTFLAGS` values. They change debug info and the linker, not test results, and setting them would invalidate your local build cache.
 - `nextest` always runs. Use `--skip nextest` for a shorter run. `--fast` runs `nextest-affected` instead.
@@ -480,10 +511,19 @@ Two parts need `gh` and change with every CI run, so each prints a "sample taken
 
 ## Replacement UI package
 
-`web/apps/ui` (`@print-partner/ui`) is checked by the local `ui-package` step:
+Run `just ci --only web-assets,ui-package` to install dependencies and check
+`web/apps/ui`. The browser tests serve the files that `web-assets` measured.
+The independent freshness check before nextest still runs when nextest is selected.
+
+The [UI import rule](../../web/apps/ui/README.md#import-boundary) keeps tests and
+their helpers out of production code. This lets CI skip Rust jobs for changes
+limited to test files without missing a change to the bundled UI.
+
+With dependencies installed, `just ci --only ui-package` runs these commands.
+The build includes the typecheck. The same commands run if `web-assets` failed
+or was skipped. A failed step still fails the overall run.
 
 ```sh
-npm --prefix web run typecheck --workspace @print-partner/ui
 npm --prefix web run lint --workspace @print-partner/ui
 npm --prefix web run test --workspace @print-partner/ui
 npm --prefix web run build --workspace @print-partner/ui
@@ -526,12 +566,13 @@ failure, then 77, then 0. The step declares 77 as its
 `skip_status`, so the summary shows `SKIP ui-package` and `--fail-on-skip`
 fails.
 
-The hosted `ui` job (required until A11) runs the package lint, tests and build on Node 24.21.0, and `npm test -w @print-partner/rust-client`. The hosted `ui-package` job (non-required until A11) runs on Node 24.21.0 with Chromium (`/usr/bin/google-chrome` via `PLAYWRIGHT_CHROMIUM_EXECUTABLE`) and WebKitGTK (installed via `./.github/actions/linux-gui-deps`), runs `npm run typecheck -w @print-partner/rust-client`, `npm test -w @print-partner/rust-client` (`--verify`), and `npm run lint:dead` (`knip`), and runs `@print-partner/ui` `typecheck`, `lint`, `test`, `build`, and `test:browser` under `dbus-run-session -- xvfb-run`; an exit 77 from `test:browser` fails the hosted job rather than skipping. The root `npm test` and `npm run build` scripts still list the old workspaces by name, so they do not run this package. Pull-request CI does not run those root scripts.
+The [hosted web jobs](#web-job-selection) treat exit 77 from `test:browser` as a
+failure. The root `npm --prefix web run build` delegates to the UI workspace,
+so running it before the manifest generator would build the UI twice.
 
-The desktop does not ship `apps/ui`, so `rust/bundle-manifest.json` does not
-measure it. You can run these commands after building the manifest; Vitest's
-cache in `apps/ui/node_modules/.vite` and `apps/ui/dist` leave the Rust launch
-tests passing.
+The desktop ships `web/apps/ui/dist`. The manifest records a hash for every
+file in that directory. Vitest writes its cache under `node_modules/.vite`,
+outside the measured build.
 
 `THIRD_PARTY_NOTICES.md` lists the direct runtime dependencies of every
 workspace in `web/package.json`, including this one. After changing a
@@ -545,9 +586,7 @@ needs the oracle update in [fixtures/admin/README.md](../../fixtures/admin/READM
 To run the same checks on your machine, build the assets and manifest first. From the repository root:
 
 ```sh
-npm --prefix web ci
-VITE_PRINT_PARTNER_DESKTOP=1 npm --prefix web run build
-python3 rust/scripts/build-desktop-manifest.py --web web --output rust/bundle-manifest.json --commit "$(git rev-parse HEAD)"
+just ci --only web-assets --fail-on-skip
 ```
 
 Then run the checks:
@@ -560,7 +599,7 @@ cargo nextest run --manifest-path rust/Cargo.toml --locked --workspace --no-fail
 
 `just ci` builds both items below in its `web-assets` step unless that step is skipped. A direct workspace `cargo nextest` run needs both first:
 
-- `rust/bundle-manifest.json`. Git ignores it, so a fresh worktree has none, and the `pp-core` build script stops the build with `Generate the measured desktop manifest before building Rust`. Run the three commands above, or `just ci --only web-assets`. `PP_DESKTOP_RELEASE_MANIFEST` can name a manifest in another place.
+- `rust/bundle-manifest.json`. Git ignores it, so a fresh worktree has none, and the `pp-core` build script stops the build with `Generate the measured desktop manifest before building Rust`. Run `just ci --only web-assets`. `PP_DESKTOP_RELEASE_MANIFEST` can name a manifest in another place.
 - `web/node_modules`, from `npm --prefix web ci`. Tests that start Node with `--import tsx` from the `web` directory, such as `pp-storage`'s `advisory_lock`, fail with `ERR_MODULE_NOT_FOUND` without it.
 
 A plain workspace command builds the whole Rust runtime; GRE-2209 removed the `desktop_rebuild` feature. Hosted CI runs the plain command only. Doctests are not a CI step. `just ci` still runs the Clippy limits scan on Linux.

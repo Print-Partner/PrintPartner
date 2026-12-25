@@ -1,31 +1,14 @@
-import type { Health, JobSnapshot, SourceList } from "@print-partner/rust-client";
-import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
-import { createMemoryRouter } from "react-router";
+import type { JobSnapshot, SourceList } from "@print-partner/rust-client";
+import { act, cleanup, fireEvent, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { App, createQueryClient } from "../App";
+import { mountApp } from "../App.test-utils";
+import { signedInHealth } from "../core/health.test-utils";
 import { redirectServers } from "../core/redirectServers.test-utils";
-import { routes as appRoutes } from "../routes";
+import { json } from "../core/response.test-utils";
 import { JOBS_KEY, readJobs } from "./libraryJobs";
 import { IMPORT_POLL_MS, importWarnings } from "./ZipUpload";
 
-const json = (body: unknown, status = 200) =>
-  new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
-
-const health: Health = {
-  ok: true,
-  authenticated: true,
-  authentication_required: true,
-  capabilities: [],
-  degraded_detail: null,
-  discord_oauth_configured: false,
-  github_oauth_configured: false,
-  multi_user: false,
-  owner_mapping_required: false,
-  registration_open: false,
-  single_user_auth: true,
-  single_user_setup_required: false,
-  modules: [],
-};
+const health = signedInHealth([]);
 
 type Source = SourceList["sources"][number];
 
@@ -176,12 +159,7 @@ class Core {
 
 function renderLibrary(core: Core) {
   vi.stubGlobal("fetch", core.fetch);
-  const router = createMemoryRouter(appRoutes, { initialEntries: ["/library"] });
-  const queryClient = createQueryClient();
-  queryClient.setDefaultOptions({
-    queries: { ...queryClient.getDefaultOptions().queries, retry: false },
-  });
-  render(<App router={router} queryClient={queryClient} />);
+  mountApp("/library", { queries: { retry: false } });
 }
 
 async function advance(ms: number) {

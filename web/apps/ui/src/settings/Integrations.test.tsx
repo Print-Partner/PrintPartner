@@ -1,16 +1,13 @@
-import type { Health } from "@print-partner/rust-client";
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import axe from "axe-core";
-import { createMemoryRouter } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { App, createQueryClient } from "../App";
+import { mountApp } from "../App.test-utils";
+import { signedInHealth } from "../core/health.test-utils";
 import { redirectServers } from "../core/redirectServers.test-utils";
+import { json } from "../core/response.test-utils";
 import { clickAt } from "../frame/clickAt.test-utils";
 import { typeOnPage } from "../frame/typedText.test-utils";
-import { routes } from "../routes";
 
-const json = (body: unknown, status = 200) =>
-  new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
 const problem = (status: number, detail: string, code?: string) =>
   new Response(JSON.stringify({
     type: status === 409 ? "urn:print-partner:problem:conflict" : "about:blank",
@@ -20,21 +17,7 @@ const problem = (status: number, detail: string, code?: string) =>
     headers: { "content-type": "application/problem+json" },
   });
 
-const HEALTH: Health = {
-  ok: true,
-  authenticated: true,
-  authentication_required: true,
-  capabilities: [],
-  degraded_detail: null,
-  discord_oauth_configured: false,
-  github_oauth_configured: false,
-  multi_user: false,
-  owner_mapping_required: false,
-  registration_open: false,
-  single_user_auth: true,
-  single_user_setup_required: false,
-  modules: [{ module: "farm", state: "on" }],
-};
+const HEALTH = signedInHealth([{ module: "farm", state: "on" }]);
 
 const SECRET = "canary-secret-7f3a";
 const view = (id: string, kind: string, name: string, more: Record<string, unknown> = {}) => ({
@@ -91,12 +74,7 @@ function core({
 
 function renderSettings(fetchMock: ReturnType<typeof core>["fetchMock"]) {
   vi.stubGlobal("fetch", fetchMock);
-  const router = createMemoryRouter(routes, { initialEntries: ["/settings"] });
-  const queryClient = createQueryClient();
-  queryClient.setDefaultOptions({
-    queries: { ...queryClient.getDefaultOptions().queries, retry: false, retryDelay: 0 },
-  });
-  render(<App router={router} queryClient={queryClient} />);
+  const { queryClient } = mountApp("/settings", { queries: { retry: false, retryDelay: 0 } });
   return { queryClient };
 }
 

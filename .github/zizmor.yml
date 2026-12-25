@@ -12,7 +12,7 @@ rules:
       # The apt package cache action (GRE-1229) is a local composite action that runs at the
       # same commit as its caller; it holds no secrets and saves its cache only on main.
       - desktop-e2e.yml:29
-      - desktop-linux.yml:56
+      - desktop-linux.yml:67
       - desktop-webkit.yml:30
       - rust-cross-os.yml:172
       - web-ci.yml:107

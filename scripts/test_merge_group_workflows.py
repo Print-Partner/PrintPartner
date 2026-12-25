@@ -228,7 +228,7 @@ class MergeGroupWorkflowTests(unittest.TestCase):
                         event_guard = ("(github.event_name == 'pull_request' || "
                                        "github.event_name == 'push' || "
                                        "github.event_name == 'merge_group') && ")
-                        self.assertEqual(job["needs"], ["changes", "rust-linux-parts"])
+                        self.assertEqual(job["needs"], ["changes", "rust-linux-parts", "rust-linux-tests"])
                         self.assertEqual(job["if"], "(github.event_name != 'pull_request' || "
                                          "!github.event.pull_request.draft) && (always() && "
                                          "!cancelled() && "
@@ -267,7 +267,6 @@ class MergeGroupWorkflowTests(unittest.TestCase):
                                      and '-E "$NEXTEST_FILTER"' in step["run"]]
                     self.assertEqual(len(filtered_runs), 1)
                     self.assertIn("--no-tests=warn", filtered_runs[0].split())
-                    self.assertIn('--partition "hash:${NEXTEST_PARTITION}"', filtered_runs[0])
                     self.assertNotIn("--features", filtered_runs[0])
                     self.assertNotIn("--no-default-features", filtered_runs[0])
                     clippy = [step["run"] for step in parts["steps"]
@@ -287,7 +286,7 @@ class MergeGroupWorkflowTests(unittest.TestCase):
                     self.assertEqual(
                         cache["with"]["save-if"],
                         "${{ (github.ref == 'refs/heads/main' || github.event_name == 'pull_request') "
-                        "&& matrix.part == '1/6' }}")
+                        "&& matrix.part == 'build' }}")
                     self.assertNotIn("rust-linux-build", jobs)
                     self.assertNotIn("rust-linux-rebuild", jobs)
                     failed = {"github": {"event_name": "merge_group"}, "needs": {
@@ -313,11 +312,45 @@ class MergeGroupWorkflowTests(unittest.TestCase):
                 tests.append(step)
             elif "cargo fmt" in run or "cargo clippy" in run:
                 checks.append(step)
-        self.assertEqual([step["name"] for step in tests], ["nextest"])
+        self.assertEqual([step["name"] for step in tests], ["Build the nextest archive", "nextest"])
+        self.assertIn("matrix.part == 'build'", tests.pop(0)["if"])
         self.assertNotIn("merge_group", tests[0].get("if", ""))
-        self.assertIn("matrix.part != 'check'", tests[0]["if"])
+        self.assertIn("matrix.part == '1/1'", tests[0]["if"])
         self.assertEqual([step["name"] for step in checks], ["cargo fmt", "clippy"])
         self.assertIn("matrix.part == 'check' || matrix.part == '1/1'", checks[1]["if"])
+
+    def test_hosted_test_parts_run_the_selected_tests_from_the_archive(self):
+        jobs = yaml.load((ROOT / ".github/workflows/rust-cross-os.yml").read_text(),
+                         Loader=yaml.BaseLoader)["jobs"]
+        tests, parts = jobs["rust-linux-tests"], jobs["rust-linux-parts"]
+        self.assertEqual(tests["env"]["NEXTEST_FILTER"], parts["env"]["NEXTEST_FILTER"])
+        self.assertEqual(tests["env"]["NEXTEST_PARTITION"], "${{ matrix.part }}")
+        archive = next(step["run"] for step in parts["steps"] if "cargo nextest archive" in step.get("run", ""))
+        run = next(step["run"] for step in tests["steps"] if step.get("name") == "nextest")
+        self.assertIn("--workspace --archive-file rust/target/ci/tests.tar.zst", archive)
+        self.assertIn("--archive-file rust/target/ci/tests.tar.zst", run)
+        self.assertIn("--no-tests=warn", run.split())
+        self.assertIn('--partition "slice:$NEXTEST_PARTITION" -E "$NEXTEST_FILTER"', run)
+
+    def test_rust_linux_fails_unless_every_hosted_job_passed(self):
+        jobs = yaml.load((ROOT / ".github/workflows/rust-cross-os.yml").read_text(),
+                         Loader=yaml.BaseLoader)["jobs"]
+        step = jobs["rust-linux"]["steps"][0]
+        for kind, selector, parts, tests, passes in (
+            ("hosted", "success", "success", "success", True),
+            ("hosted", "success", "success", "skipped", False),
+            ("hosted", "success", "success", "failure", False),
+            ("hosted", "success", "failure", "success", False),
+            ("hosted", "failure", "success", "success", False),
+            ("", "success", "success", "skipped", False),
+            ("pp-local", "success", "success", "skipped", True),
+            ("pp-local", "success", "success", "failure", False),
+        ):
+            with self.subTest(kind=kind, selector=selector, parts=parts, tests=tests):
+                run = subprocess.run(["bash", "-euo", "pipefail", "-c", step["run"]], env={
+                    "PATH": os.environ["PATH"], "SELECTOR_RESULT": selector, "PARTS_RESULT": parts,
+                    "TESTS_RESULT": tests, "LINUX_KIND": kind})
+                self.assertEqual(run.returncode == 0, passes)
 
     def test_pushes_to_main_run_linux_rust_only(self):
         """A push to main runs the Linux job. Windows and macOS stay on the nightly build."""

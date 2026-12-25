@@ -2,9 +2,9 @@ name: Rust cross-OS
 
 # Pull requests, pushes to main, and merge groups run Linux fmt, clippy, and
 # nextest on the default Rust-only build. The required check stays `rust (linux)`,
-# an aggregate over the parts below. On ubuntu-latest, nextest is six hash
-# partitions and fmt/clippy are a separate part. On pp-local, one part runs all
-# three. The nightly schedule and a manual dispatch build the workspace on
+# an aggregate over the jobs below. On ubuntu-latest, the `build` part compiles
+# every test once into a nextest archive, `rust-linux-tests` runs it in slices,
+# and fmt/clippy are a separate part. On pp-local, one part runs all three. The nightly schedule and a manual dispatch build the workspace on
 # Windows and macOS and do not run the Linux parts. `rust (windows tests)` runs
 # named Windows tests on a pull request that touches their crates, and on a
 # manual dispatch. It is not a required check. See docs/development/ci.md.
@@ -51,6 +51,7 @@ jobs:
       linux_runs_on: ${{ steps.runner.outputs.linux_runs_on }}
       linux_kind: ${{ steps.runner.outputs.linux_kind }}
       linux_parts: ${{ steps.runner.outputs.linux_parts }}
+      linux_test_parts: ${{ steps.runner.outputs.linux_test_parts }}
       windows_tests: ${{ steps.windows_tests.outputs.windows_tests }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -99,8 +100,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # check: fmt and clippy. m/n: nextest hash partition. 1/1: all three.
+        # check: fmt and clippy. build: the nextest archive that
+        # rust-linux-tests runs. 1/1: fmt, clippy and nextest.
         part: ${{ fromJSON(needs.changes.outputs.linux_parts || '["1/1"]') }}
+    # Only the `build` part sets this, after its upload, so a failed compile
+    # skips the test slices instead of failing each one on a missing archive.
+    outputs:
+      archive: ${{ steps.archive.outputs.ready }}
     env:
       PP_RUNNER_KIND: ${{ needs.changes.outputs.linux_kind }}
       NEXTEST_FILTER: ${{ needs.changes.outputs.nextest_filter || 'all()' }}
@@ -157,8 +163,8 @@ jobs:
           # that saved the warm cache before this job was split.
           shared-key: rust-linux
           workspaces: rust -> target
-          # One part saves. The test parts compile the same binaries; six saves would race.
-          save-if: ${{ (github.ref == 'refs/heads/main' || github.event_name == 'pull_request') && matrix.part == '1/6' }}
+          # One part saves, so parts never race. `build` compiles every test binary.
+          save-if: ${{ (github.ref == 'refs/heads/main' || github.event_name == 'pull_request') && matrix.part == 'build' }}
       - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         if: matrix.part != 'check'
         with:
@@ -210,13 +216,35 @@ jobs:
       - name: clippy
         if: ${{ !cancelled() && steps.assets.outcome == 'success' && (matrix.part == 'check' || matrix.part == '1/1') }}
         run: cargo clippy --manifest-path rust/Cargo.toml --locked --workspace --all-targets --keep-going -- -D warnings
+      - name: Build the nextest archive
+        if: ${{ !cancelled() && steps.assets.outcome == 'success' && matrix.part == 'build' }}
+        run: |
+          mkdir -p rust/target/ci
+          cargo nextest archive --manifest-path rust/Cargo.toml --locked --workspace --archive-file rust/target/ci/tests.tar.zst
+          ls -lh rust/target/ci/tests.tar.zst
+      - name: Upload the nextest archive
+        id: upload
+        if: ${{ success() && matrix.part == 'build' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: rust-linux-tests-${{ github.run_attempt }}
+          # Tests also read the UI build and the manifest the binaries embed.
+          path: |
+            rust/target/ci/tests.tar.zst
+            rust/bundle-manifest.json
+            web/apps/ui/dist
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+      - name: Report the archive
+        id: archive
+        if: ${{ success() && matrix.part == 'build' }}
+        run: echo "ready=rust-linux-tests-${GITHUB_RUN_ATTEMPT}" >> "$GITHUB_OUTPUT"
       - name: nextest
-        if: ${{ !cancelled() && steps.assets.outcome == 'success' && matrix.part != 'check' }}
+        if: ${{ !cancelled() && steps.assets.outcome == 'success' && matrix.part == '1/1' }}
         timeout-minutes: 30
-        env:
-          NEXTEST_PARTITION: ${{ matrix.part }}
-        run: cargo nextest run --manifest-path rust/Cargo.toml --locked --workspace --no-fail-fast --no-tests=warn --partition "hash:${NEXTEST_PARTITION}" -E "$NEXTEST_FILTER"
-      - name: Disk after nextest
+        run: cargo nextest run --manifest-path rust/Cargo.toml --locked --workspace --no-fail-fast --no-tests=warn -E "$NEXTEST_FILTER"
+      - name: Disk after the build
         if: ${{ !cancelled() && steps.assets.outcome == 'success' && matrix.part != 'check' && runner.environment == 'github-hosted' }}
         run: df -h /
       - name: sccache stats
@@ -224,9 +252,69 @@ jobs:
         continue-on-error: true
         run: '"${RUSTC_WRAPPER:-sccache}" --show-stats'
 
+  # Runs the tests that the `build` part compiled, on hosted runners only.
+  # Checkout paths must match the build's: the tests embed CARGO_MANIFEST_DIR.
+  rust-linux-tests:
+    name: rust (linux) tests ${{ matrix.part }}
+    needs: [changes, rust-linux-parts]
+    if: (github.event_name != 'pull_request' || !github.event.pull_request.draft) && (!cancelled() && needs.changes.result == 'success' && needs.rust-linux-parts.outputs.archive != '')
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        part: ${{ fromJSON(needs.changes.outputs.linux_test_parts || '["1/1"]') }}
+    env:
+      NEXTEST_FILTER: ${{ needs.changes.outputs.nextest_filter || 'all()' }}
+      NEXTEST_PARTITION: ${{ matrix.part }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Fetch pinned historical schema commits
+        run: rust/scripts/fetch-historical-schema-commits.sh
+      - name: Install the pinned toolchain from rust-toolchain.toml
+        run: |
+          rustup toolchain install
+          rustc --version
+      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+        with:
+          tool: nextest@0.9.148
+      - name: Install Linux desktop dependencies
+        uses: ./.github/actions/linux-gui-deps
+        with:
+          packages: libglib2.0-dev libgtk-3-dev libwebkit2gtk-4.1-dev libsoup-3.0-dev libayatana-appindicator3-dev librsvg2-dev pkg-config mold
+      - name: Install pinned storage-fixture Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '22.23.3'
+      - name: Record storage-fixture executable
+        run: |
+          test "$(node --version)" = v22.23.3
+          echo "PP_SCHEMA_PARITY_NODE=$(node -p process.execPath)" >> "$GITHUB_ENV"
+      - name: Install Node for the tests
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24.21.0'
+      - name: Install the web packages the tests load
+        run: |
+          sudo ln -sf "$(node -p process.execPath)" /usr/bin/node
+          npm --prefix web ci
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ needs.rust-linux-parts.outputs.archive }}
+      - name: nextest
+        run: |
+          mkdir -p rust/target/tmp
+          cargo nextest run --archive-file rust/target/ci/tests.tar.zst --extract-to rust --extract-overwrite \
+            --workspace-remap rust --no-fail-fast --no-tests=warn --partition "slice:$NEXTEST_PARTITION" -E "$NEXTEST_FILTER"
+      - name: Disk after nextest
+        if: ${{ !cancelled() }}
+        run: df -h /
+
   rust-linux:
     name: rust (linux)
-    needs: [changes, rust-linux-parts]
+    needs: [changes, rust-linux-parts, rust-linux-tests]
     if: (github.event_name != 'pull_request' || !github.event.pull_request.draft) && (always() && !cancelled() && (github.event_name == 'pull_request' || github.event_name == 'push' || github.event_name == 'merge_group') && (needs.changes.result != 'success' || needs.changes.outputs.relevant != 'false'))
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -235,9 +323,17 @@ jobs:
         env:
           SELECTOR_RESULT: ${{ needs.changes.result }}
           PARTS_RESULT: ${{ needs.rust-linux-parts.result }}
+          TESTS_RESULT: ${{ needs.rust-linux-tests.result }}
+          LINUX_KIND: ${{ needs.changes.outputs.linux_kind }}
         run: |
           test "$SELECTOR_RESULT" = success
           test "$PARTS_RESULT" = success
+          # Only the pp-local part runs nextest itself, so only it may skip the slices.
+          if [ "$LINUX_KIND" = pp-local ]; then
+            test "$TESTS_RESULT" = skipped
+          else
+            test "$TESTS_RESULT" = success
+          fi
 
   rust-nightly:
     name: rust (${{ matrix.name }})

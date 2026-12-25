@@ -81,7 +81,7 @@ The nightly schedule and a manual dispatch of Rust cross-OS build the workspace
 on `windows-latest` and `macos-26`. Selected pull requests also run the advisory
 [`rust (windows tests)` job](ci.md#windows-tests-on-pull-requests).
 `ci:cross-os` does not select a job. A push to `main` and a merge group run
-`rust (linux)`, including nextest. Hosted nextest uses six hash partitions.
+`rust (linux)`, including nextest. Hosted nextest compiles once and runs in six test parts.
 The required status check is the aggregate `rust (linux)` job.
 See [Merge queue](ci.md#merge-queue) for the full list of required checks.
 

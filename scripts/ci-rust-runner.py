@@ -70,15 +70,20 @@ def linux_parts(runs_on):
     """Matrix parts for the Linux job.
 
     A hosted run (pull request, merge group, or a push that fell back to
-    ubuntu-latest) splits nextest into HOSTED_TEST_PARTITIONS hash parts and
-    keeps fmt and clippy on a `check` part. pp-local has a handful of slots
-    and the selector only requires one idle slot, so a push stays one part
-    that runs fmt, clippy and the whole filter (`1/1`).
+    ubuntu-latest) keeps fmt and clippy on `check` and compiles every test
+    once on `build`. pp-local has a handful of slots and the selector only
+    requires one idle slot, so a push stays one part that runs fmt, clippy
+    and the whole filter (`1/1`).
     """
+    return ["check", "build"] if runner_kind(runs_on) == "hosted" else ["1/1"]
+
+
+def linux_test_parts(runs_on):
+    """Matrix parts that run the hosted `build` part's tests; none on pp-local."""
     if runner_kind(runs_on) != "hosted":
-        return ["1/1"]
+        return []
     count = HOSTED_TEST_PARTITIONS
-    return ["check", *[f"{index}/{count}" for index in range(1, count + 1)]]
+    return [f"{index}/{count}" for index in range(1, count + 1)]
 
 
 def choose(env, fetch, now):
@@ -148,12 +153,13 @@ def main():
     runs_on, reason = choose(os.environ, github_fetch, datetime.now(timezone.utc))
     value = json.dumps(runs_on, separators=(",", ":"))
     parts = json.dumps(linux_parts(runs_on), separators=(",", ":"))
+    test_parts = json.dumps(linux_test_parts(runs_on), separators=(",", ":"))
     smoke = json.dumps(SMOKE)
-    message = f"Linux Rust runner: {value} ({reason}); parts {parts}; packaged smoke {smoke}\n"
+    message = f"Linux Rust runner: {value} ({reason}); parts {parts}; test parts {test_parts}; packaged smoke {smoke}\n"
     print(message, end="")
     with Path(os.environ["GITHUB_OUTPUT"]).open("a") as output:
         output.write(f"linux_runs_on={value}\nlinux_kind={runner_kind(runs_on)}\n"
-                     f"linux_parts={parts}\n"
+                     f"linux_parts={parts}\nlinux_test_parts={test_parts}\n"
                      f"smoke_runs_on={smoke}\n")
     with Path(os.environ["GITHUB_STEP_SUMMARY"]).open("a") as output:
         output.write(message)

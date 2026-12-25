@@ -18,6 +18,7 @@
 import { Buffer } from "node:buffer";
 import { log } from "node:console";
 import process from "node:process";
+import { clearTimeout, setTimeout } from "node:timers";
 import { chromium } from "playwright-core";
 import { fakeCore } from "./coreFixture.mjs";
 import { chromiumExecutable, serveDist } from "./harness.mjs";
@@ -155,6 +156,29 @@ async function doubleTap(browser, origin, width, where) {
   return problems;
 }
 
+async function hold(page, pattern, arrived) {
+  const { promise, resolve } = Promise.withResolvers();
+  await page.route(pattern, async (route) => {
+    arrived?.();
+    await promise;
+    await route.continue();
+  });
+  return resolve;
+}
+
+// Wait for the poll before the gesture. The DOM deadline then measures only the response.
+async function holdQueueRead(page) {
+  const { promise, resolve, reject } = Promise.withResolvers();
+  const release = await hold(page, `**${QUEUE}`, resolve);
+  const timer = setTimeout(() => reject(new Error("Production stopped polling the queue")), 15_000);
+  try {
+    await promise;
+    return release;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function tapAcrossRead(browser, origin, width, name, isMouse) {
   const opened = await open(browser, origin, width);
   const { page, context, button, move } = opened;
@@ -166,10 +190,12 @@ async function tapAcrossRead(browser, origin, width, name, isMouse) {
     up: () => page.mouse.up(),
   };
   const { down, up } = isMouse ? mouse : opened;
+  const release = await holdQueueRead(page);
   const [, point] = await ends(button(name));
   const old = await button(name).elementHandle();
-  move();
   await down(...point);
+  move();
+  release();
   await old.waitForElementState("hidden", { timeout: 5_000 });
   await up();
   await page.waitForTimeout(85);
@@ -188,24 +214,10 @@ async function tapAcrossChange(browser, origin, width, change) {
   page.on("request", (request) => {
     if (request.method() !== "GET") made.push(`${request.method()} ${request.url()}`);
   });
-  /** Holds every request like this one, and says when the first is there. */
-  const hold = async (pattern) => {
-    let release;
-    let arrived;
-    const released = new Promise((done) => (release = done));
-    const first = new Promise((done) => (arrived = done));
-    await page.route(pattern, async (route) => {
-      arrived();
-      await released;
-      await route.continue().catch(() => {});
-    });
-    return { release, first };
-  };
   // The row waits for its printer or its answer until the end, as with a slow core.
   const isQuestion = change === "stale question";
-  const slow = await hold(isQuestion ? "**/api/v2/printers" : "**/dispatch");
-  const refresh = await hold(`**${QUEUE}`);
-  await refresh.first;
+  const releaseSlow = await hold(page, isQuestion ? "**/api/v2/printers" : "**/dispatch");
+  const release = await holdQueueRead(page);
   const [, point] = await ends(button("Send now"));
   const old = await button("Send now").elementHandle();
   const top = (await old.boundingBox()).y;
@@ -214,10 +226,10 @@ async function tapAcrossChange(browser, origin, width, change) {
   if (isQuestion) move();
   // Production lists the newest first.
   else items = [...items, send("added", "queued")];
-  refresh.release();
+  release();
   if (isQuestion) {
     await old.waitForElementState("hidden", { timeout: 5_000 });
-    slow.release();
+    releaseSlow();
     await page.getByText("This file moved to another printer").waitFor({ timeout: 5_000 });
   } else {
     await page.waitForFunction(
@@ -229,7 +241,7 @@ async function tapAcrossChange(browser, origin, width, change) {
   await down(...point);
   await up();
   await page.waitForTimeout(400);
-  slow.release();
+  releaseSlow();
   await context.close();
   // The question asks first, so there the first tap sends nothing either.
   const extra = isQuestion ? made : made.slice(1);
@@ -241,16 +253,7 @@ async function touchOnEmptyPlace(browser, origin, width, name) {
   const { page, context, button, down, up } = await open(browser, origin, width);
   // High enough for the whole page, so that nothing scrolls.
   await page.setViewportSize({ width, height: 2000 });
-  let release;
-  let arrived;
-  const released = new Promise((done) => (release = done));
-  const first = new Promise((done) => (arrived = done));
-  await page.route(`**${QUEUE}`, async (route) => {
-    arrived();
-    await released;
-    await route.continue().catch(() => {});
-  });
-  await first;
+  const release = await holdQueueRead(page);
   const row = page.getByRole("row").filter({ has: button(name) });
   const { height } = await row.boundingBox();
   const [[x, y]] = await ends(button(name));
@@ -282,16 +285,7 @@ async function touchAcrossScroll(browser, origin, name) {
   const { page, context, button, down, up } = await open(browser, origin, 1380, "long list");
   const problems = [];
   // The list is read again while the finger is down, and not before.
-  let release;
-  let arrived;
-  const released = new Promise((done) => (release = done));
-  const first = new Promise((done) => (arrived = done));
-  await page.route(`**${QUEUE}`, async (route) => {
-    arrived();
-    await released;
-    await route.continue().catch(() => {});
-  });
-  await first;
+  const release = await holdQueueRead(page);
   await page.evaluate(() => globalThis.scrollTo(0, globalThis.document.body.scrollHeight));
   const before = await button(name).boundingBox();
   const point = [before.x + 20, before.y + before.height + 30];
@@ -346,6 +340,7 @@ async function tapOnName(browser, origin, name, what, apart) {
   for (const isRehearsal of [true, false]) {
     const { page, context, button, down, up } = await open(browser, origin, 390);
     items = list();
+    if (isRehearsal && !rehearse) change();
     await page.reload({ waitUntil: "load" });
     await button("Send now").waitFor({ timeout: 20_000 });
     await button("Send now").focus();
@@ -353,10 +348,6 @@ async function tapOnName(browser, origin, name, what, apart) {
     if (isRehearsal) {
       if (rehearse)
         await rehearse(page.getByRole("group", { name: "Actions for plate-moving.gcode" }));
-      else {
-        change();
-        await settled(page);
-      }
       await page.waitForTimeout(100);
       const { x, y, height } = await button(name).boundingBox();
       point = [x + 20, y + height / 2];
@@ -371,9 +362,11 @@ async function tapOnName(browser, origin, name, what, apart) {
       );
       if (!isOnName) problems.push("the taps were not both on one name");
       const scrolled = () => page.evaluate(() => globalThis.scrollY);
+      const release = await holdQueueRead(page);
       const before = await scrolled();
       await down(...point);
       change();
+      release();
       await settled(page);
       await up();
       await page.waitForTimeout(100);

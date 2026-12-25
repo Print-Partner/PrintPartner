@@ -56,7 +56,7 @@ Desktop CI on pull requests is the `desktop (linux)` job in `desktop-linux.yml` 
 
 On each ready PR, `scripts/ci-path-filter.py desktop-linux` checks the full PR diff. It selects Rust workspace crates, including `pp-desktop` and its dependencies, plus `desktop/`, desktop workflows, bundle staging and assembly tools, the replacement UI and Rust client, staged package manifests, and shared Cargo, Web package and Linux dependency inputs. A draft or an unrelated diff skips it. An unknown diff runs it. The check is advisory under the current ruleset.
 
-Both desktop workflows also run on a push to `main` that changes the Rust manifests, lockfile or toolchain (GRE-2591). That run saves the dependency cache. Pull requests restore it and never save one, because GitHub lets no other pull request read it.
+Both desktop workflows also run on a push to `main` that changes a Rust manifest, the lockfile, Cargo configuration, the toolchain or the workflow itself (GRE-2591). That run saves the dependency cache. The cache key includes the virtual workspace manifest so a profile change invalidates compiled dependencies. Pull requests only restore caches because other pull requests cannot read their writes.
 
 The job installs the Linux Tauri libraries, builds the binary, and runs the crate's tests with nextest and the `desktop-linux` profile. The profile excludes four origin-change tests that execute JavaScript in Node and the scratch audit that reruns the whole library test binary. The job uses a compile-only manifest that release verification rejects and starts no application Node process, UI, or desktop app. Installed startup and runtime bundle verification require a measured release and separate smoke testing.
 

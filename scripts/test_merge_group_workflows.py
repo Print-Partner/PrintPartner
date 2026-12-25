@@ -348,7 +348,7 @@ class MergeGroupWorkflowTests(unittest.TestCase):
                 "sys.exit(int(os.environ.get('TEST_EXIT', '0')))\n")
             cargo.chmod(0o755)
 
-            def run(part, status=0, **extra):
+            def run(part, status=0, fallback=False, **extra):
                 env = dict(os.environ, PATH=directory + os.pathsep + os.environ["PATH"],
                            NEXTEST_PARTITION=part, NEXTEST_FILTER=base[-1],
                            METADATA=json.dumps(metadata))
@@ -357,14 +357,15 @@ class MergeGroupWorkflowTests(unittest.TestCase):
                 result = subprocess.run(["bash", "-eo", "pipefail", "-c", step["run"]],
                                         cwd=ROOT, env=env, text=True, capture_output=True)
                 self.assertEqual(result.returncode, status, result.stderr)
+                self.assertEqual("using full workspace hash partition" in result.stderr, fallback)
                 return [json.loads(line) for line in result.stdout.splitlines()]
 
             self.assertEqual(run("1/1", METADATA_EXIT="5"), [base + ["--partition", "hash:1/1"]])
-            for i in (1, 2):
-                calls = run(f"{i}/6")
-                self.assertEqual(calls[-1], base + ["--lib", "--bins", "--partition", f"hash:{i}/2"])
-            self.assertEqual(run("1/6")[0], ["build", "--manifest-path", "rust/Cargo.toml",
-                                              "--locked", "--workspace", "--examples", "--profile", "test"])
+            examples = ["build", "--manifest-path", "rust/Cargo.toml",
+                        "--locked", "--workspace", "--examples", "--profile", "test"]
+            unit = base + ["--lib", "--bins", "--partition"]
+            self.assertEqual(run("1/6"), [examples, unit + ["hash:1/2"]])
+            self.assertEqual(run("2/6"), [unit + ["hash:2/2"]])
             for i, names in enumerate(("ae", "bf", "c", "d"), start=3):
                 flags = [arg for name in names for arg in ("--test", name)]
                 self.assertEqual(run(f"{i}/6"), [base + flags])
@@ -374,9 +375,19 @@ class MergeGroupWorkflowTests(unittest.TestCase):
 
             failed_build = run("1/6", status=6, TEST_EXIT="6")
             self.assertEqual([args[0] for args in failed_build], ["build"])
+            del targets[2]
+            self.assertEqual(run("1/6"), [unit + ["hash:1/2"]])
             targets.append({"kind": ["example"], "name": "optional", "test": True})
             for i in range(1, 7):
-                self.assertEqual(run(f"{i}/6"), [base + ["--partition", f"hash:{i}/6"]])
+                self.assertEqual(run(f"{i}/6", fallback=True),
+                                 [base + ["--partition", f"hash:{i}/6"]])
+            for change in ({"test": False}, {"name": "a*"}, {"name": "-option"},
+                           {"kind": ["lib", "cdylib"]}, {"required-features": ["opt"]}):
+                with self.subTest(change=change):
+                    targets[-1] = {"kind": ["test"], "test": True, "name": "x", **change}
+                    self.assertEqual(run("3/6", fallback=True), [base + ["--partition", "hash:3/6"]])
+            del targets[4:]
+            self.assertEqual(run("4/6", fallback=True), [base + ["--partition", "hash:4/6"]])
 
     def test_merge_groups_run_linux_nextest_not_other_oses(self):
         """A merge group runs the Linux fmt, clippy and nextest job, not the nightly builds."""

@@ -10,10 +10,11 @@ import sys
 MANIFEST = ["--manifest-path", "rust/Cargo.toml", "--locked"]
 
 
-def integration_targets(packages):
-    """Return the names Cargo can select exactly, or None to hash the full suite."""
+def target_plan(packages):
+    """Return sorted integration names and whether to build examples, or None for full hashing."""
     names = set()
     kinds = set()
+    has_examples = False
     if not isinstance(packages, list) or not packages:
         raise ValueError("Cargo returned no workspace packages")
     for package in packages:
@@ -34,14 +35,16 @@ def integration_targets(packages):
                 if not re.fullmatch(r"\w[\w-]*", name) or target.get("required-features"):
                     return None
                 names.add(name)
-            elif kind in ("example", "custom-build", "bench") and not enabled:
+            elif kind == "example" and not enabled:
+                has_examples = True
+            elif kind in ("custom-build", "bench") and not enabled:
                 continue
             else:
                 return None
     if kinds != {"lib", "bin"} or len(names) < 4:
         return None
     # --workspace --test NAME selects every matching package. Assign each name once.
-    return sorted(names)
+    return sorted(names), has_examples
 
 
 def selection(part):
@@ -56,11 +59,14 @@ def selection(part):
     )
     if result.returncode:
         sys.exit(result.returncode)
-    names = integration_targets(json.loads(result.stdout)["packages"])
-    if names is None:
+    plan = target_plan(json.loads(result.stdout)["packages"])
+    if plan is None:
+        print(f"Unsupported Cargo target layout, using full workspace hash partition {part}",
+              file=sys.stderr)
         return ["--partition", f"hash:{part}"]
+    names, has_examples = plan
     index = int(part[0])
-    if index == 1:
+    if index == 1 and has_examples:
         # Explicit test selectors omit the example build that cargo test normally performs.
         result = subprocess.run(["cargo", "build", *MANIFEST, "--workspace", "--examples",
                                  "--profile", "test"])

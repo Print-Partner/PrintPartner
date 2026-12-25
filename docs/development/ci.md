@@ -361,7 +361,7 @@ The Linux job and the nightly matrix use the toolchain pinned in `rust-toolchain
 | `rust (macos)` | nightly schedule or manual dispatch | `macos-26` | `cargo build --locked --workspace` |
 | `desktop (windows)` | pull request that changes its inputs | `windows-latest` | `cargo build --locked -p pp-desktop`; see [Windows desktop build](#windows-desktop-build) |
 
-The Linux parts do not run on the nightly schedule or on a manual dispatch. See [Linux Rust runner](#linux-rust-runner). There is no `desktop_rebuild` rebuild partition and no `CARGO_SCOPE`. Hosted nextest uses `hash` partitions instead.
+The Linux parts do not run on the nightly schedule or on a manual dispatch. See [Linux Rust runner](#linux-rust-runner). There is no `desktop_rebuild` rebuild partition and no `CARGO_SCOPE`.
 
 Build caching and linking:
 
@@ -744,8 +744,8 @@ This keeps the entire workspace in dependency resolution while each
 integration binary builds on one runner (GRE-2623).
 
 If the layout changes to include a testable example, a gated integration
-target or another unsupported target, all six parts use the original
-workspace hash split. A metadata error fails the job. The one-part pp-local
+target or another unsupported target, all six parts log the fallback and use the
+original workspace hash split. A metadata error fails the job. The one-part pp-local
 command still runs the whole filter.
 
 PRs stay off pp-local because it ran the PR suite more slowly than hosted. On PR

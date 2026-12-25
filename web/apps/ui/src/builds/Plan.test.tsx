@@ -1568,7 +1568,7 @@ describe("UI6-02 Accept gate", () => {
     expect(within(gate).getByText("Plate 1 on Voron 2.4 is cleared (3 units)")).toBeTruthy();
     expect(
       within(gate).getByText(
-        "The Plan's units change, so Accept clears these Plates. Laying Plates out again is not available in this UI yet.",
+        "The Plan's units change, so Accept clears these Plates. Then use Prepare Plates on Production to lay out the units left to print.",
       ),
     ).toBeTruthy();
     expect(within(gate).getByText(/Spoolman is off/)).toBeTruthy();

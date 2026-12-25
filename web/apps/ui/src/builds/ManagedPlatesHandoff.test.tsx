@@ -658,7 +658,19 @@ describe("Managed Plates local slicer picker and handoff", () => {
 
     cleanup();
     setup({
-      plates: () => json({ kind: "setup", expected_plate_revision_id: null }),
+      plates: () => json({
+          kind: "setup",
+          basis: {
+            profile_id: 2,
+            plan_version: 1,
+            plan_revision_id: 1,
+            plan_revision_digest: "a".repeat(64),
+            required_unit_mapping_digest: "b".repeat(64),
+          },
+          expected_plate_revision_id: null,
+          printers: [],
+          units: [],
+        }),
     });
     const setupUi = await section();
     expect(

@@ -285,6 +285,71 @@ a.pp-header-button {
   list-style: none;
 }
 
+/* Prepare Plates: a Part, or one of its units, beside the printer chosen for it. */
+.pp-plate-choices {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+  margin: 16px 0;
+  padding: 0;
+  list-style: none;
+}
+
+.pp-plate-choices .pp-plate-choices {
+  margin: 8px 0 0 16px;
+}
+
+.pp-plate-choice {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+}
+
+.pp-plate-choice > :first-child {
+  flex: 1 1 12rem;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.pp-plate-review {
+  overflow-wrap: anywhere;
+}
+
+.pp-plate-choose-all {
+  grid-template-columns: repeat(auto-fit, minmax(min(14rem, 100%), 1fr));
+}
+
+.pp-plate-choose-all .pp-field {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+/* A long list must not hide the buttons. On a short screen they would cover it. */
+@media (min-height: 40rem) {
+  .pp-plate-actions {
+    position: sticky;
+    /* Down to the edge of the screen, over the 16px the backdrop and the dialog leave. */
+    bottom: -16px;
+    margin-bottom: -16px;
+    padding: 12px 0 16px;
+    background: var(--surface-overlay);
+  }
+}
+
+.pp-plate-choice select {
+  box-sizing: border-box;
+  flex: 1 1 10rem;
+  min-width: 0;
+  max-width: 100%;
+  min-height: var(--touch-target-min);
+  padding: 0 12px;
+  border: 1px solid var(--line-strong);
+  border-radius: 4px;
+  background: var(--surface-base);
+  color: var(--text);
+  font: inherit;
+}
+
 .pp-managed-plate-row {
   display: grid;
   grid-template-columns: minmax(0, 1fr);

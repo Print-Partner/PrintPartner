@@ -28,4 +28,4 @@ export const HISTORY_EMPTY =
  * the preview lists Plates only when the Plan's units change.
  */
 export const PLATES_CLEARED =
-  "The Plan's units change, so Accept clears these Plates. Laying Plates out again is not available in this UI yet.";
+  "The Plan's units change, so Accept clears these Plates. Then use Prepare Plates on Production to lay out the units left to print.";

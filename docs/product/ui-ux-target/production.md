@@ -90,6 +90,39 @@ WebKitGTK with WebGL disabled. For a ready Plate revision, **Download managed 3M
 /api/v2/plans/{id}/exports/managed-3mf?plate_revision_id=`) stays available regardless of local
 slicer availability.
 
+### Prepare Plates (GRE-2372)
+
+An accepted Plan has no Plates until someone prepares them, and an Accept that changes its units
+clears the ones it had. The section then says how many units are left to print and offers
+**Prepare Plates**. Without a printer that has a bed width, depth and height it links to Printers
+in Settings instead, and with every unit printed it says there is nothing to lay out. The STL
+pack, the checklist and Checkoff never need Plates.
+
+The form lists the units still to print by Part, with the numbers Checkoff shows, for example
+`bracket.stl` "units 4 and 5 of 5". Printed units stay printed and are not offered. Each Part, each
+unit, or everything the filter matches takes a printer or **Not on a Plate**. The only printer is
+chosen from the start. **Review** then lists the units by printer and the ones left off, and only
+its **Prepare Plates** button writes: one `POST /api/v2/plans/{id}/plates/initialize` with the
+Plan, Plate revision and unit IDs the form showed. The core arranges the units and picks the number
+of Plates. Nothing is sliced, queued or sent, and Cancel stores nothing.
+
+- **Something changed.** The form reads the Plates again when it opens, just before it writes and
+  after any answer but a success. When the Plan, its units or the printers differ from what it
+  showed, it writes nothing, says what changed, keeps the choices that still apply and goes back to
+  the first step. The core itself refuses only another Plan or Plate revision, not a unit printed or
+  a printer changed meanwhile.
+- **A refusal** names the unit and the printer when the core does, for example a unit too large for
+  the bed.
+- **A lost answer** or a 5xx is never sent again by itself. If the core then has Plates, the section
+  shows them and says so. If not, another try is safe, because the core answers a repeat with the
+  Plates it already made.
+- **Closing the form** while it is saving does not stop the write. The section shows the result.
+
+A ready layout says how many units its managed 3MF holds and how many of those are already printed,
+that **Remaining units only** changes the STL pack and not this file, and how many units of the Plan
+are on no Plate. Units left off, manual positions and a new layout over an existing one are not
+offered here.
+
 When `GET /api/v2/slicer-instances` is mounted (local Rust desktop), the section shows the
 local slicer picker and an explicit **Send Plate N to slicer** button per Plate (`POST
 /api/v2/plans/{id}/exports/slicer-handoff`). If `default_instance_id` is `null` or a

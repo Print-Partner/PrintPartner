@@ -5,25 +5,33 @@ import {
   type QueryClient,
   type UseQueryResult,
 } from "@tanstack/react-query";
-import { useEffect, useId, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
+import { Link } from "react-router";
 import { CoreError } from "../core/client";
-import { reason } from "../core/writes";
+import { reason, resendable } from "../core/writes";
 import { OFFLINE_REASON, useConnection } from "../frame/connection";
+import { MutationButton } from "../screen/ScreenTemplate";
+import { plural } from "../screen/plate";
 import { downloadCoreFile } from "./exportDownload";
 import {
   deliverPlateToSlicer,
   managedArchivePath,
   managedPlatesQuery,
+  NothingSent,
   resolvePickerSelection,
   slicerPickerQuery,
   type DefaultPickerStatus,
   type ManagedPlate,
   type PickerSelection,
   type ReadyPlateWorkspace,
+  type SetupPlateWorkspace,
   type SlicerDelivery,
   type SlicerPicker,
 } from "./managedPlates";
 import { PlatePreview } from "./PlatePreview";
+import { countUnits, partsToPrint, refusalText } from "./plateUnits";
+import { PreparePlatesDialog } from "./PreparePlatesDialog";
+import { usePreparePlates, type PreparePlates } from "./preparePlates";
 
 const SLICER_REFRESH_CODES = new Set([
   "slicer_default_unavailable",
@@ -412,6 +420,8 @@ function ManagedPlatesReady({
         </div>
       )}
 
+      <PlatesCoverage workspace={workspace} />
+
       <div className="pp-export-action">
         <ActionButton
           label={download.isPending ? "Preparing download" : "Download managed 3MF"}
@@ -468,33 +478,141 @@ function ManagedPlatesReady({
   );
 }
 
+function PlatesSetup({
+  workspace,
+  prepare,
+}: {
+  workspace: SetupPlateWorkspace;
+  prepare: PreparePlates;
+}) {
+  const parts = partsToPrint(workspace.units);
+  const { open, pending, error, readFailed } = prepare;
+  const problem =
+    error === null
+      ? null
+      : error instanceof NothingSent || !resendable(error)
+        ? refusalText(error, parts, workspace.printers)
+        : `Print Partner could not confirm whether the Plates were prepared, ${
+            readFailed ? "and could not read them again" : "and the core has none for this Plan now"
+          }. You can try again: it does not make them twice.`;
+  let next;
+  if (parts.length === 0) {
+    next = (
+      <p className="pp-muted">
+        Every unit of the accepted Plan is printed, so there is nothing to lay out.
+      </p>
+    );
+  } else if (workspace.printers.length === 0) {
+    next = (
+      <p className="pp-muted">
+        No printer has a bed width, depth and height yet, so there is nothing to lay the{" "}
+        {plural(countUnits(parts), "unit")} left to print out on.{" "}
+        <Link to="/settings#printers" className="pp-link">
+          See Printers in Settings
+        </Link>
+        . The STL pack, the checklist and Checkoff work without one.
+      </p>
+    );
+  } else {
+    next = (
+      <>
+        <p className="pp-muted">
+          {plural(countUnits(parts), "unit")} left to print. Prepare Plates arranges them on a
+          printer's bed for a managed 3MF. The STL pack, the checklist and Checkoff work without it.
+        </p>
+        <MutationButton off={pending ? "Preparing Plates." : null} onClick={prepare.start}>
+          Prepare Plates
+        </MutationButton>
+      </>
+    );
+  }
+  return (
+    <>
+      <p className="pp-muted">No managed Plates have been saved for the accepted Plan yet.</p>
+      {next}
+      {!open && problem && (
+        <div role="alert" className="pp-banner" data-kind="error">
+          <p>{problem}</p>
+        </div>
+      )}
+      {open && (
+        <PreparePlatesDialog
+          workspace={workspace}
+          pending={pending}
+          problem={problem}
+          onEdit={prepare.clear}
+          onPrepare={prepare.send}
+          onClose={prepare.close}
+        />
+      )}
+    </>
+  );
+}
+
+/** Which units the Plates and their 3MF cover, and which they do not. */
+function PlatesCoverage({ workspace }: { workspace: ReadyPlateWorkspace }) {
+  const placed = workspace.plates.flatMap((plate) => plate.units);
+  const printed = placed.filter((unit) => unit.completed).length;
+  const off = workspace.unassigned.length;
+  const offPrinted = workspace.unassigned.filter((unit) => unit.completed).length;
+  return (
+    <>
+      <p className="pp-muted">
+        The managed 3MF holds every unit on these Plates: {plural(placed.length, "unit")}
+        {printed > 0 && `, ${printed} of them already printed`}. Remaining units only changes the
+        STL pack, not this file.
+      </p>
+      {off > 0 && (
+        <p className="pp-muted">
+          {plural(off, "unit")} of the accepted Plan {off === 1 ? "is" : "are"} not on a Plate:{" "}
+          {offPrinted} printed and {off - offPrinted} left to print.
+          {off > offPrinted && " The STL pack has the ones left to print."}
+        </p>
+      )}
+    </>
+  );
+}
+
+/** What became of the last Prepare Plates. It takes the focus the closed form gave up. */
+function PreparedNotice({ text }: { text: string }) {
+  const notice = useRef<HTMLDivElement>(null);
+  useEffect(() => notice.current?.focus(), [text]);
+  return (
+    <div ref={notice} role="status" tabIndex={-1} className="pp-banner">
+      <p>{text}</p>
+    </div>
+  );
+}
+
 /**
- * Managed Plates download and explicit local slicer handoff for an accepted Plan on the
- * Production tab. Never hands off automatically or launches external processes.
+ * Managed Plates on the Production tab: prepares them for an accepted Plan that has none, then
+ * offers their 3MF and an explicit local slicer handoff. Never hands off automatically, launches
+ * an external process or sends a print.
  */
 export function ManagedPlatesHandoff({ build }: { build: number }) {
   const headingId = useId();
   const platesQuery = useQuery(managedPlatesQuery(build));
+  const prepare = usePreparePlates(build, platesQuery);
+  const { data } = platesQuery;
 
   let body;
   if (platesQuery.isPending) {
     body = <p className="pp-muted">Loading managed Plates…</p>;
-  } else if (platesQuery.isError) {
-    body = (
-      <div role="alert" className="pp-banner" data-kind="error">
-        <p>Could not load managed Plates.</p>
-        <p className="pp-banner-detail">{reason(platesQuery.error)}</p>
-        <button type="button" className="pp-button" onClick={() => void platesQuery.refetch()}>
-          Retry
-        </button>
-      </div>
-    );
-  } else if (platesQuery.data.kind === "empty_plan") {
+  } else if (!data) {
+    body = null;
+  } else if (data.kind === "empty_plan") {
     body = <p className="pp-muted">Accept a Plan with included Parts to prepare managed Plates.</p>;
-  } else if (platesQuery.data.kind === "setup") {
-    body = <p className="pp-muted">No managed Plates have been saved for the accepted Plan yet.</p>;
+  } else if (data.kind === "setup") {
+    body = <PlatesSetup workspace={data} prepare={prepare} />;
   } else {
-    body = <ManagedPlatesReady build={build} workspace={platesQuery.data} />;
+    body = (
+      <>
+        {prepare.notice?.revision === data.plate_revision_id && (
+          <PreparedNotice text={prepare.notice.text} />
+        )}
+        <ManagedPlatesReady build={build} workspace={data} />
+      </>
+    );
   }
 
   return (
@@ -504,6 +622,15 @@ export function ManagedPlatesHandoff({ build }: { build: number }) {
       className="pp-managed-plates"
     >
       <h2 id={headingId}>Managed Plates</h2>
+      {platesQuery.isError && (
+        <div role="alert" className="pp-banner" data-kind="error">
+          <p>Could not load managed Plates.</p>
+          <p className="pp-banner-detail">{reason(platesQuery.error)}</p>
+          <button type="button" className="pp-button" onClick={() => void platesQuery.refetch()}>
+            Retry
+          </button>
+        </div>
+      )}
       {body}
     </section>
   );

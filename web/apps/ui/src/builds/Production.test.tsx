@@ -105,15 +105,19 @@ describe("Production tab", () => {
     expect(confirm.textContent).toContain("plate.gcode");
     expect(confirm.textContent).toContain("Micron");
     fireEvent.click(within(confirm).getByRole("button", { name: "Cancel" }));
-    // The file field is empty again, so the sheet names the file it still sends.
     sheet = await screen.findByRole("dialog", { name: "Send a file" });
-    expect(within(sheet).getByText("Chosen: plate.gcode")).toBeTruthy();
+    const picker = within(sheet).getByRole("button", { name: "Change sliced file" });
+    expect(document.getElementById(picker.getAttribute("aria-describedby")!)?.textContent).toBe(
+      "plate.gcode",
+    );
+    expect(within(sheet).getByLabelText<HTMLInputElement>("Sliced file").hidden).toBe(true);
     expect(writes(fetchMock)).toEqual([]);
     fireEvent.click(within(sheet).getByRole("button", { name: "Send" }));
     confirm = await screen.findByRole("dialog", { name: "Start this print?" });
     fireEvent.click(within(confirm).getByRole("button", { name: "Start print" }));
     await waitFor(() => expect(writes(fetchMock)).toHaveLength(2));
     const form = writes(fetchMock)[0]![1]!.body as FormData;
+    expect((form.get("file") as File).name).toBe("plate.gcode");
     expect([form.get("start"), form.get("wait_for_idle")]).toEqual(["true", "true"]);
     expect(JSON.stringify(fetchMock.mock.calls)).not.toContain("force");
   });

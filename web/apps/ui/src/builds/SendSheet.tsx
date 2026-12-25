@@ -338,18 +338,32 @@ function FileField({
   problem: string | null;
   onChange: (file: File | null) => void;
 }) {
-  const id = useId();
+  const picker = useRef<HTMLInputElement>(null);
+  const filename = useId();
   return (
-    <div className="pp-field">
-      <label htmlFor={id}>Sliced file</label>
+    <div className="pp-row-actions">
       <input
-        id={id}
+        ref={picker}
+        hidden
+        aria-label="Sliced file"
         type="file"
         accept=".gcode,.gco,.bgcode"
-        onChange={(event) => onChange(event.target.files?.[0] ?? null)}
+        onChange={(event) => {
+          onChange(event.currentTarget.files?.[0] ?? null);
+          event.currentTarget.value = "";
+        }}
       />
-      {/* The field is new after the start question, and a page cannot fill one in. */}
-      {file && <span className="pp-fact-detail">Chosen: {file.name}</span>}
+      <button
+        type="button"
+        className="pp-button"
+        aria-describedby={filename}
+        onClick={() => picker.current?.click()}
+      >
+        {file ? "Change sliced file" : "Choose sliced file"}
+      </button>
+      <span id={filename} aria-live="polite" className="pp-digest">
+        {file?.name ?? "No file chosen"}
+      </span>
       {problem && <p role="alert">{problem}</p>}
     </div>
   );

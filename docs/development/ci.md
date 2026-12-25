@@ -3,7 +3,7 @@
 A pull request, a push to `main`, and a merge group run four parts (GRE-1649):
 
 1. `actionlint` and `zizmor` in `.github/workflows/actionlint.yml`, unchanged.
-2. `rust (linux)` in `.github/workflows/rust-cross-os.yml`: `cargo fmt`, `cargo clippy -D warnings`, and `cargo nextest run` on the default build. After GRE-1646 that default is the Rust-only build. The commands pass no `--features` or `--no-default-features`. On `ubuntu-latest` (GRE-1664, GRE-2588) one part compiles the tests once, six slices run them, and fmt plus clippy run on a separate part. The required check is the aggregate, still named `rust (linux)`.
+2. `rust (linux)` in `.github/workflows/rust-cross-os.yml`: `cargo fmt`, `cargo clippy -D warnings`, and `cargo nextest run` on the default build. After GRE-1646 that default is the Rust-only build. The commands pass no `--features` or `--no-default-features`. On `ubuntu-latest` (GRE-1664, GRE-2588) one part compiles the tests once, six parts run them, and fmt plus clippy run on a separate part. The required check is the aggregate, still named `rust (linux)`.
 3. `ui` in `.github/workflows/web-ci.yml`: replacement UI lint, UI and generated Rust client tests, and a build of the replacement UI. The same workflow runs `ui-package` (non-required until A11; Node 24.21.0 with Chromium and WebKitGTK, `@print-partner/rust-client` `typecheck` and `test`, `knip`, and `@print-partner/ui` `typecheck`, `lint`, `test`, `build`, and `test:browser`), `ci-pins`, and `release-audit` on every ready PR, push and merge group.
 4. `rust image` and `rust image (arm64)` in `.github/workflows/rust-image.yml`: build `Dockerfile.rust` and run `scripts/docker-rust-smoke.py`, which includes sign-in, when image inputs change on a pull request (and on every push to `main` and merge group). `rust image` runs on `ubuntu-latest` (amd64) and `rust image (arm64)` on the native `ubuntu-24.04-arm` runner, so each architecture is built and run on its own hardware (GRE-1295).
 
@@ -42,11 +42,11 @@ When the Linux job runs on a pull request, nextest uses the affected-crate filte
 
 #### Cross-OS PR label
 
-`ci:cross-os` does not select a pull-request job. Windows and macOS compile on the nightly build and on a manual dispatch of Rust cross-OS. The older `macos`, `ci:windows` and `ci:full` labels do not select a job either. The Linux aggregate is required. Its part jobs report as `rust (linux) check` and `rust (linux) 1/6` through `rust (linux) 6/6` on a hosted runner, and `rust (linux) 1/1` on pp-local.
+`ci:cross-os` does not select a pull-request job. Windows and macOS compile on the nightly build and on a manual dispatch of Rust cross-OS. The older `macos`, `ci:windows` and `ci:full` labels do not select a job either. The Linux aggregate is required. Its part jobs report as `rust (linux) check`, `rust (linux) build` and six `rust (linux) tests` parts on a hosted runner, and `rust (linux) 1/1` on pp-local.
 
 A push to `main` runs the same parts, with nextest's filter `all()` (owner decision, 2026-11-12, GRE-1476, kept so a push does not wait on a macOS runner). A merge group runs the same Linux job, including nextest, on `ubuntu-latest` ([Merge queue](#merge-queue)). A new push to a pull request cancels that pull request's older run, and a running `main` run is never cancelled and at most one newer `main` run waits behind it (see [Superseded runs](#superseded-runs)).
 
-Hosted parts restore `Swatinem/rust-cache` with `shared-key: rust-linux`, the job id that saved the cache before the split. The `build` part saves that same key on a pull request and on `main`. `check` only restores, and the test parts do not use it. pp-local skips this cache. The Rust image jobs use the GitHub Actions cache with `mode=max`, including on pull requests: scope `dockerfile-rust` for amd64 and `dockerfile-rust-arm64` for arm64. The first image build of a new cache is cold.
+Hosted parts restore `Swatinem/rust-cache` with `shared-key: rust-linux`, the job id that saved the cache before the split. The `build` part adds `archive` to the key because it strips test binaries. It saves on a pull request and on `main`. `check` saves only on `main`. Test parts do not use this cache. pp-local skips this cache. The Rust image jobs use the GitHub Actions cache with `mode=max`, including on pull requests: scope `dockerfile-rust` for amd64 and `dockerfile-rust-arm64` for arm64. The first image build of a new cache is cold.
 
 This page covers what the jobs run and how to reproduce them. [Change a CI workflow](ci-controls.md) covers review, the actionlint and zizmor checks, action pins and required checks.
 
@@ -332,7 +332,7 @@ The Linux job and the nightly matrix use the toolchain pinned in `rust-toolchain
 
 | Check name | When it runs | Runner | What it runs |
 |------------|--------------|--------|--------------|
-| `rust (linux)` | pull request, push to `main`, merge group, when Rust inputs changed | pp-local on a push: one part (`1/1`) runs fmt, clippy and all of nextest. `ubuntu-latest` on a pull request, merge group, or hosted fallback: `check` and `build`, then six test slices. The aggregate always runs on `ubuntu-latest` | fmt, clippy, nextest, default features, `--workspace` |
+| `rust (linux)` | pull request, push to `main`, merge group, when Rust inputs changed | pp-local on a push: one part (`1/1`) runs fmt, clippy and all of nextest. `ubuntu-latest` on a pull request, merge group, or hosted fallback: `check` and `build`, then six test parts. The aggregate always runs on `ubuntu-latest` | fmt, clippy, nextest, default features, `--workspace` |
 | `rust (windows)` | nightly schedule or manual dispatch | `windows-latest` | `cargo build --locked --workspace` |
 | `rust (windows tests)` | pull request that changes its inputs, or manual dispatch | `windows-latest` | The named Windows tests in [Windows tests on pull requests](#windows-tests-on-pull-requests) |
 | `rust (macos)` | nightly schedule or manual dispatch | `macos-26` | `cargo build --locked --workspace` |
@@ -342,10 +342,10 @@ The Linux parts do not run on the nightly schedule or on a manual dispatch. See 
 
 Build caching and linking:
 
-- Hosted parts restore `Swatinem/rust-cache` with `shared-key: rust-linux`. The `build` part saves that key on a pull request and on `main`. `check` only restores, and the test parts do not compile. pp-local parts skip the action and use the container's sccache instead.
+- Hosted parts restore `Swatinem/rust-cache` with `shared-key: rust-linux`. The `build` part adds `archive` to the key and saves on a pull request and on `main`. `check` saves only on `main`. The test parts do not compile. pp-local parts skip the action and use the container's sccache instead.
 - Linux installs `mold` and links with it through `CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C link-arg=-fuse-ld=mold`. The nightly Windows and macOS builds keep their default linkers.
 - On GitHub-hosted Linux runners only, a part prints `df -h /` and deletes preinstalled toolchains it never uses (`/usr/share/dotnet`, `/usr/local/lib/android`, `/opt/ghc`, `/usr/local/.ghcup` and CodeQL in the tool cache) when fewer than 50G are free. The GRE-1649 warm run spent about two minutes on that delete while 80G were still free, and one default-feature tree fits without it. pp-local skips the step. A hosted part prints `df -h /` again after nextest.
-- The workflow sets `CARGO_PROFILE_DEV_DEBUG` and `CARGO_PROFILE_TEST_DEBUG` to `line-tables-only`.
+- The workflow uses `line-tables-only` except for the hosted archive. The archive omits debug symbols to reduce transfers. Assertions and overflow checks stay on, but stack traces from those binaries lack symbols.
 
 Each Linux part runs these steps. `check` stops after clippy. `build` skips clippy and archives the tests. `1/1` runs clippy and nextest.
 
@@ -354,10 +354,10 @@ Each Linux part runs these steps. `check` stops after clippy. `build` skips clip
 3. Install the GTK and WebKit packages and `mold`.
 4. Install Node 22.23.3 for the storage fixtures and Node 24.21.0, then build the desktop web assets and write `rust/bundle-manifest.json`. `pp-core` embeds this file at compile time.
 5. On `check` and `1/1`: `cargo clippy --workspace --all-targets --keep-going -- -D warnings`, with default features.
-6. On `build`: `cargo nextest archive --workspace`, with default features, then upload the archive with the UI build and the manifest.
+6. On `build`: `cargo nextest archive --workspace`, with the affected-package filter and default features. Upload the archive, both measured trees (`web/apps/ui/dist` and `web/dist/manifests`), and the bundle manifest.
 7. On `1/1`: `cargo nextest run --workspace --no-fail-fast --no-tests=warn -E "$NEXTEST_FILTER"`, with default features.
 
-`rust (linux) tests` downloads that archive on hosted runners and compiles nothing. Its parts, `1/6` to `6/6`, run the selected tests in even `slice` partitions. If the compile fails, these parts are skipped and `rust (linux)` fails.
+`rust (linux) tests` downloads that archive on hosted runners and compiles nothing. When scratch audits exist, one part runs just those selected audits and five `slice` partitions run the remaining selected tests. With no audits, all six parts run slices. If the compile fails, these parts are skipped and `rust (linux)` fails.
 
 The `check` part does not run nextest, so a clippy failure does not stop the tests. On `1/1`, nextest still runs when clippy fails, because its `if` does not require the clippy step. The parts do not run doctests and do not run `rust/scripts/check-clippy-limits.py`. `just ci` still runs it on Linux.
 

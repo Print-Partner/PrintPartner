@@ -283,10 +283,11 @@ class MergeGroupWorkflowTests(unittest.TestCase):
                     cache = next(step for step in parts["steps"]
                                  if step.get("uses", "").startswith("Swatinem/rust-cache@"))
                     self.assertEqual(cache["with"]["shared-key"], "rust-linux")
+                    self.assertEqual(cache["with"]["key"], "${{ matrix.part == 'build' && 'archive' || '' }}")
                     self.assertEqual(
                         cache["with"]["save-if"],
-                        "${{ (github.ref == 'refs/heads/main' || github.event_name == 'pull_request') "
-                        "&& matrix.part == 'build' }}")
+                        "${{ github.ref == 'refs/heads/main' || "
+                        "(github.event_name == 'pull_request' && matrix.part == 'build') }}")
                     self.assertNotIn("rust-linux-build", jobs)
                     self.assertNotIn("rust-linux-rebuild", jobs)
                     failed = {"github": {"event_name": "merge_group"}, "needs": {
@@ -328,9 +329,33 @@ class MergeGroupWorkflowTests(unittest.TestCase):
         archive = next(step["run"] for step in parts["steps"] if "cargo nextest archive" in step.get("run", ""))
         run = next(step["run"] for step in tests["steps"] if step.get("name") == "nextest")
         self.assertIn("--workspace --archive-file rust/target/ci/tests.tar.zst", archive)
+        upload = next(step["with"] for step in parts["steps"] if step.get("id") == "upload")
+        self.assertEqual(set(upload["path"].splitlines()), {
+            "rust/target/ci/tests.tar.zst", "rust/bundle-manifest.json",
+            "web/apps/ui/dist", "web/dist/manifests",
+        })
         self.assertIn("--archive-file rust/target/ci/tests.tar.zst", run)
         self.assertIn("--no-tests=warn", run.split())
-        self.assertIn('--partition "slice:$NEXTEST_PARTITION" -E "$NEXTEST_FILTER"', run)
+        self.assertIn('-E "$NEXTEST_FILTER"', archive)
+        for part, split, args in (
+            ("1/6", "false", ["--partition", "slice:1/6", "-E", "rdeps(=pp-api)"]),
+            ("3/5", "true", ["--partition", "slice:3/5", "-E",
+                             "(rdeps(=pp-api)) - test(/^scratch_root_is_empty_after_/)"]),
+            ("scratch", "true", ["-E", "(rdeps(=pp-api)) & test(/^scratch_root_is_empty_after_/)"]),
+        ):
+            with self.subTest(part=part), tempfile.TemporaryDirectory() as directory:
+                # Capture the arguments actually sent to nextest, including quoting.
+                shell = """cargo() { printf '%s\\n' "$@"; }
+""" + run
+                result = subprocess.run(["bash", "-euo", "pipefail", "-c", shell], env={
+                    "PATH": os.environ["PATH"], "NEXTEST_FILTER": "rdeps(=pp-api)",
+                    "NEXTEST_PARTITION": part, "SPLIT_AUDITS": split,
+                }, cwd=directory, text=True, capture_output=True, check=True)
+                self.assertEqual(result.stdout.splitlines(), [
+                    "nextest", "run", "--archive-file", "rust/target/ci/tests.tar.zst",
+                    "--extract-to", "rust", "--extract-overwrite", "--workspace-remap", "rust",
+                    "--no-fail-fast", "--no-tests=warn", *args,
+                ])
 
     def test_rust_linux_fails_unless_every_hosted_job_passed(self):
         jobs = yaml.load((ROOT / ".github/workflows/rust-cross-os.yml").read_text(),

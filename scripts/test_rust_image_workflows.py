@@ -88,9 +88,13 @@ class DependencyLayerTest(unittest.TestCase):
             rust = Path(directory) / "rust"
             shutil.copytree(ROOT / "rust", rust, ignore=shutil.ignore_patterns("target"))
             edit(rust)
-            subprocess.run([ROOT / "rust/scripts/image-deps-tree.sh", rust], check=True)
-            return {str(path.relative_to(rust)): path.read_text()
-                    for path in rust.rglob("*") if path.is_file()}
+            output = Path(directory) / "stubs"
+            source = rust / "crates/pp-core/src/lib.rs"
+            before = source.read_bytes()
+            subprocess.run([ROOT / "rust/scripts/image-deps-tree.sh", rust, output], check=True)
+            self.assertEqual(source.read_bytes(), before)
+            return {str(path.relative_to(output)): path.read_text()
+                    for path in output.rglob("*") if path.is_file()}
 
     def test_only_manifests_and_stubs_reach_the_dependency_layer(self):
         tree = self.tree()

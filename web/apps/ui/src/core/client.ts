@@ -210,6 +210,14 @@ let isEnding = false;
 export const writesStopped = () => ended || inDoubt;
 export const signOutInDoubt = () => inDoubt;
 
+/** While waiting for sign-out, a new edit would be lost without confirmation. */
+const signOutListeners = new Set<() => void>();
+export const isSigningOut = () => signingOut !== undefined;
+export function onSignOutChange(listener: () => void) {
+  signOutListeners.add(listener);
+  return () => void signOutListeners.delete(listener);
+}
+
 /** What the page says after such a sign-out, as long as it stays open. */
 export const SENDS_NOTHING =
   "This page now saves and sends nothing. To keep working here, reload it.";
@@ -237,8 +245,11 @@ export async function endSession<T>(send: () => Promise<T>): Promise<T> {
   );
   const all = Promise.all([signingOut, settled]);
   signingOut = all;
+  for (const listener of signOutListeners) listener();
   void all.then(() => {
-    if (signingOut === all) signingOut = undefined;
+    if (signingOut !== all) return;
+    signingOut = undefined;
+    for (const listener of signOutListeners) listener();
   });
   await settled;
   return answer;

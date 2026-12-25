@@ -1,9 +1,6 @@
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { createMemoryRouter } from "react-router";
+import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { App, createQueryClient } from "../App";
-import { routes } from "../routes";
-import { health, json } from "./sendQueueFake.test-utils";
+import { health, json, renderAt } from "./sendQueueFake.test-utils";
 
 const DRAFT = {
   draft_id: 9,
@@ -51,28 +48,27 @@ afterEach(() => {
 });
 
 /** The Plan tab with a Customer that was typed in, whose save the core answers with `save`. */
-async function typeCustomer(save: () => Response | Promise<Response>) {
+async function typeCustomer(
+  save: () => Response | Promise<Response>,
+  logout = () => Promise.resolve(json({ ok: true })),
+) {
   const writes: string[] = [];
   const fetchMock = vi.fn((path: string, init?: RequestInit) => {
     if (init?.method && init.method !== "GET") {
       writes.push(path);
       if (path === `${PLAN}/drafts/header`) return Promise.resolve(save());
-      return Promise.resolve(json(path === "/auth/logout" ? { ok: true } : { success: true }));
+      if (path === "/auth/logout") return logout();
+      if (path === `/settings/devices/${LAPTOP.id}`) return Promise.resolve(json({ success: true }));
+      throw new Error(`Unexpected write to ${path}`);
     }
     const found = reads[path];
     return Promise.resolve(found ? json(found) : json({ detail: "Not found" }, 404));
   });
-  vi.stubGlobal("fetch", fetchMock);
-  const router = createMemoryRouter(routes, { initialEntries: ["/builds/2/plan"] });
-  const queryClient = createQueryClient();
-  queryClient.setDefaultOptions({
-    queries: { ...queryClient.getDefaultOptions().queries, retry: false },
-  });
-  render(<App router={router} queryClient={queryClient} />);
+  const { router } = renderAt(fetchMock, "/builds/2/plan");
   const box = await screen.findByRole<HTMLInputElement>("textbox", { name: "Customer" });
-  const type = (value: string) => {
+  const type = (...values: string[]) => {
     act(() => box.focus());
-    fireEvent.change(box, { target: { value } });
+    for (const value of values) fireEvent.change(box, { target: { value } });
     fireEvent.blur(box);
   };
   type("Acme Tools");
@@ -105,35 +101,19 @@ describe("Signing out with a Plan edit that is not saved", () => {
     expect(writes.slice(1)).toEqual(["/auth/logout"]);
   });
 
-  it("names an edit whose save has no answer, and signs out without waiting for it", async () => {
-    const { router, writes } = await typeCustomer(() => new Promise(() => {}));
+  it("locks the Plan while signing out and restores it on refusal", async () => {
+    const { promise, resolve } = Promise.withResolvers<Response>();
+    const { writes, box } = await typeCustomer(refuse, () => promise);
+    await screen.findByText(/Too long/);
     press("Sign out");
-    expect(edits(asked())).toEqual(["Customer: Acme Tools"]);
     press("Sign out anyway");
-    await waitFor(() => expect(router.state.location.pathname).toBe("/login"));
-    expect(writes.slice(1)).toEqual(["/auth/logout"]);
-  });
-
-  it("says so when the save lands while it asks", async () => {
-    const saved = {
-      header: { ...HEADER, customer: "Acme Tools" },
-      header_version: 2,
-      updated_at: "2026-11-08T00:00:00.000Z",
-    };
-    let land = () => {};
-    await typeCustomer(
-      () =>
-        new Promise((answer) => {
-          const receipt = { profile_id: 2, draft_id: 9, header: saved };
-          const header = { draft_id: 9, build: HEADER, draft: saved };
-          land = () => answer(json({ receipt, header }));
-        }),
-    );
-    press("Sign out");
-    expect(edits(asked())).toEqual(["Customer: Acme Tools"]);
-    land();
-    await within(asked()).findByText("Every edit is saved now.");
-    expect(edits(asked())).toEqual([]);
+    const locked = box.readOnly;
+    resolve(json({ detail: "Refused" }, 403));
+    await screen.findByText(/Sign-out did not finish/);
+    expect(locked).toBe(true);
+    expect(box.readOnly).toBe(false);
+    expect(box.value).toBe("Acme Tools");
+    expect(writes).toEqual([`${PLAN}/drafts/header`, "/auth/logout"]);
   });
 
   it("asks nothing once the value is set back", async () => {
@@ -144,15 +124,22 @@ describe("Signing out with a Plan edit that is not saved", () => {
     await waitFor(() => expect(router.state.location.pathname).toBe("/login"));
   });
 
-  it("names it before this device is revoked, on another page", async () => {
-    const { router, writes } = await typeCustomer(() => new Promise(() => {}));
-    fireEvent.click(screen.getByRole("link", { name: "Settings" }));
-    fireEvent.click(await screen.findByRole("button", { name: "Revoke Laptop" }));
-    const dialog = screen.getByRole("dialog", { name: "Revoke this device?" });
-    expect(edits(dialog)).toEqual(["Customer: Acme Tools"]);
-    expect(writes).toHaveLength(1);
-    press("Revoke and sign out");
+  it.each([
+    ["Sign out", "/auth/logout"],
+    ["Revoke and sign out", `/settings/devices/${LAPTOP.id}`],
+  ])("%s names a retyped pending value and proceeds without waiting for it", async (action, path) => {
+    const { router, writes, type } = await typeCustomer(() => new Promise(() => {}));
+    type("Acme Tools!", "Acme Tools");
+    if (action === "Sign out") {
+      press("Sign out");
+    } else {
+      fireEvent.click(screen.getByRole("link", { name: "Settings" }));
+      fireEvent.click(await screen.findByRole("button", { name: "Revoke Laptop" }));
+    }
+    expect(writes).toEqual([`${PLAN}/drafts/header`]);
+    expect(edits(screen.getByRole("dialog"))).toEqual(["Customer: Acme Tools"]);
+    press(action === "Sign out" ? "Sign out anyway" : action);
     await waitFor(() => expect(router.state.location.pathname).toBe("/login"));
-    expect(writes.slice(1)).toEqual([`/settings/devices/${LAPTOP.id}`]);
+    expect(writes.slice(1)).toEqual([path]);
   });
 });

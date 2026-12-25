@@ -21,11 +21,19 @@ import {
   useLayoutEffect,
   useRef,
   useState,
+  useSyncExternalStore,
   type ReactNode,
   type RefObject,
 } from "react";
 import { Link, useLocation, useNavigate } from "react-router";
-import { CoreError, RedirectedRead, RedirectedWrite, signedOut } from "../core/client";
+import {
+  CoreError,
+  isSigningOut,
+  onSignOutChange,
+  RedirectedRead,
+  RedirectedWrite,
+  signedOut,
+} from "../core/client";
 import { KEEP_EDITS, keepEdits, sameWrite } from "../core/keepEdits";
 import { useModule } from "../core/modules";
 import { planScope } from "../core/planSaves";
@@ -1572,6 +1580,8 @@ function PlanBody({
     setGate(null);
   };
   const writes = useDraftWrites(id, edits, { pinDraft, recovery: sourceRef, markStale, read });
+  const signingOut = useSyncExternalStore(onSignOutChange, isSigningOut);
+  const locked = stale !== null || signingOut;
   // A draft that waits to be refreshed is read-only for that reason.
   const unsure = useIsUnsure(edits) && stale === null;
   const waits = useOverdue(unsure, UNREAD_NOTE_MS);
@@ -1606,6 +1616,7 @@ function PlanBody({
     <>
       <div className="pp-plan-status">
         <p>{draft ? DRAFT_OPEN : NO_DRAFT}</p>
+        {signingOut && <p role="status">Signing out. Plan fields are read-only.</p>}
         {accepted && (
           <p role="status">
             Accepted. The Plan is now version <span className="num">{accepted.plan_version}</span>.
@@ -1651,7 +1662,7 @@ function PlanBody({
         data={data}
         writes={writes}
         busy={busy}
-        locked={stale !== null}
+        locked={locked}
         unsure={unsure}
         edits={edits}
       />
@@ -1661,7 +1672,7 @@ function PlanBody({
           parts={draft.workspace.parts}
           data={data}
           writes={writes}
-          locked={stale !== null}
+          locked={locked}
           unsure={unsure}
           edits={edits}
         />

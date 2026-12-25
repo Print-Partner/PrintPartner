@@ -2618,15 +2618,15 @@ describe("GRE-2549 a Plan field that is not saved when the session ends", () => 
   });
 
   /** The lists of unsaved edits, each with the Build it names. */
-  const kept = async () => {
-    const said = (await screen.findByText(/^You were signed out\./)).closest("[role=alert]")!;
-    return [...said.querySelectorAll("ul")].map((list) => ({
+  const listedEdits = (container: Element) =>
+    [...container.querySelectorAll("ul")].map((list) => ({
       build: /^These edits to the Plan of (.+) were not saved/.exec(
         list.previousElementSibling!.textContent!,
       )?.[1],
       edits: [...list.children].map((li) => li.textContent),
     }));
-  };
+  const kept = async () =>
+    listedEdits((await screen.findByText(/^You were signed out\./)).closest("[role=alert]")!);
   const openLibrary = async () => {
     fireEvent.click(screen.getByRole("link", { name: "Library" }));
     await screen.findByRole("heading", { name: "Library" });
@@ -2654,13 +2654,19 @@ describe("GRE-2549 a Plan field that is not saved when the session ends", () => 
       fireEvent.blur(field("Customer"));
       await openLibrary();
     }
-    ended = true;
-    await act(() => queryClient.invalidateQueries({ queryKey: ["core"] }));
     const edits = ["Name: (blank)", "Customer: Acme Tools"];
-    expect(await kept()).toEqual([
+    const both = [
       { build: "Bracket kit", edits },
       { build: "Spool rack", edits },
-    ]);
+    ];
+    fireEvent.click(screen.getByRole("button", { name: "Sign out" }));
+    const question = screen.getByRole("dialog", { name: "Sign out?" });
+    expect(listedEdits(question)).toEqual(both);
+    fireEvent.click(within(question).getByRole("button", { name: "Cancel" }));
+    expect(writes(fetchMock)).toEqual([]);
+    ended = true;
+    await act(() => queryClient.invalidateQueries({ queryKey: ["core"] }));
+    expect(await kept()).toEqual(both);
   });
 
   it.each([
@@ -2752,6 +2758,42 @@ describe("GRE-2549 a Plan field that is not saved when the session ends", () => 
     await waitFor(() => expect(sentTo(app.fetchMock, HEADER)).toHaveLength(1));
     return { ...app, land: () => act(async () => land()) };
   };
+
+  it("updates the sign-out question when a pending save lands after retyping its value", async () => {
+    const { land, fetchMock } = await openWithSave();
+    enter(field("Customer"), "Acme Tools!");
+    enter(field("Customer"), "Acme Tools");
+    fireEvent.blur(field("Customer"));
+    fireEvent.click(screen.getByRole("button", { name: "Sign out" }));
+    expect(fetchMock.mock.calls.map(([path]) => path)).not.toContain("/auth/logout");
+    const dialog = screen.getByRole("dialog", { name: "Sign out?" });
+    expect(listedEdits(dialog)).toEqual([{ build: "Bracket kit", edits: ["Customer: Acme Tools"] }]);
+    await land();
+    await within(dialog).findByText("Every edit is saved now.");
+    expect(listedEdits(dialog)).toEqual([]);
+  });
+
+  it("keeps a retyped quantity in the sign-out question if its save fails", async () => {
+    const { promise, resolve } = Promise.withResolvers<Response>();
+    const { fetchMock } = await openPlan(() => promise);
+    const box = quantity("bracket");
+    enter(box, "7");
+    fireEvent.blur(box);
+    await waitFor(() => expect(writes(fetchMock)).toHaveLength(1));
+    enter(box, "78");
+    enter(box, "7");
+    fireEvent.blur(box);
+    fireEvent.click(screen.getByRole("button", { name: "Sign out" }));
+    const dialog = screen.getByRole("dialog", { name: "Sign out?" });
+    const expected = [{ build: "Bracket kit", edits: ["stl/bracket.stl quantity: 7"] }];
+    expect(listedEdits(dialog)).toEqual(expected);
+    resolve(problem(409, "draft_changed"));
+    await screen.findByText(/^Not saved: The draft changed/);
+    expect(listedEdits(dialog)).toEqual(expected);
+    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    expect(quantity("bracket").value).toBe("7");
+    expect(writes(fetchMock)).toHaveLength(1);
+  });
 
   it("no longer lists an edit once its save lands after all", async () => {
     const { endSession, land } = await openWithSave();

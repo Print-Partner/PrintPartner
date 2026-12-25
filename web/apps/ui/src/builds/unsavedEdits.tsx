@@ -270,12 +270,15 @@ function createUnsavedEdits() {
     clear: (field: string, isPlanRead: boolean) => {
       const edit = edits.get(field);
       if (!edit) return;
-      const isSetBack = edit.value === knownIn(field, edit);
-      const isOnItsWay = sentValues
-        .get(field)
-        ?.some(({ value, settledAt }) => value === edit.value && settledAt === undefined);
+      const pending = sentValues.get(field)?.findLast((sent) => sent.settledAt === undefined);
+      if (pending && pending.value === edit.value) {
+        // Retyping the same value needs no second save. The original answer still owns this edit.
+        const { at } = pending;
+        change((next) => next.set(field, { ...edit, at, stateAt: at, state: "sent" }));
+        return;
+      }
       // A read that began before the user typed can bring the same value and be out of date.
-      const isKnown = isSetBack || isOnItsWay || (lastRead?.at ?? 0) > edit.stateAt;
+      const isKnown = edit.value === knownIn(field, edit) || (lastRead?.at ?? 0) > edit.stateAt;
       change((next) =>
         isPlanRead && isKnown
           ? next.delete(field)

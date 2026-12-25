@@ -6,6 +6,7 @@ import { App, createQueryClient } from "../App";
 import { endRequests } from "../core/client";
 import { signedInHealth } from "../core/health.test-utils";
 import { redirectServers } from "../core/redirectServers.test-utils";
+import { json } from "../core/response.test-utils";
 import { OFFLINE_REASON } from "../frame/connection";
 import { routes } from "../routes";
 
@@ -22,9 +23,6 @@ const OWNER = {
   is_admin: true,
   hasPassword: true,
 };
-const json = (body: unknown, status = 200) =>
-  new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
-
 // Farm and Spoolman are off: the tab must not need either.
 const HEALTH = signedInHealth([
   { module: "farm", state: "off", reason: "default_off" },

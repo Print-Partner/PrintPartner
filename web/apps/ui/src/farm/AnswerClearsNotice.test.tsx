@@ -4,18 +4,14 @@ import type {
   FilamentShortfalls,
   ProfileSummary,
 } from "@print-partner/rust-client";
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { createMemoryRouter } from "react-router";
+import { cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { App, createQueryClient } from "../App";
+import { mountApp } from "../App.test-utils";
 import { signedInHealth } from "../core/health.test-utils";
-import { routes } from "../routes";
+import { json } from "../core/response.test-utils";
 
 // GRE-1757: an `unknown` deduction answered on the Farm log clears the Build Overview's
 // Filament notice. The rows match the Rust-only walk in the PR: Build 2, spool 7, 20 g.
-const json = (body: unknown, status = 200) =>
-  new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
-
 const health = signedInHealth([
   { module: "farm", state: "on" },
   { module: "spoolman", state: "on" },
@@ -128,13 +124,7 @@ function core() {
 /** Opens the app at `path` with a new cache, as a full page load does. */
 function load(fetchMock: ReturnType<typeof core>["fetchMock"], path: string) {
   vi.stubGlobal("fetch", fetchMock);
-  const router = createMemoryRouter(routes, { initialEntries: [path] });
-  const queryClient = createQueryClient();
-  queryClient.setDefaultOptions({
-    queries: { ...queryClient.getDefaultOptions().queries, retryDelay: 0 },
-  });
-  render(<App router={router} queryClient={queryClient} />);
-  return router;
+  return mountApp(path, { queries: { retryDelay: 0 } }).router;
 }
 
 const filament = () => screen.getByRole("region", { name: "Filament" });

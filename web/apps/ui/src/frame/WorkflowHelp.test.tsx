@@ -1,13 +1,9 @@
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { createMemoryRouter } from "react-router";
+import { cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { App, createQueryClient } from "../App";
+import { mountApp } from "../App.test-utils";
 import { signedInHealth } from "../core/health.test-utils";
-import { routes } from "../routes";
+import { json } from "../core/response.test-utils";
 import { CHECKOFF_KEY_SUMMARY, PLAN_HELP, WORKFLOW_TOPICS, type WorkflowTopicId } from "./workflowHelp";
-
-const json = (body: unknown, status = 200) =>
-  new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
 
 const HEALTH = signedInHealth([
   { module: "farm", state: "on" },
@@ -25,12 +21,7 @@ function renderRoute(path: string, extra: Record<string, unknown> = {}) {
     return Promise.resolve(json({}));
   });
   vi.stubGlobal("fetch", requests);
-  const router = createMemoryRouter(routes, { initialEntries: [path] });
-  const queryClient = createQueryClient();
-  queryClient.setDefaultOptions({
-    queries: { ...queryClient.getDefaultOptions().queries, retry: false },
-  });
-  render(<App router={router} queryClient={queryClient} />);
+  mountApp(path, { queries: { retry: false } });
   return { requests };
 }
 

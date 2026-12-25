@@ -1,15 +1,11 @@
 import type { FarmPrinterList, Health, MatchSuggestionList } from "@print-partner/rust-client";
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { createMemoryRouter } from "react-router";
+import { cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { App, createQueryClient } from "../App";
-import { routes } from "../routes";
+import { mountApp } from "../App.test-utils";
+import { json } from "../core/response.test-utils";
 
 type Suggestion = MatchSuggestionList["suggestions"][number];
 type Printer = FarmPrinterList["printers"][number];
-
-const json = (body: unknown, status = 200) =>
-  new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
 
 const suggestion = (
   id: string,
@@ -152,9 +148,7 @@ function fakeCore({ farm = "on" as "on" | "off", claimed = new Set<string>() } =
 
 function renderMatch(core: ReturnType<typeof fakeCore>) {
   vi.stubGlobal("fetch", core.fetchMock);
-  const router = createMemoryRouter(routes, { initialEntries: ["/farm/match"] });
-  render(<App router={router} queryClient={createQueryClient()} />);
-  return router;
+  return mountApp("/farm/match").router;
 }
 
 const group = (name: RegExp) => screen.getByRole("region", { name });

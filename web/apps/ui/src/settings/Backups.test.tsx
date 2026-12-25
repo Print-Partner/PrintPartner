@@ -6,14 +6,13 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest
 import { App, createQueryClient } from "../App";
 import { endRequests, fetchCore, reportUnauthorized } from "../core/client";
 import { signedInHealth } from "../core/health.test-utils";
+import { json } from "../core/response.test-utils";
 import { clickAt, newPlace } from "../frame/clickAt.test-utils";
 import { routes } from "../routes";
 import { typeOnPage } from "../frame/typedText.test-utils";
 import { LOST_RESTORE, SIGNED_OUT_RESTORE } from "./BackupsSection";
 import { forgetRestore } from "./restoreOutcome";
 
-const json = (body: unknown, status = 200) =>
-  new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
 /** The core's own problem document, as `pp-api` sends it. */
 const problem = (status: number, detail: string, extra: Record<string, unknown> = {}) =>
   new Response(

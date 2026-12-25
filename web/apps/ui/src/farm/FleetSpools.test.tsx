@@ -5,6 +5,7 @@ import axe from "axe-core";
 import { createMemoryRouter, MemoryRouter } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { App, createQueryClient } from "../App";
+import { json } from "../core/response.test-utils";
 import { fleetSpool, SPOOL_ID, SPOOLS_OFF, spoolsReady } from "../core/spools.test-utils";
 import { ConnectionOverride, OFFLINE_REASON } from "../frame/connection";
 import { routes } from "../routes";
@@ -12,9 +13,6 @@ import { LoadedSlotsPicker } from "./LoadedSlotsPicker";
 
 type FarmPrinter = FarmPrinterList["printers"][number];
 type Slot = FarmPrinter["loaded_filaments"][number];
-
-const json = (body: unknown, status = 200) =>
-  new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
 
 const HEALTH: Health = {
   ok: true,

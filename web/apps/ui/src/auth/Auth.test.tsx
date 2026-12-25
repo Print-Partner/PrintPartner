@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { App, createQueryClient } from "../App";
 import { fetchCore } from "../core/client";
 import { redirectServers } from "../core/redirectServers.test-utils";
+import { json } from "../core/response.test-utils";
 import { routes } from "../routes";
 import {
   BUSY,
@@ -25,8 +26,6 @@ import { nextPath } from "./next";
 const loaded = vi.hoisted(() => vi.fn<(address: string) => void>());
 vi.mock("../frame/leave", () => ({ leaveTo: loaded }));
 
-const json = (body: unknown, status = 200) =>
-  new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
 const problem = (status: number, detail: string) => json({ detail }, status);
 const user = {
   user_id: "user-1",

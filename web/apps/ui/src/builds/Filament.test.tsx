@@ -3,21 +3,17 @@ import type {
   FilamentShortfalls,
   ProfileSummary,
 } from "@print-partner/rust-client";
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { createMemoryRouter } from "react-router";
+import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { App, createQueryClient } from "../App";
+import { mountApp } from "../App.test-utils";
 import { signedInHealth } from "../core/health.test-utils";
+import { json } from "../core/response.test-utils";
 import { OFFLINE_REASON } from "../frame/connection";
-import { routes } from "../routes";
 import { skippedText } from "./FilamentDeductions";
 import { neededText, stockText } from "./FilamentSection";
 
 // A scripted core. The rows match rust/crates/pp-core/tests/filament_shortfalls_http.rs,
 // which builds the same Build from fixtures/integrations/spoolman.
-const json = (body: unknown, status = 200) =>
-  new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
-
 const BUILD: ProfileSummary = {
   id: 1,
   name: "Synthetic Build 01",
@@ -89,12 +85,7 @@ function core(
 
 function renderOverview(fetchImpl: (path: string, init?: RequestInit) => Promise<Response>) {
   vi.stubGlobal("fetch", fetchImpl);
-  const router = createMemoryRouter(routes, { initialEntries: ["/builds/1"] });
-  const queryClient = createQueryClient();
-  queryClient.setDefaultOptions({
-    queries: { ...queryClient.getDefaultOptions().queries, retryDelay: 0 },
-  });
-  render(<App router={router} queryClient={queryClient} />);
+  mountApp("/builds/1", { queries: { retryDelay: 0 } });
 }
 
 const section = () => screen.getByRole("region", { name: "Filament" });

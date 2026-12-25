@@ -1,11 +1,9 @@
 import type { Proposal } from "@print-partner/rust-client";
 import { onlineManager } from "@tanstack/react-query";
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { createMemoryRouter } from "react-router";
+import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
-import { App, createQueryClient } from "../App";
+import { mountApp } from "../App.test-utils";
 import { build, overviewOf } from "../core/overview.test-utils";
-import { routes } from "../routes";
 
 const proposal: Proposal = {
   id: "draft-review",
@@ -42,12 +40,7 @@ it("shows the proposal source, expiry and dependencies, then reloads after apply
     return reply({});
   });
   vi.stubGlobal("fetch", fetchMock);
-  render(
-    <App
-      router={createMemoryRouter(routes, { initialEntries: ["/apply"] })}
-      queryClient={createQueryClient()}
-    />,
-  );
+  mountApp("/apply");
   const main = within(await screen.findByRole("main"));
   const expired = (await main.findByRole("heading", { name: "Expired proposal" })).closest("li")!;
   expect(within(expired).getByText("Expired")).toBeTruthy();
@@ -79,12 +72,7 @@ it("applies at once while the browser reports no network, and sends nothing on r
   const applied = () => fetchMock.mock.calls.filter(([path]) => path.endsWith("/apply")).length;
   try {
     onlineManager.setOnline(false);
-    render(
-      <App
-        router={createMemoryRouter(routes, { initialEntries: ["/apply"] })}
-        queryClient={createQueryClient()}
-      />,
-    );
+    mountApp("/apply");
     const main = within(await screen.findByRole("main"));
     const apply = await main.findByRole<HTMLButtonElement>("button", { name: "Apply" });
     await waitFor(() => expect(apply.disabled).toBe(false));
@@ -107,8 +95,7 @@ it("shows the Build's new next action when its first read started before the App
     return new Promise((done) => (land = () => done(Response.json("applied"))));
   });
   vi.stubGlobal("fetch", overview.fetchMock);
-  const router = createMemoryRouter(routes, { initialEntries: ["/apply"] });
-  render(<App router={router} queryClient={createQueryClient()} />);
+  const { router } = mountApp("/apply");
   const apply = await screen.findByRole<HTMLButtonElement>("button", { name: "Apply" });
   await waitFor(() => expect(apply.disabled).toBe(false));
   fireEvent.click(apply);
@@ -142,8 +129,7 @@ it("shows the Build that an Apply creates when the first read of Builds started 
       return created ? answer : new Promise((done) => old.push(() => done(answer)));
     }),
   );
-  const router = createMemoryRouter(routes, { initialEntries: ["/apply"] });
-  render(<App router={router} queryClient={createQueryClient()} />);
+  const { router } = mountApp("/apply");
   const apply = await screen.findByRole<HTMLButtonElement>("button", { name: "Apply" });
   await waitFor(() => expect(apply.disabled).toBe(false));
   fireEvent.click(apply);

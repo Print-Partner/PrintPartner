@@ -4,10 +4,8 @@ import { createMemoryRouter } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { App, createQueryClient } from "../App";
 import { signedInHealth } from "../core/health.test-utils";
+import { json } from "../core/response.test-utils";
 import { routes } from "../routes";
-
-const json = (body: unknown, status = 200) =>
-  new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
 
 const health = signedInHealth([]);
 

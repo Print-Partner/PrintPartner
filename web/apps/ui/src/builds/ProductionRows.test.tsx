@@ -1,13 +1,13 @@
 import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { redirectServers } from "../core/redirectServers.test-utils";
+import { json } from "../core/response.test-utils";
 import type { QueuedSend } from "../core/sendQueue";
 import { typeOnPage } from "../frame/typedText.test-utils";
 import {
   BED,
   fakeCore,
   item,
-  json,
   printer,
   problem,
   READY,

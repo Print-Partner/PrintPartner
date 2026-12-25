@@ -3,6 +3,7 @@ import { use } from "react";
 import { createMemoryRouter } from "react-router";
 import { afterEach, expect, it, vi } from "vitest";
 import { App, createQueryClient } from "../App";
+import { json } from "../core/response.test-utils";
 import { routes } from "../routes";
 
 // Today stays unrendered until `todayReady` resolves, so the route change to Today is
@@ -15,9 +16,6 @@ vi.mock("../today/TodayScreen", () => ({
     return <h1>Today</h1>;
   },
 }));
-
-const json = (body: unknown, status = 200) =>
-  new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
 
 afterEach(() => {
   cleanup();

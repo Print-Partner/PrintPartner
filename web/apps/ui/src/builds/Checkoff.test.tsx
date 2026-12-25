@@ -467,6 +467,28 @@ describe("CHK-03 in-flight and stale writes", () => {
     expect(posts(fetchMock)).toHaveLength(1);
   });
 
+  it("never sends a waiting burst after a sign-out whose answer was cut off", async () => {
+    const fetchMock = core((path, init) =>
+      path === "/auth/logout"
+        ? new Response('{"ok":', { status: 200 })
+        : reads(units, () => Promise.reject(new TypeError("Failed to fetch")))(path, init),
+    );
+    renderAt(fetchMock, 80);
+    await screen.findByRole("group", { name: /^bracket\.stl/ });
+    fireEvent.click(box("bracket.stl", 2));
+    fireEvent.click(screen.getByRole("button", { name: "Record 1 picked unit" }));
+    const sent = () =>
+      fetchMock.mock.calls.filter(([, init]) => init?.method === "POST").map(([path]) => path);
+    await waitFor(() => expect(sent()).toHaveLength(1));
+    fireEvent.click(screen.getByRole("button", { name: "Sign out" }));
+    expect(await screen.findByText(/^Sign-out did not finish\. Try again\./)).toBeTruthy();
+    const failed = await screen.findByText("Could not record the burst.");
+    expect(failed.closest("[role=alert]")!.textContent).toContain("Failed to fetch");
+    expect(screen.getByText(/may have landed/)).toBeTruthy();
+    await act(() => new Promise((settled) => setTimeout(settled, 200)));
+    expect(sent()).toEqual(["/api/v2/plans/2/checkoff/bursts", "/auth/logout"]);
+  });
+
   it("asks for a look at the units, not a Retry, when the session ended with a burst", async () => {
     const fetchMock = core(reads(units, () => json({ detail: "refused" }, 401)));
     renderAt(fetchMock);

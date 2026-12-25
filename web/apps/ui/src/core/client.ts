@@ -170,6 +170,9 @@ type UnauthorizedAnswer = Unauthorized & { account: boolean; isPublic: boolean }
  */
 export const signedOut = (error: unknown): error is CoreError =>
   error instanceof CoreError && error.status === 401;
+/** A request this page refused itself (`refuseEnded`). */
+export const notSent = (error: unknown): error is CoreError =>
+  error instanceof CoreError && !error.sent;
 /** A sent request that got such a refusal, so a write may have landed. */
 export const sentSignedOut = (error: unknown) => signedOut(error) && error.sent;
 
@@ -193,8 +196,53 @@ let ended = false;
  */
 export const endRequests = (now: boolean) => {
   ended = now;
+  inDoubt = false;
 };
 export const requestsEnded = () => ended;
+
+/** Set while the core may have ended the session, but its answer to that was lost. */
+let inDoubt = false;
+/** Settles once every sign-out that is on its way has its answer, or has lost it. */
+let signingOut: Promise<unknown> | undefined;
+/** True while `endSession` starts its own request, which waits for no other one. */
+let isEnding = false;
+/** True when this page sends no more writes: its session ended, or may have. */
+export const writesStopped = () => ended || inDoubt;
+export const signOutInDoubt = () => inDoubt;
+
+/** What the page says after such a sign-out, as long as it stays open. */
+export const SENDS_NOTHING =
+  "This page now saves and sends nothing. To keep working here, reload it.";
+
+/**
+ * Sends what ends this page's session: **Sign out**, or revoking this device. Writes wait for its
+ * answer. A lost answer does not say whether the session ended, and the user can sign in from
+ * another tab next, so this page then sends no write until it is loaded afresh. Reads still go
+ * out: the first 401 to one tells that the session did end. The sign-out can be sent again, but a
+ * refusal of that one says nothing about the first, so the doubt stays.
+ */
+export async function endSession<T>(send: () => Promise<T>): Promise<T> {
+  isEnding = true;
+  let answer: Promise<T>;
+  try {
+    answer = send();
+  } finally {
+    isEnding = false;
+  }
+  const settled = answer.then(
+    () => endRequests(true),
+    (error: unknown) => {
+      if (!ended && !(error instanceof CoreError && error.status < 500)) inDoubt = true;
+    },
+  );
+  const all = Promise.all([signingOut, settled]);
+  signingOut = all;
+  void all.then(() => {
+    if (signingOut === all) signingOut = undefined;
+  });
+  await settled;
+  return answer;
+}
 
 /** What takes a password or a code. */
 const ACCOUNT: ReadonlySet<string> = new Set([
@@ -211,9 +259,15 @@ const PUBLIC: ReadonlySet<string> = new Set([...ACCOUNT, "/health", "/auth/statu
  * Refuses a request once the page's session ended: a definite refusal, unlike a lost answer. It
  * speaks of this try only, since one before it can have landed.
  */
-export function refuseEnded(path: string) {
-  if (!ended || PUBLIC.has(path)) return;
-  const error = new CoreError(401, path, "You were signed out, so this try was not sent.");
+export function refuseEnded(path: string, write = false) {
+  if (!(ended || (write && inDoubt)) || PUBLIC.has(path)) return;
+  const error = ended
+    ? new CoreError(401, path, "You were signed out, so this try was not sent.")
+    : new CoreError(
+        0,
+        path,
+        "Sign-out did not finish, so this try was not sent. Reload the page to go on.",
+      );
   error.problem = true;
   error.sent = false;
   throw error;
@@ -268,7 +322,10 @@ export async function fetchCore(
   const method = (init?.method ?? "GET").toUpperCase();
   const write = method !== "GET" && method !== "HEAD";
   const manual = write || options?.rejectRedirect === true;
-  refuseEnded(path);
+  // Read before anything is awaited, as `endSession` sets it only while it calls this.
+  const isHeld = write && !options?.asks && !isEnding;
+  while (isHeld && signingOut) await signingOut;
+  refuseEnded(path, isHeld);
   // A followed 307 or 308 sends the write again to the Location.
   const sent: RequestInit = { ...init, credentials: "same-origin" };
   if (manual) sent.redirect = "manual";

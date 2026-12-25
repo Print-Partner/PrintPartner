@@ -199,7 +199,13 @@ policy; see [Content security policy](../../../docs/network-sharing.md#content-s
 - **Sign out** is in the header. It calls `/auth/logout`, drops cached reads and
   replaces the page with `/login`; Back loads the page before afresh, which asks for sign-in
   again. If sign-out
-  does not finish, the header says so and the page stays.
+  does not finish, the header says so and the page stays. Writes wait for the answer to a sign-out,
+  and to revoking this device (`endSession` in `src/core/client.ts`). If that answer is lost or cut
+  off, or is a 5xx, the session may have ended and the user can sign in from another tab. The page
+  then sends no write until it is loaded afresh, says so, and still offers the sign-out again; going
+  to another page loads that afresh. A refusal of that second sign-out does not end the doubt. Reads,
+  and requests that change nothing such as the send preview, go on, so a 401 to one opens sign-in as
+  always.
 
 ## Builds
 

@@ -514,9 +514,9 @@ quick taps on or just beside a row's Send now, also when the row moves or change
 in between, or a press held while the row changes or the page scrolls, must not send the file to another printer or
 remove a file. `signed-out` also runs in Chromium: a Plan the user
 typed on stays open when the session ends, and leaving it loads sign-in as a new
-document, so a save that still waited is never sent. `phone-tables` opens the Builds list, both Sources tables and a
-Plan's Parts at 390 and 320 px: each row must be one card, every value named and no word broken that fits on its line.
-`all.mjs`
+document, so a save that still waited is never sent. `phone-tables` opens the Builds list, both Sources tables, a
+Plan's Parts, a Build's History and sends, the Farm log and the Filament deductions at 390 and 320 px: each row must
+be one card, every value named and no word broken that fits on its line. `all.mjs`
 lists its checks by name, so add a new `*.browser.mjs` file there. Under `xvfb-run` the harness reads the
 script's stderr on its own descriptor, because `xvfb-run` merges stderr into
 stdout. A missing engine prints `SKIP <engine>`. `test/browser/all.mjs` runs

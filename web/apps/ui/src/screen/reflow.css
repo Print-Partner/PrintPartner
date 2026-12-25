@@ -130,3 +130,10 @@
     height: 4px;
   }
 }
+
+/* A phone with 200% text has no room for the time beside the name. */
+@media (max-width: 20em) {
+  .pp-reflow-strip li {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

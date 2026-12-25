@@ -97,12 +97,12 @@ function LogTable({
       <tbody>
         {entries.map((entry) => (
           <tr key={entry.id} data-entry={entry.id} tabIndex={-1}>
-            <td>{dateText(entry.at)}</td>
+            <td data-label="When">{dateText(entry.at)}</td>
             <th scope="row">
               {KIND_WORDS[entry.kind]}
               <span className="pp-fact-detail">{entry.summary}</span>
             </th>
-            <td>
+            <td data-label={entry.build_ids.length > 0 ? "Builds" : undefined}>
               {entry.build_ids.map((build, index) => (
                 <span key={build}>
                   {index > 0 && ", "}
@@ -112,7 +112,9 @@ function LogTable({
                 </span>
               ))}
             </td>
-            <td>{entry.printer_ids.map(name).join(", ")}</td>
+            <td data-label={entry.printer_ids.length > 0 ? "Printers" : undefined}>
+              {entry.printer_ids.map(name).join(", ")}
+            </td>
             <td>
               <UndoCell entry={entry} onUndo={onUndo} />
             </td>

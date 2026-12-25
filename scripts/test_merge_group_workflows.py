@@ -376,6 +376,24 @@ class MergeGroupWorkflowTests(unittest.TestCase):
         self.assertEqual(reader, {"shared-key": writer["shared-key"],
                                   "workspaces": writer["workspaces"], "save-if": "false"})
 
+    def test_windows_measures_the_ui_without_building_it_twice(self):
+        jobs = yaml.load((ROOT / ".github/workflows/rust-cross-os.yml").read_text(),
+                         Loader=yaml.BaseLoader)["jobs"]
+        step, = [s for s in jobs["rust-windows-tests"]["steps"]
+                 if "build-desktop-manifest.py" in s.get("run", "")]
+        # Record the commands as Git Bash runs them. The manifest generator
+        # builds the UI when npm links the workspace and its Rust client.
+        commands = subprocess.run(
+            ["bash", "-c", 'npm() { echo "npm $*"; }\npython3() { echo "$VITE_PRINT_PARTNER_DESKTOP $*"; }\n'
+             + step["run"]], check=True, text=True, capture_output=True,
+            env={**os.environ, **step["env"], "GITHUB_SHA": "a" * 40},
+        )
+        self.assertEqual(commands.stdout.splitlines(), [
+            "npm --prefix web ci --workspace @print-partner/ui",
+            "1 rust/scripts/build-desktop-manifest.py --web web --output rust/bundle-manifest.json --commit "
+            + "a" * 40,
+        ])
+
     def test_nightly_builds_do_not_use_the_cross_os_label(self):
         rust = (ROOT / ".github/workflows/rust-cross-os.yml").read_text()
         self.assertNotIn("ci:cross-os", rust)

@@ -320,8 +320,8 @@ jobs:
           MANIFEST_PYTHON: python3
         run: |
           set -euo pipefail
-          npm --prefix web ci
-          npm --prefix web run build
+          # The manifest generator builds the UI with its linked Rust client.
+          npm --prefix web ci --workspace @print-partner/ui
           "$MANIFEST_PYTHON" rust/scripts/build-desktop-manifest.py --web web --output rust/bundle-manifest.json --commit "$GITHUB_SHA"
       - name: Run the named Windows tests
         run: |

@@ -3,13 +3,24 @@ name: Desktop Windows
 on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review, converted_to_draft]
+  # Saves the dependency cache that pull requests restore. A cache saved on a pull
+  # request is readable only there, so without this every new one compiles from nothing.
+  # These are the inputs of rust-cache's key, plus this file.
+  push:
+    branches: [main]
+    paths:
+      - rust/Cargo.lock
+      - rust/**/Cargo.toml
+      - rust/.cargo/**
+      - rust-toolchain.toml
+      - .github/workflows/desktop-windows.yml
 
 permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name == 'pull_request' && 'pr' || github.event_name == 'push' && github.ref == 'refs/heads/main' && github.run_attempt == '1' && 'main' || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   changes:
@@ -54,6 +65,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: rust -> target
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       # No setup-node, npm or UI build: the compile-only manifest needs only Python.
       - name: Generate the compile-only manifest
         run: |

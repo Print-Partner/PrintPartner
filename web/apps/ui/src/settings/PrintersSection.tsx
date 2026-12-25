@@ -517,12 +517,14 @@ function PrinterRow({ printer, missingCredentials, offline, onOpen }: {
             {missingCredentials}
           </span>
         )}
-        <button type="button" className="pp-button" aria-disabled={offline || undefined} onClick={() => onOpen({ edit: printer })}>
-          Edit {printer.name}
-        </button>
-        <button type="button" className="pp-button" aria-disabled={offline || undefined} onClick={() => onOpen({ remove: printer })}>
-          Delete {printer.name}
-        </button>
+        <div className="pp-row-actions">
+          <button type="button" className="pp-button" aria-disabled={offline || undefined} onClick={() => onOpen({ edit: printer })}>
+            Edit {printer.name}
+          </button>
+          <button type="button" className="pp-button" aria-disabled={offline || undefined} onClick={() => onOpen({ remove: printer })}>
+            Delete {printer.name}
+          </button>
+        </div>
       </dd>
     </div>
   );

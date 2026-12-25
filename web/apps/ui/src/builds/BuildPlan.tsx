@@ -1002,6 +1002,17 @@ function List({ items, none }: { items: string[]; none: string }) {
   );
 }
 
+/**
+ * What changes on the Parts. A typed quantity changes two fields, the one typed and the one that
+ * counts, and only the second is shown when it changes: a typed quantity can be none.
+ */
+function partChanges(fields: PreviewChanges["fields"]) {
+  const counted = new Set(
+    fields.filter((c) => c.field === "quantity_effective").map((c) => c.draft_part_id),
+  );
+  return fields.filter((c) => c.field !== "quantity_override" || !counted.has(c.draft_part_id));
+}
+
 /** Everything Accept would change, in the order the user checks it. */
 function Changes({ changes }: { changes: PreviewChanges }) {
   const units = changes.required_units;
@@ -1033,7 +1044,7 @@ function Changes({ changes }: { changes: PreviewChanges }) {
         <List
           none="No Part changes."
           items={[
-            ...changes.fields.map(
+            ...partChanges(changes.fields).map(
               (c) =>
                 `${c.filename}: ${fieldName(c.field)} ${valueText(c.old)} to ${valueText(c.new)}`,
             ),

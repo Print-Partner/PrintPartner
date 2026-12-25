@@ -105,7 +105,9 @@ describe("Production tab", () => {
     expect(confirm.textContent).toContain("plate.gcode");
     expect(confirm.textContent).toContain("Micron");
     fireEvent.click(within(confirm).getByRole("button", { name: "Cancel" }));
+    // The file field is empty again, so the sheet names the file it still sends.
     sheet = await screen.findByRole("dialog", { name: "Send a file" });
+    expect(within(sheet).getByText("Chosen: plate.gcode")).toBeTruthy();
     expect(writes(fetchMock)).toEqual([]);
     fireEvent.click(within(sheet).getByRole("button", { name: "Send" }));
     confirm = await screen.findByRole("dialog", { name: "Start this print?" });

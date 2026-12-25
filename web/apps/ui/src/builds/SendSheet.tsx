@@ -329,6 +329,32 @@ function UnitsField({
   );
 }
 
+function FileField({
+  file,
+  problem,
+  onChange,
+}: {
+  file: File | null;
+  problem: string | null;
+  onChange: (file: File | null) => void;
+}) {
+  const id = useId();
+  return (
+    <div className="pp-field">
+      <label htmlFor={id}>Sliced file</label>
+      <input
+        id={id}
+        type="file"
+        accept=".gcode,.gco,.bgcode"
+        onChange={(event) => onChange(event.target.files?.[0] ?? null)}
+      />
+      {/* The field is new after the start question, and a page cannot fill one in. */}
+      {file && <span className="pp-fact-detail">Chosen: {file.name}</span>}
+      {problem && <p role="alert">{problem}</p>}
+    </div>
+  );
+}
+
 /**
  * "Send a file": choose a sliced file, a printer and upload-only or upload-and-start. Taking the
  * sheet away before Add answers, by any way to close it or by leaving the screen, cancels the
@@ -366,7 +392,7 @@ export function SendSheet({
     if (step !== "adding") endPress();
   }, [step]);
   const [problem, setProblem] = useState<{ file: string; why: string } | null>(null);
-  const ids = { file: useId(), printer: useId() };
+  const printerFieldId = useId();
   const offline = useConnection() === "offline";
 
   const printer = printers.data?.printers.filter(sendable).find((p) => p.id === printerId);
@@ -438,19 +464,10 @@ export function SendSheet({
   }
   return (
     <DetailSheet title="Send a file" onClose={close} stops={step === "adding"}>
-      <div className="pp-field">
-        <label htmlFor={ids.file}>Sliced file</label>
-        <input
-          id={ids.file}
-          type="file"
-          accept=".gcode,.gco,.bgcode"
-          onChange={(event) => setFile(event.target.files?.[0] ?? null)}
-        />
-        {fileProblem && <p role="alert">{fileProblem}</p>}
-      </div>
+      <FileField file={file} problem={fileProblem} onChange={setFile} />
       {sliced && <UnitsField preview={preview} linked={linked} />}
       <PrinterField
-        id={ids.printer}
+        id={printerFieldId}
         printers={printers}
         printerId={printerId}
         onChange={setPrinterId}

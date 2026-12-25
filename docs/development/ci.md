@@ -123,6 +123,7 @@ runs `npm run typecheck -w @print-partner/rust-client`,
 `npm run lint:dead` (`knip`), then runs `typecheck`, `lint`, `test`, `build`,
 and `dbus-run-session -- xvfb-run -a -s '-screen 0 1280x1024x24' npm run test:browser --workspace @print-partner/ui`.
 The local `ui-package` step of `just ci` runs `@print-partner/ui` `lint`, `test`, `build`, and `test:browser`.
+It skips its own build when `web-assets` has already passed in [the same run](#replacement-ui-package).
 
 The `web` kind remains in `scripts/ci-path-filter.py` so its tests stay, and no
 job calls it. It covers non-Markdown files under `web/`, `scripts/`, `fixtures/`,
@@ -378,6 +379,11 @@ PP_SCHEMA_PARITY_NODE=/path/to/node-v22.23.3 just ci
 
 It runs the steps below in the order that `just ci --list` prints and continues after ordinary step failures. An artifact-freshness failure is an exception: it stops the run before nextest, and later steps are not run or listed. The summary prints `PASS`, `FAIL` or `SKIP` for each completed or skipped step and exits 1 if any step failed. To see the step ids, use `just ci --list`. To select steps, use `just ci --only fmt,clippy` or `just ci --skip nextest`.
 
+`web-assets` installs the web dependencies, checks that the UI and Rust client
+workspaces are present, then runs the desktop manifest generator. The generator
+typechecks and builds the UI before it measures the files. A partial install
+fails this step even if a previous run left a build on disk.
+
 Runtime nextest needs matching web builds and `rust/bundle-manifest.json`. Selecting
 `nextest`, or `--fast --only nextest-affected`, also runs `web-assets`
 first, even with `--only`. This applies to `pp-check iter` too: it calls this script.
@@ -416,8 +422,8 @@ If `sccache` is on `PATH`, or at `/opt/agent-fleet/bin/sccache`, both the full a
 | `historical-schema` | `rust/scripts/fetch-historical-schema-commits.sh`, which fetches the pinned commits that the pp-storage tests archive. It runs before nextest. | `rust (linux)` (required) |
 | `fmt` | Step 4 of the OS jobs, with the Linux `--workspace` scope | `rust (linux)` (required) |
 | `rust-deps` | Scanner negative controls and `cargo machete rust`, pinned to 0.9.2 | `cargo-machete` in `rust-deps-weekly.yml` |
-| `web-assets` | Desktop web build and `rust/bundle-manifest.json` | `rust (linux)` (required) |
-| `ui-package` | `lint`, `test`, `build` and `test:browser` for `@print-partner/ui`, on Node 24.21.0. Vitest fails the step when it finds no tests. `test:browser` exits 77 for a missing browser engine, which the step reports as SKIP. | `ui-package` (and `ui` for lint, tests and build) in `web-ci.yml` |
+| `web-assets` | Install dependencies, typecheck and build the UI, and write `rust/bundle-manifest.json`. | `rust (linux)` (required) |
+| `ui-package` | Lint, run Vitest and check the UI in browsers on Node 24.21.0. Build before browser tests if `web-assets` did not pass in this run. Vitest fails on zero tests. Exit 77 from `test:browser` means a browser engine is missing and the step reports SKIP. | `ui-package` (and `ui` for lint, tests and build) in `web-ci.yml` |
 | `workaround-ratchet` | `scripts/workaround-ratchet.mjs` and its tests, which cap `TODO`, `eslint-disable` and Rust `#[allow]` markers, on Node 22.23.3. It runs after `web-assets`, which installs its parser. | None. Local only. |
 | `duplication` | jscpd negative controls and the five-area duplicated-token baseline, on Node 22.23.3 | None. Local only; there is no hosted duplication job. |
 | `clippy`, `nextest` | Clippy and nextest on the default build, with the Linux `--workspace` scope | `rust (linux)` (required) |
@@ -479,10 +485,15 @@ Two parts need `gh` and change with every CI run, so each prints a "sample taken
 
 ## Replacement UI package
 
-`web/apps/ui` (`@print-partner/ui`) is checked by the local `ui-package` step:
+Run `just ci --only web-assets,ui-package` to install dependencies and check
+`web/apps/ui`. The browser tests serve the files that `web-assets` measured.
+The independent freshness check before nextest still runs when nextest is selected.
+
+With dependencies installed, `just ci --only ui-package` runs these commands.
+The build includes the typecheck. The same commands run if `web-assets` failed
+or was skipped. A failed step still fails the overall run.
 
 ```sh
-npm --prefix web run typecheck --workspace @print-partner/ui
 npm --prefix web run lint --workspace @print-partner/ui
 npm --prefix web run test --workspace @print-partner/ui
 npm --prefix web run build --workspace @print-partner/ui
@@ -525,12 +536,13 @@ failure, then 77, then 0. The step declares 77 as its
 `skip_status`, so the summary shows `SKIP ui-package` and `--fail-on-skip`
 fails.
 
-The hosted `ui` job (required until A11) runs the package lint, tests and build on Node 24.21.0, and `npm test -w @print-partner/rust-client`. The hosted `ui-package` job (non-required until A11) runs on Node 24.21.0 with Chromium (`/usr/bin/google-chrome` via `PLAYWRIGHT_CHROMIUM_EXECUTABLE`) and WebKitGTK (installed via `./.github/actions/linux-gui-deps`), runs `npm run typecheck -w @print-partner/rust-client`, `npm test -w @print-partner/rust-client` (`--verify`), and `npm run lint:dead` (`knip`), and runs `@print-partner/ui` `typecheck`, `lint`, `test`, `build`, and `test:browser` under `dbus-run-session -- xvfb-run`; an exit 77 from `test:browser` fails the hosted job rather than skipping. The root `npm test` and `npm run build` scripts still list the old workspaces by name, so they do not run this package. Pull-request CI does not run those root scripts.
+The [hosted web jobs](#web-job-selection) treat exit 77 from `test:browser` as a
+failure. The root `npm --prefix web run build` delegates to the UI workspace,
+so running it before the manifest generator would build the UI twice.
 
-The desktop does not ship `apps/ui`, so `rust/bundle-manifest.json` does not
-measure it. You can run these commands after building the manifest; Vitest's
-cache in `apps/ui/node_modules/.vite` and `apps/ui/dist` leave the Rust launch
-tests passing.
+The desktop ships `web/apps/ui/dist`. The manifest records a hash for every
+file in that directory. Vitest writes its cache under `node_modules/.vite`,
+outside the measured build.
 
 `THIRD_PARTY_NOTICES.md` lists the direct runtime dependencies of every
 workspace in `web/package.json`, including this one. After changing a
@@ -544,9 +556,7 @@ needs the oracle update in [fixtures/admin/README.md](../../fixtures/admin/READM
 To run the same checks on your machine, build the assets and manifest first. From the repository root:
 
 ```sh
-npm --prefix web ci
-VITE_PRINT_PARTNER_DESKTOP=1 npm --prefix web run build
-python3 rust/scripts/build-desktop-manifest.py --web web --output rust/bundle-manifest.json --commit "$(git rev-parse HEAD)"
+just ci --only web-assets --fail-on-skip
 ```
 
 Then run the checks:
@@ -559,7 +569,7 @@ cargo nextest run --manifest-path rust/Cargo.toml --locked --workspace --no-fail
 
 `just ci` builds both items below in its `web-assets` step unless that step is skipped. A direct workspace `cargo nextest` run needs both first:
 
-- `rust/bundle-manifest.json`. Git ignores it, so a fresh worktree has none, and the `pp-core` build script stops the build with `Generate the measured desktop manifest before building Rust`. Run the three commands above, or `just ci --only web-assets`. `PP_DESKTOP_RELEASE_MANIFEST` can name a manifest in another place.
+- `rust/bundle-manifest.json`. Git ignores it, so a fresh worktree has none, and the `pp-core` build script stops the build with `Generate the measured desktop manifest before building Rust`. Run `just ci --only web-assets`. `PP_DESKTOP_RELEASE_MANIFEST` can name a manifest in another place.
 - `web/node_modules`, from `npm --prefix web ci`. Tests that start Node with `--import tsx` from the `web` directory, such as `pp-storage`'s `advisory_lock`, fail with `ERR_MODULE_NOT_FOUND` without it.
 
 A plain workspace command builds the whole Rust runtime; GRE-2209 removed the `desktop_rebuild` feature. Hosted CI runs the plain command only. Doctests are not a CI step. `just ci` still runs the Clippy limits scan on Linux.

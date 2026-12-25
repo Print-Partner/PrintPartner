@@ -11,6 +11,7 @@ import { createMemoryRouter } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { App, createQueryClient } from "../App";
 import { signedInHealth } from "../core/health.test-utils";
+import { json } from "../core/response.test-utils";
 import { FIRST_BUILD_STEPS } from "../frame/workflowHelp";
 import { routes } from "../routes";
 import { deriveFirstRunState, FIRST_RUN_STEPS, formatImportBytes, parseFirstRunStep } from "./firstRun";
@@ -18,8 +19,6 @@ import { deriveFirstRunState, FIRST_RUN_STEPS, formatImportBytes, parseFirstRunS
 type Source = SourceList["sources"][number];
 type Printer = FarmPrinterList["printers"][number];
 
-const json = (body: unknown, status = 200) =>
-  new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
 const problem = (status: number, detail: string, code?: string) =>
   new Response(
     JSON.stringify({

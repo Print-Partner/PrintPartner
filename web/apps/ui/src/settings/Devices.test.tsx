@@ -6,10 +6,8 @@ import { App, createQueryClient } from "../App";
 import { fetchCore } from "../core/client";
 import { signedInHealth } from "../core/health.test-utils";
 import { redirectServers } from "../core/redirectServers.test-utils";
+import { json } from "../core/response.test-utils";
 import { routes } from "../routes";
-
-const json = (body: unknown, status = 200) =>
-  new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
 
 const HEALTH = signedInHealth([{ module: "farm", state: "on" }]);
 

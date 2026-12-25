@@ -1,16 +1,12 @@
 import type { ProfileSummary, SourceList } from "@print-partner/rust-client";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { createMemoryRouter } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { App, createQueryClient } from "../App";
+import { mountApp } from "../App.test-utils";
 import { signedInHealth } from "../core/health.test-utils";
-import { routes } from "../routes";
+import { json } from "../core/response.test-utils";
 import { LibraryFilesNext } from "./FilesNext";
 import { JOBS_KEY } from "./libraryJobs";
 import { rowControlId } from "./ZipUpload";
-
-const json = (body: unknown, status = 200) =>
-  new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
 
 const health = signedInHealth([]);
 
@@ -172,13 +168,7 @@ function scriptedCore({
 
 function renderAt(path: string, core: ReturnType<typeof scriptedCore>) {
   vi.stubGlobal("fetch", core.fetchMock);
-  const router = createMemoryRouter(routes, { initialEntries: [path] });
-  const queryClient = createQueryClient();
-  queryClient.setDefaultOptions({
-    queries: { ...queryClient.getDefaultOptions().queries, retry: false },
-  });
-  render(<App router={router} queryClient={queryClient} />);
-  return router;
+  return mountApp(path, { queries: { retry: false } }).router;
 }
 
 const filesFor = (name: string) => screen.findByRole("region", { name: `Files for ${name}` });

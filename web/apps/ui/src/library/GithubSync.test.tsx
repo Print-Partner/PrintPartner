@@ -1,16 +1,12 @@
 import type { JobSnapshot, SourceList } from "@print-partner/rust-client";
-import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
-import { createMemoryRouter } from "react-router";
+import { act, cleanup, fireEvent, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { App, createQueryClient } from "../App";
+import { mountApp } from "../App.test-utils";
 import { signedInHealth } from "../core/health.test-utils";
-import { routes as appRoutes } from "../routes";
+import { json } from "../core/response.test-utils";
 import { syncFailure } from "./GithubSync";
 import { JOBS_KEY, readJobs } from "./libraryJobs";
 import { IMPORT_POLL_MS as SYNC_POLL_MS } from "./ZipUpload";
-
-const json = (body: unknown, status = 200) =>
-  new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
 
 const health = signedInHealth([]);
 
@@ -175,12 +171,7 @@ class Core {
 
 function renderLibrary(core: Core) {
   vi.stubGlobal("fetch", core.fetch);
-  const router = createMemoryRouter(appRoutes, { initialEntries: ["/library"] });
-  const queryClient = createQueryClient();
-  queryClient.setDefaultOptions({
-    queries: { ...queryClient.getDefaultOptions().queries, retry: false },
-  });
-  render(<App router={router} queryClient={queryClient} />);
+  mountApp("/library", { queries: { retry: false } });
 }
 
 async function advance(ms: number) {

@@ -1,16 +1,13 @@
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import axe from "axe-core";
-import { createMemoryRouter } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { App, createQueryClient } from "../App";
+import { mountApp } from "../App.test-utils";
 import { signedInHealth } from "../core/health.test-utils";
 import { redirectServers } from "../core/redirectServers.test-utils";
+import { json } from "../core/response.test-utils";
 import { clickAt } from "../frame/clickAt.test-utils";
 import { typeOnPage } from "../frame/typedText.test-utils";
-import { routes } from "../routes";
 
-const json = (body: unknown, status = 200) =>
-  new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
 const problem = (status: number, detail: string, code?: string) =>
   new Response(JSON.stringify({
     type: status === 409 ? "urn:print-partner:problem:conflict" : "about:blank",
@@ -77,12 +74,7 @@ function core({
 
 function renderSettings(fetchMock: ReturnType<typeof core>["fetchMock"]) {
   vi.stubGlobal("fetch", fetchMock);
-  const router = createMemoryRouter(routes, { initialEntries: ["/settings"] });
-  const queryClient = createQueryClient();
-  queryClient.setDefaultOptions({
-    queries: { ...queryClient.getDefaultOptions().queries, retry: false, retryDelay: 0 },
-  });
-  render(<App router={router} queryClient={queryClient} />);
+  const { queryClient } = mountApp("/settings", { queries: { retry: false, retryDelay: 0 } });
   return { queryClient };
 }
 

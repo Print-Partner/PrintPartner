@@ -4,17 +4,13 @@ import type {
   DraftWorkspace,
 } from "@print-partner/rust-client";
 import { focusManager, onlineManager } from "@tanstack/react-query";
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { createMemoryRouter } from "react-router";
+import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { App, createQueryClient } from "../App";
+import { mountApp } from "../App.test-utils";
 import { signedInHealth } from "../core/health.test-utils";
 import { overviewOf } from "../core/overview.test-utils";
-import { routes } from "../routes";
+import { json } from "../core/response.test-utils";
 import { HISTORY_EMPTY } from "./planCopy";
-
-const json = (body: unknown, status = 200) =>
-  new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
 
 const health = (farm: "on" | "off") =>
   signedInHealth(
@@ -34,14 +30,10 @@ function core(handler: Handler, farm: "on" | "off" = "on") {
 
 function renderAt(path: string, fetchImpl: ReturnType<typeof core>) {
   vi.stubGlobal("fetch", fetchImpl);
-  const router = createMemoryRouter(routes, { initialEntries: [path] });
-  const queryClient = createQueryClient();
-  queryClient.setDefaultOptions({
-    queries: { ...queryClient.getDefaultOptions().queries, retryDelay: 0 },
-    mutations: { ...queryClient.getDefaultOptions().mutations, retryDelay: 0 },
+  return mountApp(path, {
+    queries: { retryDelay: 0 },
+    mutations: { retryDelay: 0 },
   });
-  render(<App router={router} queryClient={queryClient} />);
-  return { router, queryClient };
 }
 
 /** Typed text keeps the page open when the session ends. */

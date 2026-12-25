@@ -4,19 +4,15 @@ import type {
   Health,
   TaskFeed,
 } from "@print-partner/rust-client";
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { createMemoryRouter } from "react-router";
+import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import { App, createQueryClient } from "../App";
+import { mountApp } from "../App.test-utils";
 import { redirectServers } from "../core/redirectServers.test-utils";
-import { routes } from "../routes";
+import { json } from "../core/response.test-utils";
 
 type Result = CheckoffResultList["results"][number];
 type Printer = FarmPrinterList["printers"][number];
 type Task = TaskFeed["tasks"][number];
-
-const json = (body: unknown, status = 200) =>
-  new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
 
 const result = (
   id: string,
@@ -235,8 +231,7 @@ function fakeCore({
 
 function renderToday(core: ReturnType<typeof fakeCore>) {
   vi.stubGlobal("fetch", core.fetchMock);
-  const router = createMemoryRouter(routes, { initialEntries: ["/today"] });
-  render(<App router={router} queryClient={createQueryClient()} />);
+  mountApp("/today");
 }
 
 async function renderWithVoron(core: ReturnType<typeof fakeCore>) {

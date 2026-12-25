@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 import { createMemoryRouter } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { App, createQueryClient } from "../App";
+import { json } from "../core/response.test-utils";
 import { routes } from "../routes";
 import { durationText, kindWords, NOT_RECORDED } from "../screen/plate";
 import {
@@ -18,9 +19,6 @@ import {
   type ScheduleBlock,
   type SchedulePrinter,
 } from "./schedule";
-
-const json = (body: unknown, status = 200) =>
-  new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
 
 const health = (farm: "on" | "off"): Health => ({
   ok: true,

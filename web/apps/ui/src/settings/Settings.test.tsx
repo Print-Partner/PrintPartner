@@ -1,16 +1,12 @@
 import type { Health } from "@print-partner/rust-client";
 import type { QueryClient } from "@tanstack/react-query";
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import axe from "axe-core";
-import { createMemoryRouter } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { App, createQueryClient } from "../App";
+import { mountApp } from "../App.test-utils";
 import { signedInHealth } from "../core/health.test-utils";
+import { json } from "../core/response.test-utils";
 import { typeOnPage } from "../frame/typedText.test-utils";
-import { routes } from "../routes";
-
-const json = (body: unknown, status = 200) =>
-  new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
 
 const MODULES: NonNullable<Health["modules"]> = [
   { module: "farm", state: "on" },
@@ -146,12 +142,7 @@ async function waitForModulesLoaded(queryClient: QueryClient, fetchMock?: FetchM
 
 function renderSettings(fetchImpl: ReturnType<typeof core>) {
   vi.stubGlobal("fetch", fetchImpl);
-  const router = createMemoryRouter(routes, { initialEntries: ["/settings"] });
-  const queryClient = createQueryClient();
-  queryClient.setDefaultOptions({
-    queries: { ...queryClient.getDefaultOptions().queries, retry: false },
-  });
-  render(<App router={router} queryClient={queryClient} />);
+  const { router, queryClient } = mountApp("/settings", { queries: { retry: false } });
   return { queryClient, router };
 }
 

@@ -3,15 +3,11 @@ import type {
   DeductionView,
   FarmLogPage,
 } from "@print-partner/rust-client";
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
-import { createMemoryRouter } from "react-router";
+import { cleanup, fireEvent, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { App, createQueryClient } from "../App";
+import { mountApp } from "../App.test-utils";
 import { signedInHealth } from "../core/health.test-utils";
-import { routes } from "../routes";
-
-const json = (body: unknown, status = 200) =>
-  new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
+import { json } from "../core/response.test-utils";
 
 const health = (spoolman: "on" | "off") =>
   signedInHealth([
@@ -126,13 +122,7 @@ function core(
 
 function renderAt(fetchImpl: ReturnType<typeof core>) {
   vi.stubGlobal("fetch", fetchImpl);
-  const router = createMemoryRouter(routes, { initialEntries: ["/farm/log"] });
-  const queryClient = createQueryClient();
-  queryClient.setDefaultOptions({
-    queries: { ...queryClient.getDefaultOptions().queries, retryDelay: 0 },
-    mutations: { ...queryClient.getDefaultOptions().mutations, retryDelay: 0 },
-  });
-  render(<App router={router} queryClient={queryClient} />);
+  const { queryClient } = mountApp("/farm/log", { queries: { retryDelay: 0 }, mutations: { retryDelay: 0 } });
   return { queryClient };
 }
 

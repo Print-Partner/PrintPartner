@@ -1,12 +1,9 @@
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { createMemoryRouter } from "react-router";
+import { cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { App, createQueryClient } from "../App";
-import { routes } from "../routes";
+import { mountApp } from "../App.test-utils";
+import { json } from "../core/response.test-utils";
 import { PAIRING_FORMAT, PAIRING_INVALID, PAIRING_LIMITED } from "./messages";
 
-const json = (body: unknown, status = 200) =>
-  new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
 const user = {
   user_id: "user-1",
   login: "owner",
@@ -38,10 +35,7 @@ function renderLogin(entry: string, redeem: () => Response) {
     }),
   );
   vi.stubGlobal("fetch", fetchMock);
-  const router = createMemoryRouter(routes, { initialEntries: [entry] });
-  const queryClient = createQueryClient();
-  queryClient.setDefaultOptions({ queries: { ...queryClient.getDefaultOptions().queries, retry: false } });
-  render(<App router={router} queryClient={queryClient} />);
+  const { router } = mountApp(entry, { queries: { retry: false } });
   const redeemed = () =>
     fetchMock.mock.calls
       .filter(([path]) => path === "/auth/pairing-codes/redeem")

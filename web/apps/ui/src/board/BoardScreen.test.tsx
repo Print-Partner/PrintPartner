@@ -1,10 +1,8 @@
 import type { BoardNote, ProfileSummary } from "@print-partner/rust-client";
 import { onlineManager } from "@tanstack/react-query";
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { createMemoryRouter } from "react-router";
+import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
-import { App, createQueryClient } from "../App";
-import { routes } from "../routes";
+import { mountApp } from "../App.test-utils";
 
 const build: ProfileSummary = {
   id: 2,
@@ -45,8 +43,7 @@ async function openNoteForm() {
     return Response.json({ notes, imported_posts: [] });
   });
   vi.stubGlobal("fetch", fetchMock);
-  const router = createMemoryRouter(routes, { initialEntries: ["/board"] });
-  render(<App router={router} queryClient={createQueryClient()} />);
+  mountApp("/board");
   const add = screen.getByRole<HTMLButtonElement>("button", { name: "Add note" });
   await waitFor(() => expect(add.disabled).toBe(false));
   fireEvent.click(add);
@@ -124,8 +121,7 @@ it("lets an owner select the 65th Build when the full Build list is refused", as
     return Response.json({ notes: [], imported_posts: [] });
   });
   vi.stubGlobal("fetch", fetchMock);
-  const router = createMemoryRouter(routes, { initialEntries: ["/board"] });
-  render(<App router={router} queryClient={createQueryClient()} />);
+  mountApp("/board");
   const add = screen.getByRole<HTMLButtonElement>("button", { name: "Add note" });
   await waitFor(() => expect(add.disabled).toBe(false));
   fireEvent.click(add);
@@ -155,8 +151,7 @@ it("opens Board from the rail, creates a local note, and links to its Build", as
     return reply({});
   });
   vi.stubGlobal("fetch", fetchMock);
-  const router = createMemoryRouter(routes, { initialEntries: ["/today"] });
-  render(<App router={router} queryClient={createQueryClient()} />);
+  const { router } = mountApp("/today");
   const rail = screen.getByRole("navigation", { name: "Main" });
   fireEvent.click(within(rail).getByRole("link", { name: /^Board/ }));
   expect(router.state.location.pathname).toBe("/board");
@@ -191,8 +186,7 @@ it("shows imported posts without any Build links or editing controls", async () 
   vi.stubGlobal("fetch", vi.fn(async (path: string) =>
     Response.json(path === "/api/v2/board/notes" ? { notes: [], imported_posts: [post] } : {}),
   ));
-  const router = createMemoryRouter(routes, { initialEntries: ["/board"] });
-  render(<App router={router} queryClient={createQueryClient()} />);
+  mountApp("/board");
 
   const imported = within(await screen.findByRole("region", { name: "Imported posts" }));
   expect(imported.getByRole("heading", { name: post.title })).toBeTruthy();

@@ -7,12 +7,11 @@ import type {
 } from "@print-partner/rust-client";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import axe from "axe-core";
-import { createMemoryRouter } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { App, createQueryClient } from "../App";
+import { mountApp } from "../App.test-utils";
 import { signedInHealth } from "../core/health.test-utils";
-import { routes } from "../routes";
 import { slotFromCore, type LoadedSlot } from "../core/filament";
+import { json } from "../core/response.test-utils";
 import { fleetSpool, SPOOL_ID, spoolsReady } from "../core/spools.test-utils";
 import {
   checkFilament,
@@ -26,9 +25,6 @@ import { INITIAL_ROWS, VirtualizedPartsList } from "../screen/VirtualizedPartsLi
 
 type Job = CheckoffResultList["results"][number];
 type Need = Extract<FilamentShortfalls, { kind: "ready" }>["filaments"][number];
-
-const json = (body: unknown, status = 200) =>
-  new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
 
 const FARM_ON: NonNullable<Health["modules"]> = [{ module: "farm", state: "on" }];
 
@@ -120,12 +116,7 @@ function core({
 
 function renderProduction(fetchMock: ReturnType<typeof core>) {
   vi.stubGlobal("fetch", fetchMock);
-  const router = createMemoryRouter(routes, { initialEntries: ["/builds/2/production"] });
-  const queryClient = createQueryClient();
-  queryClient.setDefaultOptions({
-    queries: { ...queryClient.getDefaultOptions().queries, retry: false },
-  });
-  render(<App router={router} queryClient={queryClient} />);
+  mountApp("/builds/2/production", { queries: { retry: false } });
 }
 
 const panel = () => screen.findByRole("region", { name: "Job & Parts" });
@@ -775,12 +766,7 @@ describe("Loaded fact in the Overview's Filament section", () => {
       return json({ status: 404 }, 404);
     });
     vi.stubGlobal("fetch", fetchMock);
-    const router = createMemoryRouter(routes, { initialEntries: ["/builds/2"] });
-    const queryClient = createQueryClient();
-    queryClient.setDefaultOptions({
-      queries: { ...queryClient.getDefaultOptions().queries, retry: false },
-    });
-    render(<App router={router} queryClient={queryClient} />);
+    mountApp("/builds/2", { queries: { retry: false } });
   }
   const loadedFact = async () => {
     const section = await screen.findByRole("region", { name: "Filament" });

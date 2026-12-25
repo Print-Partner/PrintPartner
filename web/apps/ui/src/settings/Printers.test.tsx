@@ -1,18 +1,15 @@
 import type { FarmPrinterList } from "@print-partner/rust-client";
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { createMemoryRouter } from "react-router";
+import { cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import { App, createQueryClient } from "../App";
+import { mountApp } from "../App.test-utils";
 import { signedInHealth } from "../core/health.test-utils";
 import { redirectServers } from "../core/redirectServers.test-utils";
+import { json } from "../core/response.test-utils";
 import { clickAt, newPlace } from "../frame/clickAt.test-utils";
-import { routes } from "../routes";
 
 type Printer = FarmPrinterList["printers"][number];
 type Answer = (body: unknown, init?: RequestInit) => Response | Promise<Response>;
 
-const json = (body: unknown, status = 200) =>
-  new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
 const PROBLEMS: Record<number, string> = { 400: "validation", 403: "forbidden", 404: "not-found", 409: "conflict", 422: "validation", 500: "internal", 503: "unavailable", 504: "timeout" };
 const problem = (status: number, detail: string, errors?: { pointer: string; detail: string }[]) =>
   new Response(JSON.stringify({ type: `urn:print-partner:problem:${PROBLEMS[status] ?? "internal"}`, title: "Error", status, detail, ...(errors ? { errors } : {}) }), {
@@ -55,11 +52,7 @@ function renderPrinters(answers: Record<string, Answer>) {
     return (answers[key] ?? (() => problem(500, `no answer for ${key}`)))(body, init);
   });
   vi.stubGlobal("fetch", fetchMock);
-  const queryClient = createQueryClient();
-  queryClient.setDefaultOptions({
-    queries: { ...queryClient.getDefaultOptions().queries, retry: false, retryDelay: 0 },
-  });
-  render(<App router={createMemoryRouter(routes, { initialEntries: ["/settings"] })} queryClient={queryClient} />);
+  mountApp("/settings", { queries: { retry: false, retryDelay: 0 } });
   return writes;
 }
 

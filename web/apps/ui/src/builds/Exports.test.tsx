@@ -1,17 +1,13 @@
 import type { ProfileSummary } from "@print-partner/rust-client";
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { createMemoryRouter } from "react-router";
+import { cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { App, createQueryClient } from "../App";
+import { mountApp } from "../App.test-utils";
 import { endRequests } from "../core/client";
 import { signedInHealth } from "../core/health.test-utils";
-import { routes } from "../routes";
+import { json } from "../core/response.test-utils";
 
 // GRE-1534: the Production tab's downloads against a scripted core. The STL pack route is
 // GRE-1525 (#1780); its refusals are staged here, not on a runtime.
-
-const json = (body: unknown, status = 200) =>
-  new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
 
 const HEALTH = signedInHealth([{ module: "farm", state: "off", reason: "default_off" }]);
 
@@ -86,13 +82,7 @@ function captureDownloads() {
 
 function renderAt(fetchMock: ReturnType<typeof core>) {
   vi.stubGlobal("fetch", fetchMock);
-  const router = createMemoryRouter(routes, { initialEntries: ["/builds/2/production"] });
-  const queryClient = createQueryClient();
-  queryClient.setDefaultOptions({
-    queries: { ...queryClient.getDefaultOptions().queries, retryDelay: 0 },
-  });
-  render(<App router={router} queryClient={queryClient} />);
-  return router;
+  return mountApp("/builds/2/production", { queries: { retryDelay: 0 } }).router;
 }
 
 const downloads = async () => within(await screen.findByRole("region", { name: "Downloads" }));

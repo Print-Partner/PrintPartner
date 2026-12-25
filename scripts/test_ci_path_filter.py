@@ -299,6 +299,7 @@ class CiPathFilterTests(unittest.TestCase):
                 "rust/scripts/build-desktop-manifest.py", "desktop/packaged-smoke/smoke.py",
                 "web/apps/ui/src/App.tsx", "web/packages/rust-client/src/client.ts",
                 "web/package-lock.json", "rust/Cargo.lock", "rust-toolchain.toml", "rust/.config/nextest.toml",
+                "rust/scripts/check-test-scratch.py",
                 "LICENSE", "LICENSE-SUMMARY.md", "ATTRIBUTION.md", "THIRD_PARTY_NOTICES.md",
                 ".github/actions/linux-gui-deps/action.yml", ".github/workflows/desktop-linux.yml",
                 ".github/workflows/desktop-native-macos.yml", "scripts/ci-path-filter.py"):
@@ -328,7 +329,8 @@ class CiPathFilterTests(unittest.TestCase):
         for path in ("docs/development/ci.md", "web/apps/future/src/App.tsx",
                      ".github/workflows/web-ci.yml", ".github/workflows/rust-cross-os.yml",
                      # Linux-only: the GUI packages and the nextest profile.
-                     ".github/actions/linux-gui-deps/action.yml", "rust/.config/nextest.toml"):
+                     ".github/actions/linux-gui-deps/action.yml", "rust/.config/nextest.toml",
+                     "rust/scripts/check-test-scratch.py"):
             self.assertFalse(ci_filter.relevant(path, "desktop-windows"), path)
         for path in ("fixtures/drivers/moonraker/moonraker-success.json",
                      "web/scripts/desktop-contracts/schemas/autosave.schema.json"):

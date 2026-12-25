@@ -4,8 +4,14 @@ experimental = ["wrapper-scripts"]
 # wrapper checks the files after the process exits, without rerunning it.
 [scripts.wrapper.scratch]
 command = "python3 -IS ../../scripts/check-test-scratch.py"
+target-runner = "within-wrapper"
+
+[scripts.wrapper.scratch-windows]
+command = "python -IS ../../scripts/check-test-scratch.py"
+target-runner = "within-wrapper"
 
 [[profile.default.scripts]]
+platform = { host = 'cfg(unix)' }
 filter = """
     binary_id(=pp-api) | binary_id(=pp-desktop) | binary_id(=pp-gateway)
     | binary_id(=pp-source) | binary_id(=pp-api::auth_http)
@@ -15,6 +21,18 @@ filter = """
     | binary_id(=pp-storage::supplied_imports)
 """
 run-wrapper = "scratch"
+
+[[profile.default.scripts]]
+platform = { host = 'cfg(windows)' }
+filter = """
+    binary_id(=pp-api) | binary_id(=pp-desktop) | binary_id(=pp-gateway)
+    | binary_id(=pp-source) | binary_id(=pp-api::auth_http)
+    | binary_id(=pp-api::builds_http) | binary_id(=pp-api::jobs_http)
+    | binary_id(=pp-api::manifest_options_http) | binary_id(=pp-source::archive)
+    | binary_id(=pp-source::capabilities) | binary_id(=pp-source::cli)
+    | binary_id(=pp-storage::supplied_imports)
+"""
+run-wrapper = "scratch-windows"
 
 # Bound hung tests: mark slow at 60s, terminate after 10 periods (10m).
 # working_draft_* tests are normally 1–10s; this only fires on hangs.

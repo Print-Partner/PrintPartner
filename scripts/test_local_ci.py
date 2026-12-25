@@ -167,23 +167,6 @@ esac
                 missing.write_text("{}")
 
 
-class NextestScratchTests(unittest.TestCase):
-    def test_leak_fails_a_passing_process_and_preserves_a_failure(self):
-        wrapper = ROOT / "rust/scripts/check-test-scratch.py"
-        leak = "import pathlib, tempfile; (pathlib.Path(tempfile.gettempdir()) / 'lost-part.stl').touch()"
-        with tempfile.TemporaryDirectory() as root:
-            for status, expected in [(0, 1), (23, 23)]:
-                result = subprocess.run(
-                    [sys.executable, "-IS", wrapper, sys.executable, "-IS", "-c",
-                     f"{leak}; raise SystemExit({status})"],
-                    env=dict(os.environ, TMPDIR=root, TEMP=root, TMP=root),
-                    capture_output=True, text=True,
-                )
-                self.assertEqual(result.returncode, expected, result.stderr)
-                self.assertIn("lost-part.stl", result.stderr)
-                self.assertEqual(list(Path(root).iterdir()), [])
-
-
 class LocalCi:
     """Run main() with fake tools on PATH and a runner that records each step's script."""
 

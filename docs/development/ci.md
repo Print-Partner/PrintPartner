@@ -27,17 +27,19 @@ Any other path selects it: everything under `rust/`, non-test `web/` paths (incl
 
 The `rust-windows-tests` job restores the Windows dependencies that the scheduled or manually dispatched `rust-nightly` build saves on `main` (GRE-2603). Both jobs use `shared-key: rust-nightly`. The cache action separates operating systems, CPU architectures and toolchains. The test job never saves, even on dispatch. A cache miss still runs a full build.
 
-The Windows job installs the UI workspace and its dependencies, including the Rust client. `build-desktop-manifest.py` builds that UI once and writes `rust/bundle-manifest.json`. It builds the test binaries once with `cargo nextest list --locked --list-type binaries-only`. Each row below runs `cargo nextest run --binaries-metadata … --no-fail-fast --no-tests=fail` and reports its own result in the job summary.
+The Windows job installs the UI workspace and its dependencies, including the Rust client. `build-desktop-manifest.py` builds that UI once and writes `rust/bundle-manifest.json`.
+
+`cargo nextest list --locked --list-type binaries-only` builds the test binaries for the four crates once. Each row below uses the saved binary list and reports its own result in the job summary.
 
 | Ticket | Tests |
 | --- | --- |
 | GRE-1796 | `slice0_mount::slice0_mount_over_limit_body_gets_the_413_over_a_real_socket` (pp-gateway) |
 | GRE-1799 | `health::tests::*` in the `pp-server` binary |
-| GRE-1680 | `ticket_gre_1679` in the `pp-core` library and `share_on_network_runtime` |
-| GRE-1680 | `ticket_gre_1679`, `ticket_gre_1680` and `ticket_t_38_` in the `pp-gateway` library and `ticket_t_38` |
-| GRE-1680 | `ticket_gre_1679` and `ticket_gre_1680` in the `pp-desktop` test `tray_status_badge` |
+| GRE-1680 | Names matching `ticket_gre_1679` in `pp-core` |
+| GRE-1680 | Names matching `ticket_gre_1679`, `ticket_gre_1680` or `ticket_t_38_` in `pp-gateway` |
+| GRE-1680 | Names matching `ticket_gre_1679` or `ticket_gre_1680` in `pp-desktop` |
 
-If a test moves to another target, update the target list in the workflow. Each filter must match at least one test. The job also stages the desktop and launches it twice on the same data directory.
+Each filter searches every test target in its crate and must match at least one test. The health check selects by prefix, so it still runs if one test leaves the module and others remain. The job stages the desktop and launches the same installation twice.
 
 This job covers only those selections on `windows-latest`. It has no local equivalent on Linux and `just ci` does not run it. To reproduce the setup and the first filter on Windows with Node 24.21.0, run these commands in Git Bash.
 
@@ -45,8 +47,12 @@ This job covers only those selections on `windows-latest`. It has no local equiv
 export VITE_PRINT_PARTNER_DESKTOP=1
 npm --prefix web ci --workspace @print-partner/ui
 python3 rust/scripts/build-desktop-manifest.py --web web --output rust/bundle-manifest.json --commit "$(git rev-parse HEAD)"
-cargo nextest run --manifest-path rust/Cargo.toml --locked --no-fail-fast --no-tests=fail \
-  -p pp-gateway -p pp-server -E 'package(pp-gateway) & test(=slice0_mount::slice0_mount_over_limit_body_gets_the_413_over_a_real_socket)'
+binaries="$(mktemp)"
+cargo nextest list --manifest-path rust/Cargo.toml --locked \
+  -p pp-gateway -p pp-server -p pp-core -p pp-desktop \
+  --list-type binaries-only --message-format json > "$binaries"
+cargo nextest run --manifest-path rust/Cargo.toml --binaries-metadata "$binaries" \
+  --no-fail-fast --no-tests=fail -E 'package(pp-gateway) & test(=slice0_mount::slice0_mount_over_limit_body_gets_the_413_over_a_real_socket)'
 ```
 
 Draft pull requests skip CI jobs before runner allocation, while each job still reports a skipped check. Marking a PR ready starts CI. Converting it back to a draft cancels its older PR run.
@@ -631,7 +637,8 @@ These failures are common:
 ## Test groups and flaky tests
 
 For the 12 binaries listed in the `scratch` filter in `rust/.config/nextest.toml`,
-nextest runs each test once under `rust/scripts/check-test-scratch.py` (Python 3).
+nextest runs each test once under `rust/scripts/check-test-scratch.py`. Put Python 3 on
+`PATH` as `python` on Windows or `python3` on Unix.
 The wrapper points the test and its children at a private temporary directory.
 If anything remains when the test exits, the wrapper fails that test and removes
 the directory. Use nextest to reproduce a leak. Plain `cargo test` skips this check.

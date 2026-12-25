@@ -69,7 +69,8 @@ CARGO = "cargo {} --manifest-path rust/Cargo.toml --locked --workspace"
 
 STEPS = [
     Step("local-ci-self-test", "this command's own tests",
-         setup=("python3 -B -m unittest discover -s scripts -p test_local_ci.py",),
+         setup=("python3 -B -m unittest discover -s scripts -p test_local_ci.py",
+                "python3 -B -m unittest discover -s rust/scripts -p test_nextest_scratch.py"),
          requires=(("python3", None),)),
     Step("selector-tests", "CI input-selection tests",
          ("python3 -B -m unittest discover -s scripts -p 'test_*path_filter.py'",

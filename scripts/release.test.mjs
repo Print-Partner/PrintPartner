@@ -155,6 +155,17 @@ test("release identity output is deterministic and binds the digest to the peele
   });
 });
 
+test("release guide asks maintainers for the next version", () => {
+  const currentVersion = JSON.parse(readFileSync(join(REPO_ROOT, "web/package.json"), "utf8")).version;
+  const deployGuide = readFileSync(join(REPO_ROOT, "web/DEPLOY.md"), "utf8");
+
+  assert.doesNotMatch(
+    deployGuide,
+    new RegExp(`release\\.mjs prepare ${currentVersion.replaceAll(".", "\\.")}`),
+  );
+  assert.match(deployGuide, /NEXT_VERSION=X\.Y\.Z/);
+});
+
 test("annotated tag validation uses the peeled commit, not the tag object", (context) => {
   const root = mkdtempSync(join(tmpdir(), "print-partner-tag-"));
   context.after(() => rmSync(root, { recursive: true, force: true }));

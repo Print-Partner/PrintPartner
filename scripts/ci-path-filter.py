@@ -79,7 +79,9 @@ def rust_image_relevant(path):
 
 
 # `desktop (linux)` installs the GUI packages and runs nextest; `desktop (windows)` only compiles.
-DESKTOP_LINUX_ONLY_INPUTS = {".github/actions/linux-gui-deps/action.yml", "rust/.config/nextest.toml"}
+DESKTOP_LINUX_ONLY_INPUTS = {
+    ".github/actions/linux-gui-deps/action.yml", "rust/.config/nextest.toml", "rust/scripts/check-test-scratch.py",
+}
 # Files outside rust/crates that the pp-desktop dependency tree embeds at compile time.
 DESKTOP_WINDOWS_ONLY_PREFIXES = (
     "fixtures/", "web/scripts/desktop-contracts/schemas/",

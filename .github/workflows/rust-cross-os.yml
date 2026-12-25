@@ -66,6 +66,7 @@ jobs:
         run: |
           python3 -B -m unittest discover -s scripts -p 'test_*path_filter.py'
           python3 -B -m unittest discover -s scripts -p 'test_*affected_nextest_filter.py'
+          python3 -B -m unittest discover -s rust/scripts -p test_nextest_scratch.py
           python3 -B -m unittest discover -s scripts -p test_alert_macos_main.py
           python3 scripts/ci-path-filter.py rust
           python3 scripts/ci-affected-nextest-filter.py
@@ -341,13 +342,11 @@ jobs:
           set -uo pipefail
           failed=0
           printf '| Ticket | Tests | Result |\n| --- | --- | --- |\n' >> "$GITHUB_STEP_SUMMARY"
-          # Build the selected test binaries once. Five separate Cargo builds
-          # relinked unrelated tests and compiled shared crates more than once.
+          # Build every test target in the four crates once. The filters below
+          # still find matching tests when they move between targets.
           binaries="$RUNNER_TEMP/pp-windows-binaries.json"
           cargo nextest list --manifest-path rust/Cargo.toml --locked \
             -p pp-gateway -p pp-server -p pp-core -p pp-desktop \
-            --lib --bin pp-server --test share_on_network_runtime \
-            --test ticket_t_38 --test tray_status_badge \
             --list-type binaries-only --message-format json > "$binaries" || exit 1
           run_tests() {
             local ticket=$1 filter=$2 result=pass

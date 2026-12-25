@@ -293,14 +293,9 @@ class MergeGroupWorkflowTests(unittest.TestCase):
                     self.assertEqual(
                         parts["env"]["NEXTEST_FILTER"],
                         "${{ needs.changes.outputs.nextest_filter || 'all()' }}")
-                    filtered_runs = [step["run"] for step in parts["steps"]
-                                     if "cargo nextest run" in step.get("run", "")
-                                     and '-E "$NEXTEST_FILTER"' in step["run"]]
-                    self.assertEqual(len(filtered_runs), 1)
-                    self.assertIn("--no-tests=warn", filtered_runs[0].split())
-                    self.assertIn('--partition "hash:${NEXTEST_PARTITION}"', filtered_runs[0])
-                    self.assertNotIn("--features", filtered_runs[0])
-                    self.assertNotIn("--no-default-features", filtered_runs[0])
+                    self.assertEqual([step["run"] for step in parts["steps"]
+                                      if step.get("name") == "nextest"],
+                                     ["python3 rust/scripts/run-nextest-part.py"])
                     clippy = [step["run"] for step in parts["steps"]
                               if step.get("run", "").lstrip().startswith("cargo clippy")]
                     self.assertEqual(clippy, [
@@ -328,6 +323,72 @@ class MergeGroupWorkflowTests(unittest.TestCase):
                     self.assertTrue(job_runs(jobs["rust-linux"]["if"], failed))
                     self.assertFalse(job_runs(jobs["rust-linux"]["if"], skipped))
 
+    def test_linux_nextest_parts_select_targets_before_compiling(self):
+        jobs = yaml.load((ROOT / ".github/workflows/rust-cross-os.yml").read_text(),
+                         Loader=yaml.BaseLoader)["jobs"]
+        step, = [s for s in jobs["rust-linux-parts"]["steps"] if s.get("name") == "nextest"]
+        self.assertEqual(step["env"]["NEXTEST_PARTITION"], "${{ matrix.part }}")
+        base = ["nextest", "run", "--manifest-path", "rust/Cargo.toml", "--locked",
+                "--workspace", "--no-fail-fast", "--no-tests=warn", "-E", "rdeps(=pp-core)"]
+        targets = [{"kind": ["lib"], "name": "api", "test": True},
+                   {"kind": ["bin"], "name": "cli", "test": True},
+                   {"kind": ["example"], "name": "corpus", "test": False}]
+        targets.extend({"kind": ["test"], "name": n, "test": True} for n in "fabcde")
+        # A workspace selector builds matching targets in both packages.
+        metadata = {"packages": [{"targets": targets}, {"targets": [targets[-1]]}]}
+        with tempfile.TemporaryDirectory() as directory:
+            cargo = Path(directory) / "cargo"
+            cargo.write_text(
+                "#!/usr/bin/env python3\n"
+                "import json, os, sys\n"
+                "if sys.argv[1] == 'metadata':\n"
+                "    print(os.environ['METADATA'])\n"
+                "    sys.exit(int(os.environ.get('METADATA_EXIT', '0')))\n"
+                "print(json.dumps(sys.argv[1:]))\n"
+                "sys.exit(int(os.environ.get('TEST_EXIT', '0')))\n")
+            cargo.chmod(0o755)
+
+            def run(part, status=0, fallback=False, **extra):
+                env = dict(os.environ, PATH=directory + os.pathsep + os.environ["PATH"],
+                           NEXTEST_PARTITION=part, NEXTEST_FILTER=base[-1],
+                           METADATA=json.dumps(metadata))
+                env.update(METADATA_EXIT="0", TEST_EXIT="0")
+                env.update(extra)
+                result = subprocess.run(["bash", "-eo", "pipefail", "-c", step["run"]],
+                                        cwd=ROOT, env=env, text=True, capture_output=True)
+                self.assertEqual(result.returncode, status, result.stderr)
+                self.assertEqual("using full workspace hash partition" in result.stderr, fallback)
+                return [json.loads(line) for line in result.stdout.splitlines()]
+
+            self.assertEqual(run("1/1", METADATA_EXIT="5"), [base + ["--partition", "hash:1/1"]])
+            examples = ["build", "--manifest-path", "rust/Cargo.toml",
+                        "--locked", "--workspace", "--examples", "--profile", "test"]
+            unit = base + ["--lib", "--bins", "--partition"]
+            self.assertEqual(run("1/6"), [examples, unit + ["hash:1/2"]])
+            self.assertEqual(run("2/6"), [unit + ["hash:2/2"]])
+            for i, names in enumerate(("ae", "bf", "c", "d"), start=3):
+                flags = [arg for name in names for arg in ("--test", name)]
+                self.assertEqual(run(f"{i}/6"), [base + flags])
+            self.assertEqual(run("3/6", status=5, METADATA_EXIT="5"), [])
+            self.assertEqual(run("0/6", status=2), [])
+            self.assertEqual(run("6/6", status=7, TEST_EXIT="7"), [base + ["--test", "d"]])
+
+            failed_build = run("1/6", status=6, TEST_EXIT="6")
+            self.assertEqual([args[0] for args in failed_build], ["build"])
+            del targets[2]
+            self.assertEqual(run("1/6"), [unit + ["hash:1/2"]])
+            targets.append({"kind": ["example"], "name": "optional", "test": True})
+            for i in range(1, 7):
+                self.assertEqual(run(f"{i}/6", fallback=True),
+                                 [base + ["--partition", f"hash:{i}/6"]])
+            for change in ({"test": False}, {"name": "a*"}, {"name": "-option"},
+                           {"kind": ["lib", "cdylib"]}, {"required-features": ["opt"]}):
+                with self.subTest(change=change):
+                    targets[-1] = {"kind": ["test"], "test": True, "name": "x", **change}
+                    self.assertEqual(run("3/6", fallback=True), [base + ["--partition", "hash:3/6"]])
+            del targets[4:]
+            self.assertEqual(run("4/6", fallback=True), [base + ["--partition", "hash:4/6"]])
+
     def test_merge_groups_run_linux_nextest_not_other_oses(self):
         """A merge group runs the Linux fmt, clippy and nextest job, not the nightly builds."""
         jobs = yaml.load((ROOT / ".github/workflows/rust-cross-os.yml").read_text(),
@@ -340,7 +401,7 @@ class MergeGroupWorkflowTests(unittest.TestCase):
         tests, checks = [], []
         for step in jobs["rust-linux-parts"]["steps"]:
             run = step.get("run", "")
-            if "cargo nextest" in run:
+            if run == "python3 rust/scripts/run-nextest-part.py":
                 tests.append(step)
             elif "cargo fmt" in run or "cargo clippy" in run:
                 checks.append(step)

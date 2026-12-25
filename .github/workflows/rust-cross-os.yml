@@ -2,8 +2,8 @@ name: Rust cross-OS
 
 # Pull requests, pushes to main, and merge groups run Linux fmt, clippy, and
 # nextest on the default Rust-only build. The required check stays `rust (linux)`,
-# an aggregate over the parts below. On ubuntu-latest, nextest is six hash
-# partitions and fmt/clippy are a separate part. On pp-local, one part runs all
+# an aggregate over the parts below. On ubuntu-latest, nextest uses six
+# parts and fmt/clippy are a separate part. On pp-local, one part runs all
 # three. The nightly schedule and a manual dispatch build the workspace on
 # Windows and macOS and do not run the Linux parts. `rust (windows tests)` runs
 # named Windows tests on a pull request that touches their crates, and on a
@@ -99,7 +99,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # check: fmt and clippy. m/n: nextest hash partition. 1/1: all three.
+        # check: fmt and clippy. m/n: nextest part. 1/1: all three.
         part: ${{ fromJSON(needs.changes.outputs.linux_parts || '["1/1"]') }}
     env:
       PP_RUNNER_KIND: ${{ needs.changes.outputs.linux_kind }}
@@ -157,7 +157,7 @@ jobs:
           # that saved the warm cache before this job was split.
           shared-key: rust-linux
           workspaces: rust -> target
-          # One part saves. The test parts compile the same binaries; six saves would race.
+          # Only one part writes the shared dependency cache.
           save-if: ${{ (github.ref == 'refs/heads/main' || github.event_name == 'pull_request') && matrix.part == '1/6' }}
       - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         if: matrix.part != 'check'
@@ -223,7 +223,7 @@ jobs:
         timeout-minutes: 30
         env:
           NEXTEST_PARTITION: ${{ matrix.part }}
-        run: cargo nextest run --manifest-path rust/Cargo.toml --locked --workspace --no-fail-fast --no-tests=warn --partition "hash:${NEXTEST_PARTITION}" -E "$NEXTEST_FILTER"
+        run: python3 rust/scripts/run-nextest-part.py
       - name: Disk after nextest
         if: ${{ !cancelled() && steps.assets.outcome == 'success' && matrix.part != 'check' && runner.environment == 'github-hosted' }}
         run: df -h /

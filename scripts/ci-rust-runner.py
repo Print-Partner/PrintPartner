@@ -7,8 +7,8 @@ Pull requests, merge groups and the nightly schedule stay on GitHub-hosted
 runners. A merge group holds PR code that has not landed, and the shared
 pp-local cache must only see code from main. rust (windows) always runs on
 windows-latest. The packaged smoke job stays on ubuntu-24.04. Required check
-names do not depend on the runner. Hosted Linux nextest is six hash
-partitions; pp-local stays one part. GITHUB_TOKEN cannot list runners, so the
+names do not depend on the runner. Hosted Linux nextest uses six parts.
+The pp-local runner uses one. GITHUB_TOKEN cannot list runners, so the
 idle-runner check needs the optional PP_RUNNER_READ_TOKEN secret. Without it,
 a pp-local Rust job queued for STALE_MINUTES or more marks the fleet as
 unavailable. See docs/development/ci.md.
@@ -29,7 +29,7 @@ LOCAL_EVENTS = {"push", "workflow_dispatch"}
 STALE_MINUTES = 15
 # Only these jobs run on pp-local; their names keep the required check names.
 LOCAL_JOBS = ("rust (linux)",)
-# Hosted nextest is this many hash partitions. One pp-local job runs 1/1.
+# run-nextest-part.py splits the hosted targets. One pp-local job runs 1/1.
 HOSTED_TEST_PARTITIONS = 6
 
 
@@ -70,7 +70,7 @@ def linux_parts(runs_on):
     """Matrix parts for the Linux job.
 
     A hosted run (pull request, merge group, or a push that fell back to
-    ubuntu-latest) splits nextest into HOSTED_TEST_PARTITIONS hash parts and
+    ubuntu-latest) splits nextest into HOSTED_TEST_PARTITIONS parts and
     keeps fmt and clippy on a `check` part. pp-local has a handful of slots
     and the selector only requires one idle slot, so a push stays one part
     that runs fmt, clippy and the whole filter (`1/1`).

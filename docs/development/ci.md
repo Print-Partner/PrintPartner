@@ -159,7 +159,7 @@ The job also tests the agent safety guard and the staged-Rust snapshot in the op
 
 ## Large-file and pre-commit checks
 
-The `large-files` job in `actionlint.yml` fails when any file in the Git index
+The file size step of `python-lint` in `actionlint.yml` fails when any file in the Git index
 is larger than 1.5 MiB (1,572,864 bytes). The largest tracked file today is a
 1.2 MB parity fixture. Generate bigger test data at test time or publish it as
 an artifact. Run the check with `python3 scripts/check-large-files.py`.
@@ -172,7 +172,7 @@ The hook is opt-in; CI runs the same checks either way.
 
 ## Case-collision check
 
-The `case-collisions` job in `actionlint.yml` runs
+The case-collision step of `python-lint` in `actionlint.yml` runs
 `scripts/test_check_case_collisions.py` and `scripts/check-case-collisions.py`
 on every ready PR, push to `main` and `master`, merge group, and manual dispatch.
 It scans every Git-tracked path (`git ls-files -z`) for case- and
@@ -213,7 +213,12 @@ criterion or add broad source exclusions to manufacture a pass.
 
 ## Python lint
 
-The `python-lint` job in `actionlint.yml` runs `ruff check` with the pinned Ruff
+The `python-lint` job in `actionlint.yml` checks file sizes, case collisions
+and Python lint from one checkout (GRE-2614). Each has its own step. If a
+step fails, the job fails and the remaining independent checks still run.
+The Ruff step requires a successful tool install.
+
+The job runs `ruff check` with the pinned Ruff
 from `requirements-dev.txt` on repository scripts, hooks and the legacy sidecar.
 It runs on every ready PR and main push. It enforces two rules from `ruff.toml`:
 
@@ -414,8 +419,8 @@ If `sccache` is on `PATH`, or at `/opt/agent-fleet/bin/sccache`, both the full a
 | `perf-baseline-tests` | The unit tests of the Node-versus-Rust baseline harness in `scripts/perf-baseline` | None yet. A local-only line; see [Performance](performance.md). |
 | `actionlint` | `actionlint -color` | `actionlint` (required) |
 | `agent-guidance` | `test_agent_guidance.py` and `check-agent-guidance.py`: local links and anchors in every tracked Markdown page, and the guidance title and skill rules | `agent-guidance` in `actionlint.yml` |
-| `large-files` | `test_check_large_files.py` and `check-large-files.py`: tracked file size limit | `large-files` in `actionlint.yml` |
-| `case-collisions` | `test_check_case_collisions.py` and `check-case-collisions.py`: case-insensitive path, directory, and JS/TS script-stem collisions across every tracked path | `case-collisions` in `actionlint.yml` |
+| `large-files` | `test_check_large_files.py` and `check-large-files.py`: tracked file size limit | `python-lint` in `actionlint.yml` |
+| `case-collisions` | `test_check_case_collisions.py` and `check-case-collisions.py`: case-insensitive path, directory, and JS/TS script-stem collisions across every tracked path | `python-lint` in `actionlint.yml` |
 | `zizmor` | `zizmor --min-severity informational --config .github/zizmor.yml .` | `zizmor` (required) |
 | `ast-grep` | `ast-grep test`, `test_ast_grep.py` and `check-ast-grep.py` against `origin/main` | `ast-grep ratchet` |
 | `boundaries` | `check-boundaries.py --self-test` and `check-domain-deps.py --self-test` | `actionlint.yml` |

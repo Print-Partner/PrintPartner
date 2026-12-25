@@ -93,6 +93,37 @@ class MergeGroupWorkflowTests(unittest.TestCase):
                 # skipped a group would leave the required check pending.
                 self.assertEqual(workflow["on"].get("merge_group"), {"types": [EVENT["action"]]})
 
+    def test_file_checks_and_ruff_share_a_checkout_but_report_independent_failures(self):
+        workflow = yaml.load((ROOT / ".github/workflows/actionlint.yml").read_text(), Loader=yaml.BaseLoader)
+        jobs = workflow["jobs"]
+        self.assertFalse({"large-files", "case-collisions"} & jobs.keys())
+        lint = jobs["python-lint"]
+        self.assertEqual(lint["if"], "github.event_name != 'pull_request' || !github.event.pull_request.draft")
+        self.assertNotIn("needs", lint)
+        self.assertNotIn("continue-on-error", lint)
+        checkout, sizes, paths, install, ruff = lint["steps"]
+        self.assertEqual(checkout["id"], "checkout")
+        self.assertEqual(install["id"], "install")
+        self.assertTrue(checkout["uses"].startswith("actions/checkout@"))
+        self.assertEqual(checkout["with"]["persist-credentials"], "false")
+        for step in lint["steps"]:
+            self.assertNotIn("continue-on-error", step)
+        self.assertNotIn("if", sizes)
+        # A previous failure must not silence the next independent diagnostic.
+        for step in (paths, install):
+            self.assertEqual(step["if"], "${{ !cancelled() && steps.checkout.outcome == 'success' }}")
+        self.assertEqual(ruff["if"], "${{ !cancelled() && steps.install.outcome == 'success' }}")
+        for step, name in ((sizes, "large-files"), (paths, "case-collisions")):
+            self.assertEqual(step["run"].splitlines(), [
+                f"python3 -B -m unittest discover -s scripts -p test_check_{name.replace('-', '_')}.py -v",
+                f"python3 -B scripts/check-{name}.py",
+            ])
+        self.assertIn('pip" install -r requirements-dev.txt', install["run"])
+        self.assertEqual(ruff["run"].splitlines(), [
+            "python3 -B -m unittest discover -s scripts -p test_ruff_lint.py -v",
+            "ruff check scripts rust/scripts web/scripts slicer-sidecar .claude/hooks",
+        ])
+
     def test_release_audit_runs_without_path_selection_or_dependencies(self):
         workflow = yaml.load((ROOT / ".github/workflows/web-ci.yml").read_text(),
                              Loader=yaml.BaseLoader)

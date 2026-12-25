@@ -285,13 +285,23 @@ test('replacement UI package job checks rust-client, knip, and @print-partner/ui
   assert.match(verifyStep.run, /npm test -w @print-partner\/rust-client/);
   assert.match(verifyStep.run, /npm run lint:dead/);
 
-  const uiStep = job.steps.find(step => step.name === 'Typecheck, lint, test, build and browser-check @print-partner/ui');
-  assert.equal(uiStep?.env?.PLAYWRIGHT_CHROMIUM_EXECUTABLE, '/usr/bin/google-chrome');
-  assert.match(uiStep.run, /npm run typecheck --workspace @print-partner\/ui/);
-  assert.match(uiStep.run, /npm run lint --workspace @print-partner\/ui/);
-  assert.match(uiStep.run, /npm run test --workspace @print-partner\/ui/);
-  assert.match(uiStep.run, /npm run build --workspace @print-partner\/ui/);
-  assert.match(uiStep.run, /dbus-run-session -- xvfb-run -a -s '-screen 0 1280x1024x24' npm run test:browser --workspace @print-partner\/ui/);
+  const chromium = webCI.jobs['ui-chromium'];
+  assert.deepEqual(chromium.needs, job.needs);
+  assert.equal(chromium.if, job.if);
+  const browserStep = lane => lane.steps.find(step => step.name === 'Build and browser-check @print-partner/ui');
+  for (const lane of [job, chromium]) {
+    assert.equal(browserStep(lane)?.env?.PLAYWRIGHT_CHROMIUM_EXECUTABLE, '/usr/bin/google-chrome');
+    assert.match(browserStep(lane).run, /npm run build --workspace @print-partner\/ui/);
+  }
+  assert.match(browserStep(job).run, /dbus-run-session -- xvfb-run -a -s '-screen 0 1280x1024x24' npm run test:browser --workspace @print-partner\/ui -- webkit$/m);
+  assert.match(browserStep(chromium).run, /npm run test:browser --workspace @print-partner\/ui -- chromium$/m);
+
+  // Lint and the unit tests run once, in ui, which has the same condition.
+  const ui = webCI.jobs.ui;
+  assert.equal(ui.if, job.if);
+  for (const script of ['lint', 'test']) {
+    assert.ok(ui.steps.some(step => step.run?.includes(`npm run ${script} --workspace @print-partner/ui\n`)), script);
+  }
 });
 
 test('Release grants its reusable Web CI caller permission to read workflow state', () => {
@@ -300,7 +310,7 @@ test('Release grants its reusable Web CI caller permission to read workflow stat
   assert.equal(release.jobs.quality.permissions.actions, 'read');
 });
 
-for (const lane of ['ui', 'ui-package']) {
+for (const lane of ['ui', 'ui-package', 'ui-chromium']) {
   test(`event tree rejects floating Web CI ${lane} Node despite repaired checkout`, t => {
     const f = fixture(t, directory => {
       const workflow = JSON.parse(JSON.stringify(webCI));

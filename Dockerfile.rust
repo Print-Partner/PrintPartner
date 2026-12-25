@@ -44,7 +44,7 @@ RUN python3 rust/scripts/build-desktop-manifest.py --web web \
 # from a tree that changes only with the Cargo manifests and lockfile.
 FROM rust:1.99.0-bookworm@sha256:114c7a4425406451c2866b6aafe69fe29b1b298832db1277d411ac73c82d04d6 AS rust-manifests
 WORKDIR /src
-RUN --mount=type=bind,source=rust,target=/inputs /inputs/scripts/image-deps-tree.sh /inputs /src/rust
+RUN --mount=type=bind,source=rust,target=/inputs python3 /inputs/scripts/image-deps-tree.py /inputs /src/rust
 
 FROM rust:1.99.0-bookworm@sha256:114c7a4425406451c2866b6aafe69fe29b1b298832db1277d411ac73c82d04d6 AS rust
 WORKDIR /src
@@ -53,7 +53,7 @@ COPY --from=rust-manifests /src/rust rust/
 # The clean drops what the stub crates built. Cargo compares timestamps, so it could
 # otherwise take a stub for the real crate copied in below.
 RUN cargo build --locked --release --manifest-path rust/Cargo.toml -p pp-server && \
-    cargo clean --locked --release --manifest-path rust/Cargo.toml $(ls rust/crates | sed 's/^/-p /')
+    cargo clean --locked --release --manifest-path rust/Cargo.toml --workspace
 COPY LICENSE LICENSE-SUMMARY.md ATTRIBUTION.md THIRD_PARTY_NOTICES.md ./
 COPY rust/ rust/
 COPY fixtures/ fixtures/
@@ -62,7 +62,8 @@ COPY web/ web/
 COPY --from=web /out/bundle-manifest.json /src/bundle-manifest.json
 ENV PP_DESKTOP_RELEASE_MANIFEST=/src/bundle-manifest.json
 RUN cargo build --locked --release --manifest-path rust/Cargo.toml -p pp-server && \
-    install -D -m 0755 rust/target/release/pp-server /out/pp-server
+    install -D -m 0755 rust/target/release/pp-server /out/pp-server && \
+    rm -rf rust/target
 
 # Stage 3: the runtime.
 FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e AS runtime

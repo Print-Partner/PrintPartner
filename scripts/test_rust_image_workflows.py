@@ -71,6 +71,9 @@ class PullRequestImageTest(unittest.TestCase):
                 self.assertEqual(options["file"], "Dockerfile.rust")
                 self.assertEqual(options["load"], "true")
                 self.assertEqual(options["push"], "false")
+                self.assertEqual(options["cache-to"],
+                                 "${{ github.ref == 'refs/heads/main' && '"
+                                 + options["cache-from"] + ",mode=max' || '' }}")
                 self.assertEqual(options.get("platforms", "linux/amd64"), f"linux/{arch}")
         arm = by_runner["ubuntu-24.04-arm"]["steps"]
         arch_check = step_index(arm, lambda s: "{{.Os}}/{{.Architecture}}" in s.get("run", ""),
@@ -91,8 +94,11 @@ class DependencyLayerTest(unittest.TestCase):
             output = Path(directory) / "stubs"
             source = rust / "crates/pp-core/src/lib.rs"
             before = source.read_bytes()
-            subprocess.run([ROOT / "rust/scripts/image-deps-tree.sh", rust, output], check=True)
+            subprocess.run(["python3", ROOT / "rust/scripts/image-deps-tree.py", rust, output], check=True)
             self.assertEqual(source.read_bytes(), before)
+            if shutil.which("cargo"):
+                subprocess.run(["cargo", "metadata", "--offline", "--locked", "--no-deps",
+                                "--format-version", "1"], cwd=output, check=True, stdout=subprocess.DEVNULL)
             return {str(path.relative_to(output)): path.read_text()
                     for path in output.rglob("*") if path.is_file()}
 
@@ -100,7 +106,8 @@ class DependencyLayerTest(unittest.TestCase):
         tree = self.tree()
         self.assertEqual(tree["Cargo.lock"], (ROOT / "rust/Cargo.lock").read_text())
         manifests = {str(path.relative_to(ROOT / "rust")) for path in (ROOT / "rust/crates").glob("*/Cargo.toml")}
-        self.assertLessEqual(manifests, set(tree))
+        self.assertEqual({path for path in tree if not path.endswith(".rs")},
+                         manifests | {"Cargo.lock", "Cargo.toml"})
         self.assertEqual({text for path, text in tree.items() if path.endswith(".rs")}, {"", "fn main() {}\n"})
 
     def test_a_source_or_test_change_keeps_the_dependency_layer(self):
@@ -110,6 +117,19 @@ class DependencyLayerTest(unittest.TestCase):
             (rust / "crates/pp-core/tests/added.rs").write_text("")
 
         self.assertEqual(self.tree(edit), self.tree())
+
+    def test_declared_target_uses_its_custom_path(self):
+        def edit(rust):
+            crate = rust / "crates/pp-core"
+            with (crate / "Cargo.toml").open("a") as manifest:
+                manifest.write('\n[[test]]\nname="custom"\npath="tests/nested/probe.rs"\n')
+            source = crate / "tests/nested/probe.rs"
+            source.parent.mkdir()
+            source.write_text("fn example() {}")
+
+        tree = self.tree(edit)
+        self.assertEqual(tree["crates/pp-core/tests/nested/probe.rs"], "")
+        self.assertNotIn("crates/pp-core/tests/custom.rs", tree)
 
     def test_a_lockfile_change_rebuilds_the_dependency_layer(self):
         def edit(rust):

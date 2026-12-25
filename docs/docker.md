@@ -18,11 +18,12 @@ docker build -f Dockerfile.rust --build-arg PP_COMMIT="$(git rev-parse HEAD)" -t
 
 Without `PP_COMMIT`, the build records the all-zero commit. That is an unversioned local build.
 
-The build has three stages:
+The build has four stages:
 
 1. `web` (Node 24.21.0): `npm ci`, then `rust/scripts/build-desktop-manifest.py`, which builds the replacement UI (`@print-partner/ui`), stages the shipped community manifests from `manifests/` into `web/dist/manifests`, and writes the measured release manifest, which lists `apps/ui/dist` as `replacement_frontend` and `dist/manifests` as `community_manifests`. The stage fails if `web/apps/ui/dist/index.html` or `web/dist/manifests/registry-index.yaml` is missing.
-2. `rust` (Rust 1.99.0): `cargo build --release -p pp-server`. The manifest is embedded through `PP_DESKTOP_RELEASE_MANIFEST`.
-3. `runtime` (Debian bookworm-slim): the `pp-server` binary, the measured replacement UI (`apps/ui/dist`, which it serves), the community manifests (`dist/manifests`), `web/package.json` for the version, `ca-certificates`, `tini`, and the license and notice files in `/usr/share/doc/print-partner/`.
+2. `rust-manifests` copies the Cargo manifests and lockfile and generates stub targets in a new directory. Source edits leave that tree unchanged.
+3. `rust` (Rust 1.99.0) builds the dependencies and cleans the workspace packages. It copies in the real sources and runs `cargo build --release -p pp-server`. The manifest is embedded through `PP_DESKTOP_RELEASE_MANIFEST`.
+4. `runtime` (Debian bookworm-slim): the `pp-server` binary, the measured replacement UI (`apps/ui/dist`, which it serves), the community manifests (`dist/manifests`), `web/package.json` for the version, `ca-certificates`, `tini`, and the license and notice files in `/usr/share/doc/print-partner/`.
 
 The runtime stage has no Node, npm, npx, Python, GUI or slicer. `scripts/docker-rust-smoke.py` checks this. Every base image is pinned by tag and digest. Release builds pass `PP_APP_VERSION`, `PP_TAG` and `PP_BUILD_DATE` for the OCI labels. `scripts/release.mjs` keeps the `PP_APP_VERSION` default equal to `web/package.json`.
 
@@ -195,7 +196,9 @@ The script needs Linux and Docker. It checks that the runtime has no Node, npm, 
 
 ## CI and release builds
 
-In `.github/workflows/rust-image.yml`, every push to `main` and every merge group builds the image twice, each on its own native runner, and runs the smoke test on each: `rust image` on amd64 (`ubuntu-latest`) and `rust image (arm64)` on arm64 (`ubuntu-24.04-arm`). Ready pull requests run the same two jobs when `scripts/ci-path-filter.py rust-image` selects the diff (fail-closed: skipped only when every changed path is under `docs/`, root Markdown other than the copied legal notices, non-build governance/sync/evidence scripts, or `.github/` files other than `rust-image.yml`). The arm64 job also checks that the loaded image is `linux/arm64`. Neither is a required check.
+In `.github/workflows/rust-image.yml`, every push to `main` and every merge group builds the image twice, each on its own native runner, and runs the smoke test on each: `rust image` on amd64 (`ubuntu-latest`) and `rust image (arm64)` on arm64 (`ubuntu-24.04-arm`). Ready pull requests run the same two jobs when `scripts/ci-path-filter.py rust-image` selects the diff (fail-closed: skipped only when every changed path is under `docs/`, root Markdown other than the copied legal notices, non-build governance/sync/evidence scripts, or `.github/` files other than `rust-image.yml`). The arm64 job also checks that the loaded image is `linux/arm64`. The amd64 job is required. The arm64 job is advisory.
+
+Both architectures restore their own Buildx cache. Only `main` exports the intermediate layers with `mode=max`. The web stage installs npm packages before copying sources. The Rust stage keeps compiled dependencies in a separate layer. After installing the server binary, it removes the per-commit target tree to avoid caching a second copy of the build outputs. A dependency change or cache eviction makes the next build cold.
 
 ### Release image
 

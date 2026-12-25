@@ -327,6 +327,10 @@ test('replacement UI package job checks rust-client, knip, and @print-partner/ui
   // Lint and the unit tests run once, in ui, which has the same condition.
   const ui = webCI.jobs.ui;
   assert.equal(ui.if, job.if);
+  for (const lane of [ui, job, chromium]) {
+    const installs = lane.steps.flatMap(step => (step.run ?? '').split('\n')).filter(line => line.startsWith('npm ci'));
+    assert.deepEqual(installs, ['npm ci --ignore-scripts']);
+  }
   for (const script of ['lint', 'test']) {
     assert.ok(ui.steps.some(step => step.run?.includes(`npm run ${script} --workspace @print-partner/ui\n`)), script);
   }

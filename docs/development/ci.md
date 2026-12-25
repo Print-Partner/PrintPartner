@@ -3,8 +3,8 @@
 A pull request, a push to `main`, and a merge group run four parts (GRE-1649):
 
 1. `actionlint` and `zizmor` in `.github/workflows/actionlint.yml`, unchanged.
-2. `rust (linux)` in `.github/workflows/rust-cross-os.yml`: `cargo fmt`, `cargo clippy -D warnings`, and `cargo nextest run` on the default build. After GRE-1646 that default is the Rust-only build. The commands pass no `--features` or `--no-default-features`. On `ubuntu-latest` (GRE-1664, rebalanced in GRE-1892) nextest runs as six `hash` partitions, and fmt plus clippy run on a separate part. The required check is the aggregate, still named `rust (linux)`.
-3. `ui` in `.github/workflows/web-ci.yml`: replacement UI lint, UI and generated Rust client tests, and a build of the replacement UI. The same workflow runs `ui-package` (non-required until A11; Node 24.21.0 with Chromium and WebKitGTK, `@print-partner/rust-client` `typecheck` and `test`, `knip`, and `@print-partner/ui` `build` and the `webkit` group of `test:browser`), `ui-chromium` (non-required; the `chromium` group), `ci-pins`, and `release-audit` on every ready PR, push and merge group.
+2. `rust (linux)` in `.github/workflows/rust-cross-os.yml` requires `cargo fmt`, `cargo clippy -D warnings` and `cargo nextest run` on the default Rust-only build. The Linux job steps below describe how hosted runners divide that work.
+3. `ui` in `.github/workflows/web-ci.yml` lints, tests and builds the replacement UI and verifies the generated Rust client. Web CI also checks package types, unused code, browser behavior, tool pins and release inputs.
 4. `rust image` and `rust image (arm64)` in `.github/workflows/rust-image.yml`: build `Dockerfile.rust` and run `scripts/docker-rust-smoke.py`, which includes sign-in, when image inputs change on a pull request (and on every push to `main` and merge group). `rust image` runs on `ubuntu-latest` (amd64) and `rust image (arm64)` on the native `ubuntu-24.04-arm` runner, so each architecture is built and run on its own hardware (GRE-1295).
 
 The general Linux Rust job runs `npm --prefix web run build` and `rust/scripts/build-desktop-manifest.py` to generate the compile input that `pp-core` embeds. Node parity and the legacy desktop smoke and packaging workflows remain dispatch-only. For desktop pull requests, see [Linux desktop check](#linux-desktop-check).
@@ -104,10 +104,12 @@ The `changes` job runs `ci-path-filter.py ui`. `ui`, `ui-package` and `ui-chromi
 The job fails if the selector fails, and runs the full UI checks if the diff is unknown. Draft PRs skip
 before runner allocation. The `ui` kind covers `web/apps/ui/`, `web/test/`, shared packages
 including `rust-client`, web scripts and configuration, fixtures, manifests,
-scripts (other than the non-build governance, sync and evidence scripts) and CI inputs. All three run on Node 24.21.0. `ui` runs:
+scripts (other than the non-build governance, sync and evidence scripts) and CI inputs. All three run on Node 24.21.0.
+They install the locked packages without lifecycle scripts. These checks use the UI and client
+tooling and do not need the native database or SSH modules. The `ui` job runs the following commands.
 
 ```sh
-npm ci
+npm ci --ignore-scripts
 npm run lint --workspace @print-partner/ui
 npm test -w @print-partner/rust-client
 npm run test --workspace @print-partner/ui

@@ -80,6 +80,45 @@ class PullRequestImageTest(unittest.TestCase):
                          "type=gha,scope=dockerfile-rust-arm64")
 
 
+class DependencyLayerTest(unittest.TestCase):
+    """Dockerfile.rust compiles the dependencies in a layer a source change must reuse."""
+
+    def tree(self, edit=lambda rust: None):
+        with tempfile.TemporaryDirectory() as directory:
+            rust = Path(directory) / "rust"
+            shutil.copytree(ROOT / "rust", rust, ignore=shutil.ignore_patterns("target"))
+            edit(rust)
+            subprocess.run([ROOT / "rust/scripts/image-deps-tree.sh", rust], check=True)
+            return {str(path.relative_to(rust)): path.read_text()
+                    for path in rust.rglob("*") if path.is_file()}
+
+    def test_only_manifests_and_stubs_reach_the_dependency_layer(self):
+        tree = self.tree()
+        self.assertEqual(tree["Cargo.lock"], (ROOT / "rust/Cargo.lock").read_text())
+        manifests = {str(path.relative_to(ROOT / "rust")) for path in (ROOT / "rust/crates").glob("*/Cargo.toml")}
+        self.assertLessEqual(manifests, set(tree))
+        self.assertEqual({text for path, text in tree.items() if path.endswith(".rs")}, {"", "fn main() {}\n"})
+
+    def test_a_source_or_test_change_keeps_the_dependency_layer(self):
+        def edit(rust):
+            (rust / "crates/pp-core/src/lib.rs").write_text("pub fn changed() {}\n")
+            (rust / "crates/pp-core/src/added.rs").write_text("")
+            (rust / "crates/pp-core/tests/added.rs").write_text("")
+
+        self.assertEqual(self.tree(edit), self.tree())
+
+    def test_a_lockfile_change_rebuilds_the_dependency_layer(self):
+        def edit(rust):
+            with (rust / "Cargo.lock").open("a") as lock:
+                lock.write("# changed\n")
+
+        self.assertNotEqual(self.tree(edit), self.tree())
+
+    def test_the_commit_argument_follows_the_web_install(self):
+        web = (ROOT / "Dockerfile.rust").read_text().split(" AS web\n")[1].split("\nFROM ")[0]
+        self.assertLess(web.index("RUN npm --prefix web ci"), web.index("ARG PP_COMMIT="))
+
+
 class ReleaseImageTest(unittest.TestCase):
     def setUp(self):
         self.jobs = load("release.yml")["jobs"]

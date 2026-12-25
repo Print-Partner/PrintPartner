@@ -25,6 +25,8 @@ The filter skips the job only when every changed path is on the skip list:
 
 Any other path selects it: everything under `rust/`, non-test `web/` paths (including `web/apps/ui/src/*.tsx` and `web/packages/rust-client`), `fixtures/` and other `scripts/`, any other root file, and any new top-level directory. Over-selection is intended, so a new input cannot be forgotten. A change that mixes skipped and other paths runs the job. So do an empty diff, a missing or malformed base or head SHA, a failed `git diff`, and every manual dispatch.
 
+The `rust-windows-tests` job restores the Windows dependencies that the scheduled or manually dispatched `rust-nightly` build saves on `main` (GRE-2603). Both jobs use `shared-key: rust-nightly`. The cache action separates operating systems, CPU architectures and toolchains. The test job never saves, even on dispatch. A cache miss still runs a full build.
+
 The job installs `web/`, builds the desktop assets (including `@print-partner/ui` via `build-desktop-manifest.py`) and writes `rust/bundle-manifest.json`. Each line below is one `cargo nextest run --locked --no-fail-fast --no-tests=fail` call, and the job summary gets one result row per call:
 
 | Ticket | Tests |

@@ -361,6 +361,21 @@ class MergeGroupWorkflowTests(unittest.TestCase):
                                         "GITHUB_STEP_SUMMARY": str(Path(directory, "summary"))})
                     self.assertEqual(output.read_text(), f"macos={macos}\nintel={intel}\n")
 
+    def test_named_windows_tests_read_the_nightly_cache_without_writing(self):
+        jobs = yaml.load((ROOT / ".github/workflows/rust-cross-os.yml").read_text(),
+                         Loader=yaml.BaseLoader)["jobs"]
+
+        def cache(job):
+            step, = [s for s in jobs[job]["steps"] if s.get("uses", "").startswith("Swatinem/rust-cache@")]
+            return step["with"]
+
+        writer = cache("rust-nightly")
+        reader = cache("rust-windows-tests")
+        self.assertEqual(writer["shared-key"], "rust-nightly")
+        self.assertEqual(writer.get("save-if", "true"), "true")
+        self.assertEqual(reader, {"shared-key": writer["shared-key"],
+                                  "workspaces": writer["workspaces"], "save-if": "false"})
+
     def test_nightly_builds_do_not_use_the_cross_os_label(self):
         rust = (ROOT / ".github/workflows/rust-cross-os.yml").read_text()
         self.assertNotIn("ci:cross-os", rust)

@@ -3,8 +3,8 @@
 A pull request, a push to `main`, and a merge group run four parts (GRE-1649):
 
 1. `actionlint` and `zizmor` in `.github/workflows/actionlint.yml`, unchanged.
-2. `rust (linux)` in `.github/workflows/rust-cross-os.yml`: `cargo fmt`, `cargo clippy -D warnings`, and `cargo nextest run` on the default build. After GRE-1646 that default is the Rust-only build. The commands pass no `--features` or `--no-default-features`. On `ubuntu-latest` (GRE-1664, GRE-2588) one part compiles the tests once, six parts run them, and fmt plus clippy run on a separate part. The required check is the aggregate, still named `rust (linux)`.
-3. `ui` in `.github/workflows/web-ci.yml`: replacement UI lint, UI and generated Rust client tests, and a build of the replacement UI. The same workflow runs `ui-package` (non-required until A11; Node 24.21.0 with Chromium and WebKitGTK, `@print-partner/rust-client` `typecheck` and `test`, `knip`, and `@print-partner/ui` `typecheck`, `lint`, `test`, `build`, and `test:browser`), `ci-pins`, and `release-audit` on every ready PR, push and merge group.
+2. `rust (linux)` in `.github/workflows/rust-cross-os.yml` requires `cargo fmt`, `cargo clippy -D warnings` and `cargo nextest run` on the default Rust-only build. The Linux job steps below describe how hosted runners divide that work.
+3. `ui` in `.github/workflows/web-ci.yml` lints, tests and builds the replacement UI and verifies the generated Rust client. Web CI also checks package types, unused code, browser behavior, tool pins and release inputs.
 4. `rust image` and `rust image (arm64)` in `.github/workflows/rust-image.yml`: build `Dockerfile.rust` and run `scripts/docker-rust-smoke.py`, which includes sign-in, when image inputs change on a pull request (and on every push to `main` and merge group). `rust image` runs on `ubuntu-latest` (amd64) and `rust image (arm64)` on the native `ubuntu-24.04-arm` runner, so each architecture is built and run on its own hardware (GRE-1295).
 
 The general Linux Rust job runs `npm --prefix web run build` and `rust/scripts/build-desktop-manifest.py` to generate the compile input that `pp-core` embeds. Node parity and the legacy desktop smoke and packaging workflows remain dispatch-only. For desktop pull requests, see [Linux desktop check](#linux-desktop-check).
@@ -332,7 +332,7 @@ The Linux job and the nightly matrix use the toolchain pinned in `rust-toolchain
 
 | Check name | When it runs | Runner | What it runs |
 |------------|--------------|--------|--------------|
-| `rust (linux)` | pull request, push to `main`, merge group, when Rust inputs changed | pp-local on a push: one part (`1/1`) runs fmt, clippy and all of nextest. `ubuntu-latest` on a pull request, merge group, or hosted fallback: `check` and `build`, then six test parts. The aggregate always runs on `ubuntu-latest` | fmt, clippy, nextest, default features, `--workspace` |
+| `rust (linux)` | pull request, push to `main`, merge group, when Rust inputs changed | On pp-local, one part (`1/1`) runs fmt, clippy and all of nextest. `ubuntu-latest` on a pull request, merge group, or hosted fallback: `check` and `build`, then six test parts. The aggregate always runs on `ubuntu-latest` | fmt, clippy, nextest, default features, `--workspace` |
 | `rust (windows)` | nightly schedule or manual dispatch | `windows-latest` | `cargo build --locked --workspace` |
 | `rust (windows tests)` | pull request that changes its inputs, or manual dispatch | `windows-latest` | The named Windows tests in [Windows tests on pull requests](#windows-tests-on-pull-requests) |
 | `rust (macos)` | nightly schedule or manual dispatch | `macos-26` | `cargo build --locked --workspace` |
@@ -342,7 +342,7 @@ The Linux parts do not run on the nightly schedule or on a manual dispatch. See 
 
 Build caching and linking:
 
-- Hosted checks and builds run independently. The test jobs start as soon as the archive is ready. Only `main` saves dependencies. Hosted checks restore `rust-linux` and builds restore `rust-linux-archive`. The test parts do not compile. pp-local parts skip the action and use the container's sccache instead.
+- Hosted checks and builds run independently. The test jobs start as soon as the archive is ready. Only `main` saves dependencies. Hosted checks use the `rust-linux` prefix and builds use `rust-linux-archive`. Both include the hash of the virtual workspace manifest and repository Cargo config. The test parts do not compile. pp-local parts skip the action and use the container's sccache instead.
 - Linux installs `mold` and links with it through `CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C link-arg=-fuse-ld=mold`. The nightly Windows and macOS builds keep their default linkers.
 - On GitHub-hosted Linux runners only, a part prints `df -h /` and deletes preinstalled toolchains it never uses (`/usr/share/dotnet`, `/usr/local/lib/android`, `/opt/ghc`, `/usr/local/.ghcup` and CodeQL in the tool cache) when fewer than 50G are free. The GRE-1649 warm run spent about two minutes on that delete while 80G were still free, and one default-feature tree fits without it. pp-local skips the step. A hosted part prints `df -h /` again after nextest.
 - The workflow uses `line-tables-only` except for the hosted archive. The archive omits debug symbols to reduce transfers. Assertions and overflow checks stay on, but stack traces from those binaries lack symbols.
@@ -694,8 +694,10 @@ Pull request jobs run on GitHub-hosted runners. pp-local runs only pushes to `ma
 
 ### Linux Rust runner
 
-The Linux parts run on `[self-hosted, linux, x64, pp-local]` for a push to
-`main`. A pull request and a merge group run them on `ubuntu-latest`. A merge
+A push to `main` that changes a Rust manifest, the lockfile, Cargo configuration,
+the toolchain or this workflow runs on `ubuntu-latest` to populate both hosted
+caches. Other pushes prefer `[self-hosted, linux, x64, pp-local]`. Pull requests
+and merge groups run on `ubuntu-latest`. A merge
 group holds PR code that has not landed, and the shared pp-local cache only
 sees code from `main`. The nightly schedule and a manual dispatch do not run
 these parts. pp-local is six ephemeral JIT slots, two on each of three VMs, and

@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Pick the runners for the Rust and packaged-smoke jobs.
 
-Main pushes and manual runs use pp-local for the Linux Rust jobs unless the
+Pushes that change dependency inputs prime both hosted caches. Other main
+pushes and manual runs use pp-local for the Linux Rust jobs unless the
 PP_RUST_RUNNER repository variable says hosted or the fleet looks unavailable.
 Pull requests, merge groups and the nightly schedule stay on GitHub-hosted
 runners. A merge group holds PR code that has not landed, and the shared
@@ -18,6 +19,8 @@ from datetime import datetime, timedelta, timezone
 import json
 import os
 from pathlib import Path
+import re
+import subprocess
 import sys
 import urllib.error
 import urllib.request
@@ -86,6 +89,17 @@ def choose(env, fetch, now):
         return HOSTED, "pull requests stay on GitHub-hosted runners"
     if event not in LOCAL_EVENTS:
         return HOSTED, f"{event or 'unknown'} events stay hosted"
+    # A hosted job must write the default-branch caches before PRs can restore them.
+    # Missing push history also takes the hosted path, with every check enabled.
+    if event == "push" and "PUSH_BEFORE" in env:
+        before = env["PUSH_BEFORE"]
+        if not re.fullmatch("[0-9a-f]{40}", before) or before == "0" * 40:
+            return HOSTED, "missing push base"
+        inputs = ["rust/Cargo.lock", "rust/Cargo.toml", "rust/**/Cargo.toml", "rust-toolchain.toml",
+                  "rust/**/rust-toolchain*", "rust/rust-toolchain*", ".cargo/config.toml",
+                  "rust/.cargo/config.toml", "rust/**/.cargo/config.toml", ".github/workflows/rust-cross-os.yml"]
+        if subprocess.run(["git", "diff", "--quiet", before, "HEAD", "--", *inputs]).returncode:
+            return HOSTED, "refresh hosted Rust dependency caches"
     mode = env.get("PP_RUST_RUNNER", "").strip().lower() or "local"
     if mode == "hosted":
         return HOSTED, "PP_RUST_RUNNER=hosted"

@@ -85,6 +85,7 @@ jobs:
           HEAD_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name }}
           RUN_ID: ${{ github.run_id }}
           PP_RUST_RUNNER: ${{ vars.PP_RUST_RUNNER }}
+          PUSH_BEFORE: ${{ github.event.before }}
           RUNNER_TOKEN: ${{ secrets.PP_RUNNER_READ_TOKEN }}
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -151,7 +152,7 @@ jobs:
         if: env.PP_RUNNER_KIND != 'pp-local'
         with:
           # A shared-key replaces both the job id and key. Stripped tests need a separate cache.
-          shared-key: ${{ env.PART == 'build' && 'rust-linux-archive' || 'rust-linux' }}
+          shared-key: ${{ env.PART == 'build' && 'rust-linux-archive' || 'rust-linux' }}-${{ hashFiles('rust/Cargo.toml', '.cargo/config.toml') }}
           workspaces: rust -> target
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11

@@ -285,7 +285,8 @@ class MergeGroupWorkflowTests(unittest.TestCase):
                     cache = next(step for step in parts["steps"]
                                  if step.get("uses", "").startswith("Swatinem/rust-cache@"))
                     self.assertEqual(cache["with"]["shared-key"],
-                                     "${{ env.PART == 'build' && 'rust-linux-archive' || 'rust-linux' }}")
+                                     "${{ env.PART == 'build' && 'rust-linux-archive' || 'rust-linux' }}-"
+                                     "${{ hashFiles('rust/Cargo.toml', '.cargo/config.toml') }}")
                     self.assertEqual(cache["with"]["save-if"], "${{ github.ref == 'refs/heads/main' }}")
                     self.assertNotIn("rust-linux-rebuild", jobs)
                     failed = {"github": {"event_name": "merge_group"}, "needs": {
@@ -301,6 +302,9 @@ class MergeGroupWorkflowTests(unittest.TestCase):
                          Loader=yaml.BaseLoader)["jobs"]
         self.assertIn("github.event_name == 'merge_group'", jobs["rust-linux"]["if"])
         self.assertIn("github.event_name == 'merge_group'", jobs["rust-linux-build"]["if"])
+        self.assertIn("github.event_name == 'merge_group'", jobs["rust-linux-check"]["if"])
+        selector = next(step for step in jobs["changes"]["steps"] if step.get("id") == "runner")
+        self.assertEqual(selector["env"]["PUSH_BEFORE"], "${{ github.event.before }}")
         self.assertNotIn("merge_group", jobs["rust-nightly"]["if"])
         self.assertIn("github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'",
                       jobs["rust-nightly"]["if"])

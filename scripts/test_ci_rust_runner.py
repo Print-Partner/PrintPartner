@@ -1,5 +1,6 @@
 """Exercise the Linux Rust runner choice without calling GitHub."""
 
+import contextlib
 from datetime import datetime, timedelta, timezone
 import importlib.util
 import json
@@ -70,6 +71,32 @@ class RustRunnerTests(unittest.TestCase):
                 with self.subTest(event=event, mode=mode):
                     self.assertEqual(self.choose(EVENT_NAME=event, PP_RUST_RUNNER=mode)[0],
                                      runner.LOCAL)
+
+    def test_dependency_push_seeds_the_hosted_caches_even_with_a_local_slot(self):
+        with tempfile.TemporaryDirectory() as directory, contextlib.chdir(directory):
+            def git(*args):
+                return subprocess.check_output(["git", "-c", "user.name=CI", "-c", "user.email=ci@example.org",
+                                                *args], text=True).strip()
+
+            git("init", "-q")
+            git("commit", "-qm", "base", "--allow-empty")
+            for path, expected in (("rust/crates/pp-core/src/lib.rs", runner.LOCAL),
+                                   ("rust/crates/pp-core/Cargo.toml", runner.HOSTED),
+                                   ("rust/Cargo.toml", runner.HOSTED), ("rust/Cargo.lock", runner.HOSTED),
+                                   ("rust-toolchain.toml", runner.HOSTED), (".cargo/config.toml", runner.HOSTED),
+                                   ("rust/.cargo/config.toml", runner.HOSTED),
+                                   ("rust/crates/pp-core/.cargo/config.toml", runner.HOSTED),
+                                   ("rust/rust-toolchain.toml", runner.HOSTED),
+                                   (".github/workflows/rust-cross-os.yml", runner.HOSTED)):
+                with self.subTest(path=path):
+                    before = git("rev-parse", "HEAD")
+                    Path(path).parent.mkdir(parents=True, exist_ok=True)
+                    Path(path).touch()
+                    git("add", path)
+                    git("commit", "-qm", path)
+                    self.assertEqual(self.choose(PUSH_BEFORE=before)[0], expected)
+            for invalid in ("", "0" * 40, "HEAD~1"):
+                self.assertEqual(self.choose(PUSH_BEFORE=invalid)[0], runner.HOSTED)
 
     def test_runner_token_needs_an_online_idle_pp_local_runner(self):
         for runners, expected in (

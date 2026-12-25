@@ -31,8 +31,18 @@ The job installs `web/`, builds the desktop assets (including `@print-partner/ui
 | --- | --- |
 | GRE-1796 | `slice0_mount::slice0_mount_over_limit_body_gets_the_413_over_a_real_socket` (pp-gateway) |
 | GRE-1799 | `health::tests::*` in the `pp-server` binary |
+| GRE-1680 | Names matching `ticket_gre_1679`, `ticket_gre_1680` or `ticket_t_38_` in `pp-gateway` |
+| GRE-1680 | Names matching `ticket_gre_1679` in `pp-core` |
+| GRE-1680 | Names matching `ticket_gre_1679` or `ticket_gre_1680` in `pp-desktop` |
 
-Both calls use the default build of `-p pp-gateway -p pp-server`. `--no-tests=fail` fails a call that matches no test, so renaming the single-test call fails it. The GRE-1799 call matches `health::tests::` by prefix, so it fails only if all seven tests leave that module. A pass proves only these tests on `windows-latest`. It does not prove the rest of the workspace on Windows, and a pull request that changes only skip-list paths does not run it. Pull requests restore the `rust-windows-tests` cache and never save it; a dispatch on `main` saves it. There is no local equivalent on Linux, and `just ci` does not run it. On a Windows machine with Node 24.21.0, run the job's two steps from Git Bash: `npm --prefix web ci`, `npm --prefix web run build` and `build-desktop-manifest.py`, then, for example, `cargo nextest run --manifest-path rust/Cargo.toml --locked -p pp-gateway -E 'test(=slice0_mount::slice0_mount_over_limit_body_gets_the_413_over_a_real_socket)'`.
+The first three calls share `-p pp-gateway -p pp-server` so Cargo can reuse the gateway binaries. The gateway filter selects only `pp-gateway` tests. The last two calls build `pp-core` and `pp-desktop` separately. Every filter must match at least one test. For a prefix or pattern, the job can still pass if individual tests move out of the selection.
+
+The job covers these selections on `windows-latest`. Pull requests restore the `rust-windows-tests` cache. A dispatch on `main` saves it. There is no local equivalent on Linux, and `just ci` does not run it. To check the gateway selection on Windows with Node 24.21.0, follow the asset and manifest steps in the workflow, then run this command from Git Bash.
+
+```bash
+cargo nextest run --manifest-path rust/Cargo.toml --locked --no-fail-fast --no-tests=fail \
+  -p pp-gateway -p pp-server -E 'package(pp-gateway) & test(/ticket_gre_1679|ticket_gre_1680|ticket_t_38_/)'
+```
 
 Draft pull requests skip CI jobs before runner allocation, while each job still reports a skipped check. Marking a PR ready starts CI. Converting it back to a draft cancels its older PR run.
 

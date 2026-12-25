@@ -445,7 +445,9 @@ class LocalCiTests(unittest.TestCase):
 
         # UI-test-only branch runs web-assets, ui-package, workaround-ratchet and
         # duplication, which scans web/apps/ui; skips Rust.
-        ci = LocalCi(self, changed=["web/apps/ui/src/farm/AnswerClearsNotice.test.tsx", "docs/farm-log.md"])
+        ci = LocalCi(self, changed=["web/apps/ui/src/farm/AnswerClearsNotice.test.tsx",
+                                    "web/apps/ui/src/core/overview.test-utils.ts",
+                                    "web/apps/ui/src/builds/sendQueueFake.test-utils.tsx", "docs/farm-log.md"])
         self.assertEqual(ci("--fast"), 0)
         for ran in ("web-assets", "ui-package", "workaround-ratchet", "duplication",
                     "agent-guidance", "case-collisions"):

@@ -13,14 +13,15 @@ The nightly schedule (`37 7 * * *`) and a manual dispatch of Rust cross-OS build
 
 #### Windows tests on pull requests
 
-`rust (windows tests)` in `rust-cross-os.yml` runs named Windows tests on `windows-latest` (GRE-1811). It is not a required check, so a red run does not block a merge. It runs on a manual dispatch of Rust cross-OS on any branch, and on a ready pull request when `scripts/ci-path-filter.py windows-tests` selects it. It does not run on pushes, merge groups or the nightly schedule. The job runs for every pull request except those that change only docs/, root Markdown, non-build governance/sync/evidence scripts, or other workflow files; it is optional and runs in parallel, so it cannot block or delay a merge, at the cost of Windows runner minutes on most PRs.
+`rust (windows tests)` in `rust-cross-os.yml` runs selected tests on `windows-latest` (GRE-1811). The optional job runs on a manual dispatch of Rust cross-OS on any branch and on ready pull requests selected by `scripts/ci-path-filter.py windows-tests`. It skips pushes, merge groups and the nightly schedule. Its result does not block a merge.
 
 The filter skips the job only when every changed path is on the skip list:
 
 - `docs/**`.
 - Markdown files at the repository root (`*.md` directly in the root, nothing deeper).
 - Non-build governance, sync and evidence scripts: `scripts/linear/**`, `scripts/evidence/**`, `scripts/merge_class.py`, `scripts/agent-guard.py`, `scripts/post_pp_score_status.py` and their tests.
-- Non-bundled web/UI test files: `web/test/**`, `web/apps/ui/test/**`, `web/apps/ui/src/test/**`, and any `web/apps/ui/**` file whose basename contains `.test.` or `.spec.`.
+- Web tests in `web/test/**`, `web/apps/ui/test/**` or `web/apps/ui/src/test/**`, and files under `web/apps/ui/` with `.test.` or `.spec.` in the filename.
+- UI test helpers under `web/apps/ui/src/` whose filenames end in `.test-utils.ts` or `.test-utils.tsx`. A file such as `src/testSetup.ts` still selects the job.
 - Files under `.github/**`, except `.github/workflows/rust-cross-os.yml` and `.github/zizmor.yml`.
 
 Any other path selects it: everything under `rust/`, non-test `web/` paths (including `web/apps/ui/src/*.tsx` and `web/packages/rust-client`), `fixtures/` and other `scripts/`, any other root file, and any new top-level directory. Over-selection is intended, so a new input cannot be forgotten. A change that mixes skipped and other paths runs the job. So do an empty diff, a missing or malformed base or head SHA, a failed `git diff`, and every manual dispatch.
@@ -36,7 +37,9 @@ Both calls use the default build of `-p pp-gateway -p pp-server`. `--no-tests=fa
 
 Draft pull requests skip CI jobs before runner allocation, while each job still reports a skipped check. Marking a PR ready starts CI. Converting it back to a draft cancels its older PR run.
 
-On a ready pull request, `rust (linux)` runs when `scripts/ci-path-filter.py rust` finds a change to `rust/**`, `rust-toolchain.toml`, `web/package*.json`, `web/apps/**`, `web/packages/**`, `web/tsconfig*.json`, `web/scripts/atomic-package-build.mjs`, `web/scripts/storage-fixtures/**`, `fixtures/**`, `scripts/setup-ci-linux.sh`, `.github/actions/linux-gui-deps/action.yml`, the workflow itself, or the CI filter scripts and their tests. Other changes skip it while keeping its check report present. The filter is a job `if`, not a workflow `paths:` list, so a skip still reports `skipped`. Markdown is not a Rust input, except the legal texts under `web/apps/server/src/data/` that pp-api and pp-gateway embed, and anything under `fixtures/`. Non-bundled UI/web test files (`web/test/**`, `web/apps/ui/test/**`, `web/apps/ui/src/test/**`, and any `web/apps/ui/**` file whose basename contains `.test.` or `.spec.`) are also skipped for `rust`, `rust-image`, and `windows-tests` on pull requests (`ui` still typechecks and builds `@print-partner/ui`, and merge groups run all jobs). A change under `web/apps/web/` still selects `rust (linux)` because the job builds that tree into the manifest.
+On a ready pull request, `scripts/ci-path-filter.py rust` selects `rust (linux)` for changes to Rust, UI assets, shared packages, fixtures, embedded legal notices, build inputs and the CI selectors themselves. The job reports `skipped` when the filter finds no relevant change.
+
+For changes limited to the [web tests and UI test helpers listed above](#windows-tests-on-pull-requests), pull requests skip `rust`, `rust-image` and `windows-tests`. Local `just ci --fast` also skips the Rust steps. Web CI still typechecks, builds and tests the UI. The desktop jobs still select changes under `web/apps/ui/`. A production edit in the same diff selects its usual checks. Pushes, merge groups and full local CI keep their usual checks.
 
 When the Linux job runs on a pull request, nextest uses the affected-crate filter from `scripts/ci-affected-nextest-filter.py`: for each changed `rust/crates/<pkg>/` path it unions `rdeps(=<pkg>)`. A crate whose sources read another crate's files by path joins the selection when that crate changes. The nextest step passes `--no-tests=warn`. Shared inputs (workspace `Cargo.toml` / `Cargo.lock`, toolchain, web assets, fixtures, `rust/tests/**`, `rust/scripts/**`, the workflow, or the filter scripts) keep `all()`. Clippy covers the whole workspace. On `ubuntu-latest` that same filter is applied in six parts, `--partition hash:1/6` through `hash:6/6`. A part that matches nothing passes because of `--no-tests=warn`. pp-local runs one part, `hash:1/1`, which is the whole filter.
 

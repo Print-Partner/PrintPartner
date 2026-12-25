@@ -312,8 +312,11 @@ export function onWritten(listener: () => void): () => void {
   return () => void written.delete(listener);
 }
 
-async function send(path: string, init: RequestInit, write: boolean, options?: FetchOptions) {
+async function send(path: string, init: RequestInit, changesData: boolean, options?: FetchOptions) {
   try {
+    if (changesData && endingSignal) {
+      init.signal = init.signal ? AbortSignal.any([endingSignal, init.signal]) : endingSignal;
+    }
     const response = await fetch(path, init);
     // Before the listeners hear of the write: a page whose session ended reads nothing again. What
     // a redirect led to is not the core's refusal, where none is followed.
@@ -321,7 +324,7 @@ async function send(path: string, init: RequestInit, write: boolean, options?: F
     if (response.status === 401 && isAnswer) reportUnauthorized(options, path);
     return response;
   } finally {
-    if (write && !options?.asks) for (const listener of written) listener();
+    if (changesData) for (const listener of written) listener();
   }
 }
 
@@ -339,16 +342,15 @@ export async function fetchCore(
   const method = (init?.method ?? "GET").toUpperCase();
   const write = method !== "GET" && method !== "HEAD";
   const manual = write || options?.rejectRedirect === true;
-  // Read before anything is awaited, as `endSession` sets it only while it calls this.
-  const ending = write && !options?.asks ? endingSignal : undefined;
-  const isHeld = write && !options?.asks && !ending;
+  const changesData = write && !options?.asks;
+  // The sign-out request must reach fetch before endSession clears its signal.
+  const isHeld = changesData && !endingSignal;
   while (isHeld && signingOut) await signingOut;
   refuseEnded(path, isHeld);
   // A followed 307 or 308 sends the write again to the Location.
   const sent: RequestInit = { ...init, credentials: "same-origin" };
-  if (ending) sent.signal = init?.signal ? AbortSignal.any([ending, init.signal]) : ending;
   if (manual) sent.redirect = "manual";
-  const response = await send(path, sent, write, options);
+  const response = await send(path, sent, changesData, options);
   if (manual && redirectAnswer(response)) {
     throw write
       ? new RedirectedWrite(method, path, response.status, response.redirected)

@@ -39,7 +39,8 @@ GRE-2172 adds the four routes to `pp-api`'s client contract as `createPairingCod
 
 - Settings -> Sharing and devices lists every session: name (or "Unnamed device"), user agent, sign-in provider, paired or signed-in time, last seen, session end, and a "Current device" tag. It never shows a token or digest.
 - Pair a device issues a code and shows it with a countdown from `ttl_seconds`, Copy code, Copy pairing link, and a QR code of `qr_url`. `src/settings/qr.ts` draws the QR code in the page (byte mode, level M, versions 1 to 10); no request leaves the page.
-- Revoke ends another device's session at once and reads the list again. Revoking the current device asks first, then opens `/login`.
+- Revoke ends another device's session at once and reads the list again. Revoking the current device asks first, then opens `/login` on success.
+- **Revoke this device** and the header's **Sign out** list unsaved Plan edits by Build, including saves the core has yet to confirm. **Cancel** keeps the page and the edits. The user can still sign out if a save never finishes. Plan fields are read-only until the sign-out request finishes.
 - `/login` has a "Pair with a 6-digit code" form with an optional device name. A `/login#pairing-code=<code>` link opens it with the code filled in and replaces the history entry without the fragment, keeping `?next=`. A refusal shows "Invalid or expired pairing code" (`401`) or "Too many pairing attempts; try again later" (`429`) and never repeats the code. A success opens the `next` page.
 
 Network sharing and HTTPS trust are still set where Print Partner runs, not on this screen.

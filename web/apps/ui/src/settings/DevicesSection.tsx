@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useId, useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useNavigate } from "react-router";
 import { endSession, SENDS_NOTHING, signOutInDoubt } from "../core/client";
 import {
@@ -9,10 +9,10 @@ import {
   type PairingCode,
   revokeDevice,
 } from "../core/devices";
-import { usePlanSaving } from "../core/planSaves";
 import { reason, resendable } from "../core/writes";
 import { Dialog } from "../frame/Dialog";
 import { OFFLINE_REASON, useConnection } from "../frame/connection";
+import { useUnsavedWork } from "../frame/unsavedWork";
 import { encodeQr, qrPath } from "./qr";
 
 const SIGN_IN = "/login";
@@ -169,21 +169,17 @@ function ConfirmSignOut({ busy, problem, onConfirm, onClose }: {
   onConfirm: () => void;
   onClose: () => void;
 }) {
-  // Signing out drops the Plan cache, and with it an edit the Plan tab still holds.
-  const off = usePlanSaving("Revoke");
-  const offId = useId();
+  const unsaved = useUnsavedWork();
   return (
     <Dialog title="Revoke this device?" onClose={onClose}>
       <p>This is the device you are using now. Revoking it signs this browser out at once.</p>
+      {unsaved.list(null)}
       {busy && <p role="status">Revoking this device.</p>}
       {problem && <p role="alert" className="pp-field-error">{problem}</p>}
-      {off && !busy && <p id={offId} role="status" className="pp-mutation-reason">{off}</p>}
       <div className="pp-dialog-actions">
         <button type="button" className="pp-button" onClick={onClose}>Cancel</button>
         <button type="button" className="pp-button pp-button-primary"
-          aria-disabled={busy || off !== null || undefined}
-          aria-describedby={off && !busy ? offId : undefined}
-          onClick={() => !busy && off === null && onConfirm()}>
+          aria-disabled={busy || undefined} onClick={() => !busy && onConfirm()}>
           Revoke and sign out
         </button>
       </div>

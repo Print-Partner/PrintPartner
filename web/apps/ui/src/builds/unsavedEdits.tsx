@@ -1,7 +1,8 @@
 import type { ProfileList } from "@print-partner/rust-client";
 import { hashKey, useQueryClient, type QueryClient } from "@tanstack/react-query";
-import { useId, useLayoutEffect, useState, useSyncExternalStore } from "react";
+import { useId, useLayoutEffect, useState, useSyncExternalStore, type ReactNode } from "react";
 import { buildsQuery } from "../core/builds";
+import type { UnsavedWork } from "../frame/unsavedWork";
 import { identityOf, type PlanData } from "./plan";
 
 /** One value typed in one field. */
@@ -168,6 +169,14 @@ function createUnsavedEdits() {
     if (!lastRead || (own && own.at > lastRead.at)) return knownIn(field, edit);
     return edit.read(lastRead.plan);
   };
+  /**
+   * A value set back to what the Plan holds is no edit, unless a save that this page sent can have
+   * put another there.
+   */
+  const isSetBack = (field: string, edit: Edit) =>
+    edit.state === "typed" &&
+    edit.value === latestIn(field, edit) &&
+    (sentValues.get(field) ?? []).every(({ value }) => value === edit.value);
   const isNewer = (field: string, at: number) => (edits.get(field)?.at ?? 0) > at;
   const forgetSent = (field: string, isPast: (sent: SentValue) => boolean) =>
     void sentValues.set(
@@ -210,19 +219,13 @@ function createUnsavedEdits() {
     /** The moment, for `Taken`. */
     now: () => clock,
     isNote,
-    /**
-     * The edits that the user cannot see in a field, also one whose save has no answer yet. A value set
-     * back to what the Plan holds is none, unless a save that this page sent can have put another there.
-     */
+    /** Every edit, also one whose save has no answer yet. */
+    unsaved: () => [...edits].filter(([field, edit]) => !isSetBack(field, edit)),
+    /** Those that the user cannot see in a field. */
     offScreen: () =>
-      [...edits].filter(([field, edit]) => {
-        const isSetBack = edit.state === "typed" && edit.value === latestIn(field, edit);
-        const isSame = ({ value }: SentValue) => value === edit.value;
-        return (
-          !(isTabOpen && onScreen.has(edit.owner)) &&
-          !(isSetBack && (sentValues.get(field) ?? []).every(isSame))
-        );
-      }),
+      [...edits].filter(
+        ([field, edit]) => !(isTabOpen && onScreen.has(edit.owner)) && !isSetBack(field, edit),
+      ),
     /** What the core last called the Build. */
     buildName: () => buildName,
     called: (name: string) => {
@@ -485,12 +488,52 @@ export const hasUnsaved = (client: QueryClient) =>
 
 /** The edits, by Build, that no field on screen shows. It follows them, as a save can still land. */
 export function OffScreenEdits({ client }: { client: QueryClient }) {
-  return [...plansOf(client)].map(([id, edits]) => <OffScreenOf key={id} id={id} edits={edits} />);
+  return [...plansOf(client)].map(([id, edits]) => (
+    <EditsOf key={id} id={id} edits={edits} which="offScreen" />
+  ));
 }
 
-function OffScreenOf({ id, edits }: { id: number; edits: UnsavedEdits }) {
+/** The number of edits that are not saved, of every Build. */
+const countUnsaved = (client: QueryClient) =>
+  [...plansOf(client).values()].reduce((count, edits) => count + edits.unsaved().length, 0);
+
+/** What **Sign out** drops: every edit that is not saved, of every Build (`UnsavedWork`). */
+export const unsavedPlanWork = (client: QueryClient): UnsavedWork => ({
+  isAny: () => countUnsaved(client) > 0,
+  list: (none) => <AllUnsaved client={client} none={none} />,
+});
+
+function AllUnsaved({ client, none }: { client: QueryClient; none: ReactNode }) {
+  const plans = plansOf(client);
+  const count = useSyncExternalStore(
+    (listener) => {
+      const stops = [...plans.values()].map((edits) => edits.subscribe(listener));
+      return () => stops.forEach((stop) => stop());
+    },
+    () => countUnsaved(client),
+  );
+  if (count === 0) return none;
+  return (
+    <>
+      {[...plans].map(([id, edits]) => (
+        <EditsOf key={id} id={id} edits={edits} which="unsaved" />
+      ))}
+      <p>Signing out drops them.</p>
+    </>
+  );
+}
+
+function EditsOf({
+  id,
+  edits,
+  which,
+}: {
+  id: number;
+  edits: UnsavedEdits;
+  which: "offScreen" | "unsaved";
+}) {
   useSyncExternalStore(edits.subscribe, edits.all);
-  const left = edits.offScreen();
+  const left = edits[which]();
   if (!left.length) return null;
   return (
     <>

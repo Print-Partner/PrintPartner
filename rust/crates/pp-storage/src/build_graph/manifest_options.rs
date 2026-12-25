@@ -18,9 +18,17 @@ use std::{
 
 #[derive(Clone, Debug)]
 pub enum ManifestOptionsCommand {
-    ReadKit { build: PositiveId },
-    SaveKit { build: PositiveId, request: Vec<u8> },
-    ReadBuilder { build: PositiveId },
+    ReadKit {
+        build: PositiveId,
+    },
+    SaveKit {
+        build: PositiveId,
+        request: Vec<u8>,
+        expected: Option<Box<KitManifest>>,
+    },
+    ReadBuilder {
+        build: PositiveId,
+    },
 }
 impl ManifestOptionsCommand {
     fn build(&self) -> i64 {
@@ -180,7 +188,17 @@ impl BuildGraphClient {
                 return Ok(BuildOutcome::Manifest(ManifestOptionsOutcome::MissingBuild));
             };
             let kit = match &command {
-                ManifestOptionsCommand::SaveKit { request, .. } => {
+                ManifestOptionsCommand::SaveKit {
+                    request, expected, ..
+                } => {
+                    if expected
+                        .as_deref()
+                        .is_some_and(|kit| *kit != captured.stored_selections())
+                    {
+                        return Ok(BuildOutcome::Manifest(
+                            ManifestOptionsOutcome::StaleObservation,
+                        ));
+                    }
                     match KitManifest::from_request(request) {
                         Ok(kit) => Some(kit),
                         Err(detail) => {

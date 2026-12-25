@@ -30,7 +30,7 @@ use std::{
 };
 
 pub(super) const READ_TOOLS: [&str; 2] = ["list_source_categories", "preview_source_naming"];
-pub(super) const PROPOSE_TOOLS: [&str; 9] = [
+pub(super) const PROPOSE_TOOLS: [&str; 10] = [
     "propose_set_source_category",
     "propose_create_source_category",
     "propose_rename_source_category",
@@ -40,6 +40,7 @@ pub(super) const PROPOSE_TOOLS: [&str; 9] = [
     "propose_update_source",
     "set_source_git_ref",
     "propose_source_mapping",
+    "start_sync",
 ];
 
 const MAX_DEPTH: usize = 8;
@@ -1127,10 +1128,93 @@ impl ProductMcp {
             "propose_add_source" => self.propose_add_source(args, p, by).await,
             "propose_update_source" => self.propose_update_source(args, p, by).await,
             "set_source_git_ref" => self.propose_set_source_git_ref(args, p, by).await,
+            "start_sync" => self.propose_sync(args, p, by).await,
             "propose_source_mapping" => self.propose_source_mapping(args, p, by).await,
             _ => Err(fail(Code::InvalidInput, "Unknown source tool.")),
         };
         res.unwrap_or_else(|e| e)
+    }
+
+    async fn propose_sync(
+        &self,
+        args: &Value,
+        p: PresentedCredential,
+        by: StagedBy,
+    ) -> Result<ToolResult, ToolResult> {
+        let plan = parse_opt_plan_id(args)?;
+        if let Some(build) = plan {
+            self.check_plan(&p, build, None).await?;
+        }
+        let (_, sources) = self.read_sources(&p).await?;
+        let ids: BTreeSet<u64> = if args.get("project_ids").is_some() {
+            crate::jobs::source_ids(args)
+                .map_err(inv_t)?
+                .into_iter()
+                .collect()
+        } else {
+            BTreeSet::from([resolve_src(&sources, args)?.id as u64])
+        };
+        let names: Vec<_> = sources
+            .iter()
+            .filter(|source| ids.contains(&(source.id as u64)))
+            .map(|source| source.name.as_str())
+            .collect();
+        if names.len() != ids.len() {
+            return Err(fail(
+                Code::SourceNotFound,
+                "One or more Sources were not found.",
+            ));
+        }
+        let description = if names.len() <= 4 {
+            names.join(", ")
+        } else {
+            format!("{} Sources", names.len())
+        };
+        let action = ProposedAction::new(
+            "start_sync",
+            plan.map_or(0, |build| build.get() as i64),
+            format!("Sync {description}"),
+            &format!("Start a Source sync for {description}."),
+            Map::from_iter([
+                ("project_ids".into(), json!(ids)),
+                ("source_names".into(), json!(names)),
+            ]),
+        );
+        Ok(self.stage_action(action, None, p, by).await)
+    }
+
+    async fn confirm_sync(&self, action: ProposedAction, p: PresentedCredential) -> Decision {
+        use pp_storage::jobs::{JobFailure, Outcome};
+        let ids = match crate::jobs::source_ids(&Value::Object(action.params)) {
+            Ok(ids) => ids,
+            Err(detail) => {
+                return Decision::confirmed(
+                    Refusal::new(Code::InvalidInput, detail).confirmation(),
+                );
+            }
+        };
+        let client = self.reads.jobs.clone();
+        let wait = self.reads.wait;
+        let key = format!("mcp:source-sync:{}", action.id);
+        match tokio::task::spawn_blocking(move || {
+            crate::jobs::enqueue_source_sync(
+                &client,
+                crate::jobs::job_credential(p),
+                key,
+                ids,
+                wait,
+            )
+        })
+        .await
+        {
+            Ok(Ok(Outcome::Job(job, _))) => {
+                Decision::confirmed(json!({"ok": true, "result": {"job_id": job.job_id}}))
+            }
+            Ok(Err(error)) if !matches!(error.downcast_ref(), Some(JobFailure::CommitUnknown)) => {
+                super::recipe_edits::to_decision(writer_failure(&error.into()), UNKNOWN_MSG)
+            }
+            _ => Decision::unknown(UNKNOWN_MSG),
+        }
     }
 
     async fn check_plan(
@@ -1293,8 +1377,14 @@ impl ProductMcp {
             })
             .collect();
         let rb = bits.join(", ");
+        let tag_change = if !params.contains_key("tag") {
+            params.insert("tag".into(), Value::Null);
+            " Clear any existing tag."
+        } else {
+            ""
+        };
         let sum = format!(
-            "Update Git ref on \"{}\" ({rb}). Sync the source after Apply so files match.",
+            "Update Git ref on \"{}\" ({rb}).{tag_change} Sync the source after Apply so files match.",
             src.name
         );
         let act = ProposedAction::new(
@@ -1496,10 +1586,17 @@ impl ProductMcp {
         action: ProposedAction,
         p: PresentedCredential,
     ) -> Decision {
-        let Ok(client) = self.catalog_client(&p) else {
-            return Decision::confirmed(
-                Refusal::new(Code::Unauthorized, "The API key was not accepted.").confirmation(),
-            );
+        if action.action_type == "start_sync" {
+            return self.confirm_sync(action, p).await;
+        }
+        let client = match &p {
+            PresentedCredential::Session(secret) => self
+                .reads
+                .catalog_sessions
+                .session(Secret::new(secret.clone())),
+            PresentedCredential::ApiKey { secret, .. } => {
+                self.reads.catalog.key(Secret::new(secret.clone()))
+            }
         };
         let (builds, wait) = (self.reads.builds.clone(), self.reads.wait);
         match tokio::task::spawn_blocking(move || {
@@ -1602,7 +1699,11 @@ fn save_kit_selections(
     }
     let request = serde_json::to_vec(&json!({ "kit": kv }))
         .map_err(|_| Refusal::new(Code::Internal, "Kit serialization failed."))?;
-    man(ManifestOptionsCommand::SaveKit { build, request })?;
+    man(ManifestOptionsCommand::SaveKit {
+        build,
+        request,
+        expected: Some(Box::new(kit)),
+    })?;
     Ok(())
 }
 
@@ -1750,7 +1851,9 @@ fn apply_mutation(
             }
             let patch = SourcePatch {
                 branch,
-                tag: tag.map(Some),
+                tag: tag
+                    .map(Some)
+                    .or_else(|| (m.get("tag") == Some(&Value::Null)).then_some(None)),
                 ..Default::default()
             };
             let updated = catalog_src(
@@ -1790,9 +1893,21 @@ fn apply_mutation(
                 metadata: Some(Map::from_iter([("category".into(), json!(cat))])),
                 ..Default::default()
             };
-            Ok(
-                json!({ "source": catalog_src(client, CatalogRequest::UpdateCatalogSource { id: sid, patch })?, "option_groups": og }),
+            let source = catalog_src(
+                client,
+                CatalogRequest::UpdateCatalogSource { id: sid, patch },
             )
+            .map_err(|refusal| {
+                if plan.is_some() && !og.is_empty() {
+                    Refusal::new(
+                        Code::OutcomeUnknown,
+                        "Kit choices were saved. Review the Source category before trying again.",
+                    )
+                } else {
+                    refusal
+                }
+            })?;
+            Ok(json!({ "source": source, "option_groups": og }))
         }
         _ => Err(inv("Unknown Source mutation proposal.")),
     }

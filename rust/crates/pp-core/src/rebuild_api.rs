@@ -634,7 +634,7 @@ fn read_router_with_updates(
         // ast-grep-ignore: no-writer-family-literal -- Observe existing thumbnails without writing them.
         Some(data.join("thumbs")),
     )?;
-    let (sources_client, jobs_client, catalog_client) = {
+    let (sources_client, jobs_client, catalog_client, catalog_sessions) = {
         let guard = owner
             .lock()
             .map_err(|_| anyhow!("rebuild owner lock poisoned"))?;
@@ -642,6 +642,7 @@ fn read_router_with_updates(
             guard.source_files(policy)?,
             guard.jobs(policy)?,
             guard.catalog_key_access(policy, api_key_tenant.into())?,
+            guard.catalog_access(policy)?,
         )
     };
     let farm_observations = runtime.farm.clone();
@@ -654,6 +655,7 @@ fn read_router_with_updates(
         progress: checkoff_client,
         sources: sources_client,
         catalog: catalog_client,
+        catalog_sessions,
         accepted: accepted_client,
         filaments: filament_client,
         jobs: jobs_client,

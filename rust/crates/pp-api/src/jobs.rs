@@ -210,20 +210,13 @@ async fn sync_sources(
     let client = app.client.clone();
     let credential = job_credential(presented);
     let enqueued = tokio::task::spawn_blocking(move || {
-        client
-            .submit(
-                credential,
-                UserOperation::Enqueue {
-                    key: hex::encode(key),
-                    payload_version: 1,
-                    payload: Payload::Sync {
-                        project_ids: Some(ids),
-                    },
-                },
-                &AtomicBool::new(false),
-                Duration::from_secs(5),
-            )?
-            .receive()
+        enqueue_source_sync(
+            &client,
+            credential,
+            hex::encode(key),
+            ids,
+            Duration::from_secs(5),
+        )
     })
     .await;
     match enqueued {
@@ -244,7 +237,30 @@ async fn sync_sources(
     }
 }
 
-fn source_ids(body: &serde_json::Value) -> std::result::Result<Vec<u64>, &'static str> {
+pub(crate) fn enqueue_source_sync(
+    client: &AtomicJobClient,
+    credential: Credential,
+    key: String,
+    ids: Vec<u64>,
+    wait: Duration,
+) -> Result<Outcome> {
+    client
+        .submit(
+            credential,
+            UserOperation::Enqueue {
+                key,
+                payload_version: 1,
+                payload: Payload::Sync {
+                    project_ids: Some(ids),
+                },
+            },
+            &AtomicBool::new(false),
+            wait,
+        )?
+        .receive()
+}
+
+pub(crate) fn source_ids(body: &serde_json::Value) -> std::result::Result<Vec<u64>, &'static str> {
     let Some(ids) = body.get("project_ids") else {
         return Err("project_ids must list at least one Source");
     };

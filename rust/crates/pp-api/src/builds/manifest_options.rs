@@ -54,6 +54,7 @@ pub(super) async fn save_kit(
         path,
         super::http::SummaryContract::Accepted,
         BuildCommand::Manifest(ManifestOptionsCommand::SaveKit {
+            expected: None,
             build,
             request: bytes.to_vec(),
         }),

@@ -335,7 +335,7 @@ impl ProductMcp {
                 BuildCommand::Manifest(ManifestOptionsCommand::ReadKit { build }),
                 wait,
             ) {
-                Ok(BuildOutcome::Manifest(ManifestOptionsOutcome::Kit { kit, .. })) => *kit,
+                Ok(BuildOutcome::Manifest(ManifestOptionsOutcome::Kit { kit, .. })) => kit,
                 Ok(other) => return manifest_confirm_err(other),
                 Err(r) => return to_decision(r, UNKNOWN_BUILD),
             };
@@ -353,7 +353,11 @@ impl ProductMcp {
             let saved = match build_exec(
                 &builds,
                 &presented,
-                BuildCommand::Manifest(ManifestOptionsCommand::SaveKit { build, request }),
+                BuildCommand::Manifest(ManifestOptionsCommand::SaveKit {
+                    build,
+                    request,
+                    expected: Some(kit),
+                }),
                 wait,
             ) {
                 Ok(BuildOutcome::Manifest(ManifestOptionsOutcome::Saved { kit, .. })) => *kit,
@@ -499,8 +503,8 @@ impl ProductMcp {
             Ok(r) => r,
             Err(msg) => return err_code(Code::InvalidInput, msg),
         };
-        if let Err(err) = self.ensure_plan_owned(&presented, plan).await {
-            return err;
+        if let Err(refusal) = self.ensure_plan_owned(&presented, plan).await {
+            return refusal_tool(refusal);
         }
         let preview: Vec<_> = excludes.iter().take(6).cloned().collect();
         let summary = rationale.unwrap_or_else(|| {
@@ -735,12 +739,8 @@ impl ProductMcp {
                 "Open the Plan page to review changes and rebuild the plan.",
             );
         }
-        if let Err(err) = self.ensure_plan_owned(&presented, build).await {
-            let msg = serde_json::from_str::<Value>(&err.text)
-                .ok()
-                .and_then(|v| v["error"].as_str().map(str::to_owned))
-                .unwrap_or_else(|| "Plan not found".into());
-            return confirm_err(Code::PlanNotFound, msg);
+        if let Err(refusal) = self.ensure_plan_owned(&presented, build).await {
+            return to_decision(refusal, UNKNOWN_BUILD);
         }
 
         let mut completed = Vec::new();
@@ -767,11 +767,16 @@ impl ProductMcp {
                 .await
             {
                 Ok(pair) => pair,
-                Err(msg) => return confirm_err(Code::InvalidInput, msg),
+                Err(msg) => {
+                    return Decision::confirmed(json!({
+                        "ok": false,
+                        "code": Code::InvalidInput.as_str(),
+                        "detail": msg,
+                        "outcome_unknown": !completed.is_empty(),
+                        "result": { "completed_steps": completed },
+                    }));
+                }
             };
-            if decision.is_unknown() {
-                return Decision::unknown(UNKNOWN_BUILD);
-            }
             let body = decision.body();
             if body["ok"] != true {
                 let detail = body["detail"]
@@ -782,6 +787,7 @@ impl ProductMcp {
                     "ok": false,
                     "code": body["code"].as_str().unwrap_or("invalid_input"),
                     "detail": detail,
+                    "outcome_unknown": decision.is_unknown() || !completed.is_empty(),
                     "result": { "completed_steps": completed },
                 }));
             }

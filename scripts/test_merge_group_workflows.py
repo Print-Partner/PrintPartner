@@ -1,3 +1,4 @@
+import hashlib
 import importlib.util
 import json
 import os
@@ -411,18 +412,78 @@ class MergeGroupWorkflowTests(unittest.TestCase):
         self.assertEqual([step["name"] for step in checks], ["cargo fmt", "clippy"])
         self.assertIn("matrix.part == 'check' || matrix.part == '1/1'", checks[1]["if"])
 
-    def test_rust_jobs_let_the_manifest_builder_compile_the_ui_once(self):
+    def test_rust_jobs_build_one_fresh_ui_with_the_dependencies_the_part_needs(self):
         jobs = yaml.load((ROOT / ".github/workflows/rust-cross-os.yml").read_text(),
                          Loader=yaml.BaseLoader)["jobs"]
+        targets = [{"kind": [kind], "test": True, "name": name} for kind, name in
+                   (("lib", "lib"), ("bin", "bin"), *(("test", n) for n in "abcd"))]
+        client = "web/node_modules/@print-partner/rust-client/package.json"
+        ui = "web/apps/ui/package.json"
+
+        def run(job, part, *, missing=None, fallback=False):
+            step, = [s for s in jobs[job]["steps"] if "build-desktop-manifest.py" in s.get("run", "")]
+            if job == "rust-linux-parts":
+                self.assertEqual(step["env"]["NEXTEST_PARTITION"], "${{ matrix.part }}")
+            with tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                (root / "rust").mkdir()
+                (root / "rust/scripts").symlink_to(ROOT / "rust/scripts", target_is_directory=True)
+                (root / "web/apps/ui/dist").mkdir(parents=True)
+                (root / "web/apps/ui/dist/index.html").write_text("stale")
+                (root / "web/package.json").write_text('{"version":"1.0.0"}')
+                for path in (client, ui):
+                    if path != missing:
+                        (root / path).parent.mkdir(parents=True, exist_ok=True)
+                        (root / path).write_text("{}")
+                for name, body in {
+                    "node": "echo /usr/bin/node",
+                    "sudo": "exit 0",
+                    "cargo": 'test "$1" = metadata\necho "$METADATA"',
+                    "npm": (
+                        'test "$VITE_PRINT_PARTNER_DESKTOP" = 1\n'
+                        'echo "$*" >> calls\n'
+                        'if [ "$3" = run ]; then\n'
+                        '  test "$4 $5 $6" = "build --workspace @print-partner/ui"\n'
+                        '  printf fresh > web/apps/ui/dist/index.html\n'
+                        'fi'
+                    ),
+                }.items():
+                    tool = root / name
+                    tool.write_text("#!/bin/sh\nset -eu\n" + body + "\n")
+                    tool.chmod(0o755)
+                metadata = {"packages": [{"targets": targets[:-1] if fallback else targets}]}
+                env = dict(step["env"], PATH=directory + os.pathsep + os.environ["PATH"],
+                           RUNNER_OS="Linux", GITHUB_SHA="b" * 40, NEXTEST_PARTITION=part,
+                           METADATA=json.dumps(metadata), PYTHONDONTWRITEBYTECODE="1")
+                result = subprocess.run(["bash", "-c", step["run"]], env=env, cwd=root,
+                                        text=True, capture_output=True)
+                output = root / "rust/bundle-manifest.json"
+                if missing:
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn(f"Missing {missing} after npm ci", result.stderr)
+                    self.assertFalse(output.exists())
+                    return
+                self.assertEqual(result.returncode, 0, result.stderr)
+                manifest = json.loads(output.read_text())
+                self.assertEqual(manifest["commit"], env["GITHUB_SHA"])
+                self.assertEqual(manifest["replacement_frontend"],
+                                 {"index.html": hashlib.sha256(b"fresh").hexdigest()})
+                install, build = (root / "calls").read_text().splitlines()
+                self.assertEqual(build, f"--prefix {root}/web run build --workspace @print-partner/ui")
+                return install
+
+        full = "--prefix web ci"
+        scoped = full + " --workspace @print-partner/ui"
+        for part in ("1/1", "1/6", "2/6", "3/6", "4/6", "5/6", "6/6", "check"):
+            with self.subTest(part=part):
+                expected = full if part in ("1/1", "1/6", "2/6") else scoped
+                self.assertEqual(run("rust-linux-parts", part), expected)
+        self.assertEqual(run("rust-linux-parts", "3/6", fallback=True), full)
+        self.assertEqual(run("rust-nightly", ""), full)
         for job in ("rust-linux-parts", "rust-nightly"):
-            with self.subTest(job=job):
-                assets, = [s for s in jobs[job]["steps"] if "build-desktop-manifest.py" in s.get("run", "")]
-                self.assertEqual(assets["env"]["VITE_PRINT_PARTNER_DESKTOP"], "1")
-                commands = assets["run"].splitlines()
-                self.assertEqual([c for c in commands if c.startswith("npm ")], ["npm --prefix web ci"])
-                self.assertIn("web/node_modules/@print-partner/rust-client/package.json", assets["run"])
-                self.assertIn("web/apps/ui/package.json", assets["run"])
-                self.assertIn("rust/scripts/build-desktop-manifest.py --web web", commands[-1])
+            for missing in (client, ui):
+                with self.subTest(job=job, missing=missing):
+                    run(job, "4/6", missing=missing)
 
     def test_only_the_hosted_linux_manifest_step_reuses_web_ci_npm_downloads(self):
         jobs = yaml.load((ROOT / ".github/workflows/rust-cross-os.yml").read_text(),

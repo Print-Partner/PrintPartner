@@ -1,10 +1,12 @@
 """Choose Cargo targets before nextest builds the Linux test binaries."""
 
+import argparse
 import json
 import os
 import re
 import subprocess
 import sys
+from typing import NamedTuple
 
 
 MANIFEST = ["--manifest-path", "rust/Cargo.toml", "--locked"]
@@ -47,9 +49,14 @@ def target_plan(packages):
     return sorted(names), has_examples
 
 
+class Selection(NamedTuple):
+    targets: list[str]
+    build_examples: bool = False
+
+
 def selection(part):
     if part == "1/1":
-        return ["--partition", "hash:1/1"]
+        return Selection(["--partition", "hash:1/1"])
     if not re.fullmatch("[1-6]/6", part):
         print(f"Invalid Linux test part: {part!r}", file=sys.stderr)
         sys.exit(2)
@@ -63,21 +70,34 @@ def selection(part):
     if plan is None:
         print(f"Unsupported Cargo target layout, using full workspace hash partition {part}",
               file=sys.stderr)
-        return ["--partition", f"hash:{part}"]
+        return Selection(["--partition", f"hash:{part}"])
     names, has_examples = plan
     index = int(part[0])
-    if index == 1 and has_examples:
+    if index <= 2:
+        return Selection(["--lib", "--bins", "--partition", f"hash:{index}/2"],
+                         index == 1 and has_examples)
+    return Selection([arg for name in names[index - 3::4] for arg in ("--test", name)])
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--install-web", action="store_true")
+    part = os.environ["NEXTEST_PARTITION"]
+    if parser.parse_args().install_web:
+        # The pp-storage library tests run historical Node clients against SQLite.
+        # A full-workspace fallback can put those tests on any part.
+        npm = ["npm", "--prefix", "web", "ci"]
+        if part == "check" or "--test" in selection(part).targets:
+            npm.extend(["--workspace", "@print-partner/ui"])
+        os.execvp("npm", npm)
+
+    selected = selection(part)
+    if selected.build_examples:
         # Explicit test selectors omit the example build that cargo test normally performs.
         result = subprocess.run(["cargo", "build", *MANIFEST, "--workspace", "--examples",
                                  "--profile", "test"])
         if result.returncode:
             sys.exit(result.returncode)
-    if index <= 2:
-        return ["--lib", "--bins", "--partition", f"hash:{index}/2"]
-    return [arg for name in names[index - 3::4] for arg in ("--test", name)]
-
-
-if __name__ == "__main__":
     args = ["cargo", "nextest", "run", *MANIFEST, "--workspace", "--no-fail-fast",
             "--no-tests=warn", "-E", os.environ["NEXTEST_FILTER"]]
-    os.execvp("cargo", args + selection(os.environ["NEXTEST_PARTITION"]))
+    os.execvp("cargo", args + selected.targets)

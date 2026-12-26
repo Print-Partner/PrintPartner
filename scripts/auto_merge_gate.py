@@ -2,8 +2,9 @@
 """Decide whether auto-merge.yml may enable GitHub auto-merge on a PR.
 
 The workflow runs this file from a checkout of the base commit, so a PR cannot change the rules
-that judge it. It reads the changed files that `gh api --paginate --slurp` fetched for the PR and
-the count the pull_request event reports. A PR may auto-merge only when every changed path,
+that judge it. It reads the PR description and file count from the event and the changed files
+from `gh api --paginate --slurp`. A manual hold in the description leaves the merge to Chad.
+Otherwise, a PR may auto-merge only when every changed path,
 including the old path of a rename, is a lane or sensitive path in scripts/merge-classes.json and
 matches no .github/CODEOWNERS entry. Any read or parse failure, or a file list shorter than the
 event's count, refuses: the workflow then leaves the PR for Chad.
@@ -13,6 +14,7 @@ Exit 0: enable. Exit 3: owner review required. Exit 2: the PR could not be class
 
 import argparse
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -111,6 +113,17 @@ def main(argv=None):
     except ValueError:
         print(f"cannot classify the PR, so auto-merge stays off: changed file count {args.expected!r}")
         return UNKNOWN
+    try:
+        event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text(encoding="utf-8"))
+        body = event["pull_request"]["body"]
+        if body is not None and not isinstance(body, str):
+            raise GateError("invalid PR description")
+    except (OSError, ValueError, KeyError, TypeError, GateError):
+        print("cannot read the PR description, so auto-merge stays off")
+        return UNKNOWN
+    if any(line.strip() == "<!-- manual-merge -->" for line in (body or "").splitlines()):
+        print("manual merge requested in the PR description")
+        return OWNER
     code, reason = gate(args.files_json, expected)
     print(reason)
     return code

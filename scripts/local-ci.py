@@ -56,7 +56,7 @@ def cargo(step_id, title, ci_step, command, requires=(("cargo", None),)):
                 env={"NEXTEST_FILTER": "all()", "NEXTEST_PARTITION": "1/1", "INSTA_UPDATE": "no"})
 
 
-NEXTEST = (("cargo", None), ("cargo-nextest", None))
+NEXTEST = (("cargo", None), ("cargo-nextest", None), ("python3", None))
 # The workflow's install step owns the scanner version.
 MACHETE_VERSION = re.search(r"tool: cargo-machete@([0-9.]+)",
                             (ROOT / ".github/workflows/rust-deps-weekly.yml").read_text())[1]
@@ -170,9 +170,7 @@ STEPS = [
          requires=(("git", None), ("cargo", None), ("python3", None)),
          host_only="" if sys.platform == "linux" else "needs Linux for the Clippy baseline"),
     cargo("nextest", "nextest", "nextest",
-          CARGO.format("nextest run")
-          + ' --no-fail-fast --no-tests=warn --partition "hash:${NEXTEST_PARTITION}" -E "$NEXTEST_FILTER"',
-          NEXTEST),
+          "python3 rust/scripts/run-nextest-part.py", NEXTEST),
     Step("rust-windows", "nightly Windows workspace build",
          host_only="needs a Windows runner; the nightly job builds the workspace on windows-latest"),
     Step("rust-macos", "nightly macOS workspace build",

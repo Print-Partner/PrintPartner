@@ -377,6 +377,7 @@ Build caching and linking:
 - Linux installs `mold` and links with it through `CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C link-arg=-fuse-ld=mold`. The nightly Windows and macOS builds keep their default linkers.
 - On GitHub-hosted Linux runners only, a part prints `df -h /` and deletes preinstalled toolchains it never uses (`/usr/share/dotnet`, `/usr/local/lib/android`, `/opt/ghc`, `/usr/local/.ghcup` and CodeQL in the tool cache) when fewer than 50G are free. The GRE-1649 warm run spent about two minutes on that delete while 80G were still free, and one default-feature tree fits without it. pp-local skips the step. A hosted part prints `df -h /` again after nextest.
 - The workflow sets `CARGO_PROFILE_DEV_DEBUG` and `CARGO_PROFILE_TEST_DEBUG` to `line-tables-only`.
+- The Cargo dev and test profiles compile bundled SQLite (`libsqlite3-sys`) at optimization level 1 to reduce CPU time in tests that open many databases. A fresh target directory pays for a slower C compile, even for a build without tests. Our `sccache` setup wraps only the Rust compiler. Local binaries can grow with debug information, and stepping through optimized SQLite can be less predictable. Application code and release builds keep their existing settings.
 
 Each Linux part runs these steps. `check` stops after clippy. A `m/n` part skips clippy and runs nextest. `1/1` runs both.
 

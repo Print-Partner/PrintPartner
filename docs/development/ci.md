@@ -33,13 +33,13 @@ The Windows job installs the UI workspace and its dependencies, including the Ru
 | --- | --- |
 | GRE-1796 | `slice0_mount::slice0_mount_over_limit_body_gets_the_413_over_a_real_socket` (pp-gateway) |
 | GRE-1799 | `health::tests::*` in the `pp-server` binary |
-| GRE-1680 | Names matching `ticket_gre_1679` in `pp-core` |
 | GRE-1680 | Names matching `ticket_gre_1679`, `ticket_gre_1680` or `ticket_t_38_` in `pp-gateway` |
+| GRE-1680 | Names matching `ticket_gre_1679` in `pp-core` |
 | GRE-1680 | Names matching `ticket_gre_1679` or `ticket_gre_1680` in `pp-desktop` |
 
-The first two calls share `-p pp-gateway -p pp-server`. The remaining calls select their own packages. A filter that selects no tests fails. The health check selects by prefix, so it still runs if one test leaves the module and others remain. The job stages the desktop and launches the same installation twice.
+The first three calls share `-p pp-gateway -p pp-server` so Cargo can reuse the gateway binaries. The gateway filters select only `pp-gateway` tests. The last two calls select their own packages. A filter that selects no tests fails. The health check selects by prefix, so it still runs if one test leaves the module and others remain. The job stages the desktop and launches the same installation twice.
 
-This job covers only those selections on `windows-latest`. It has no local equivalent on Linux and `just ci` does not run it. To reproduce the setup and the first filter on Windows with Node 24.21.0, run these commands in Git Bash.
+This job covers only those selections on `windows-latest`. It has no local equivalent on Linux and `just ci` does not run it. To reproduce the setup and the first and third filters on Windows with Node 24.21.0, run these commands in Git Bash.
 
 ```bash
 export VITE_PRINT_PARTNER_DESKTOP=1
@@ -47,6 +47,8 @@ npm --prefix web ci --workspace @print-partner/ui
 python3 rust/scripts/build-desktop-manifest.py --web web --output rust/bundle-manifest.json --commit "$(git rev-parse HEAD)"
 cargo nextest run --manifest-path rust/Cargo.toml --locked --no-fail-fast --no-tests=fail \
   -p pp-gateway -p pp-server -E 'package(pp-gateway) & test(=slice0_mount::slice0_mount_over_limit_body_gets_the_413_over_a_real_socket)'
+cargo nextest run --manifest-path rust/Cargo.toml --locked --no-fail-fast --no-tests=fail \
+  -p pp-gateway -p pp-server -E 'package(pp-gateway) & test(/ticket_gre_1679|ticket_gre_1680|ticket_t_38_/)'
 ```
 
 Draft pull requests skip CI jobs before runner allocation, while each job still reports a skipped check. Marking a PR ready starts CI. Converting it back to a draft cancels its older PR run.

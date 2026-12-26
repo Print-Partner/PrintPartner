@@ -354,8 +354,8 @@ jobs:
           gateway_server=(-p pp-gateway -p pp-server)
           run_tests GRE-1796 'package(pp-gateway) & test(=slice0_mount::slice0_mount_over_limit_body_gets_the_413_over_a_real_socket)' "${gateway_server[@]}"
           run_tests GRE-1799 'package(pp-server) & kind(bin) & test(/^health::tests::/)' "${gateway_server[@]}"
+          run_tests GRE-1680 'package(pp-gateway) & test(/ticket_gre_1679|ticket_gre_1680|ticket_t_38_/)' "${gateway_server[@]}"
           run_tests GRE-1680 'package(pp-core) & test(/ticket_gre_1679/)' -p pp-core
-          run_tests GRE-1680 'package(pp-gateway) & test(/ticket_gre_1679|ticket_gre_1680|ticket_t_38_/)' -p pp-gateway
           run_tests GRE-1680 'package(pp-desktop) & test(/ticket_gre_1679|ticket_gre_1680/)' -p pp-desktop
           exit "$failed"
       - name: Stage the desktop and launch the own install twice

@@ -6,8 +6,8 @@
 //
 // It checks the test titles against the steps table and writes the synthetic Node
 // installation (`npm run fixture:synthetic`, seed 1138) into a new temporary folder. It
-// builds the Rust-only image from Dockerfile.rust at HEAD and creates a Docker network for
-// the run. On that network it starts the Moonraker simulator as `pp-sim` (simulator.mjs),
+// builds the Rust-only image locally or checks the image CI built at HEAD. It creates a
+// Docker network and starts the Moonraker simulator as `pp-sim` (simulator.mjs),
 // the Spoolman stand-in as `pp-spoolman` (spoolman.mjs) and the image on a new volume with
 // the run command from docs/docker.md. It creates a second, empty volume for Step 2's
 // import and a third for Step 12's restore (installation.mjs). It checks that the container
@@ -57,6 +57,7 @@ import { createRunner, teardown } from "./runner.mjs";
 import { SPOOLMAN_ALIAS, SPOOLMAN_PORT, SPOOLMAN_URL, spoolmanRunArgs } from "./spoolman.mjs";
 import { stopProcessesNaming } from "./teardown.mjs";
 import {
+  imageArgs,
   productRunArgs,
   runNames,
   SYNTHETIC_SEED,
@@ -83,7 +84,7 @@ setInterval(() => process.ppid !== parent && !runner.stopped && runner.stop("SIG
 
 const docker = (args, options = {}) =>
   spawnSync("docker", args, { encoding: "utf8", timeout: 30_000, ...options });
-const inspect = (container, format) => docker(["inspect", "--format", format, container]).stdout.trim();
+const inspect = (target, format) => docker(["inspect", "--format", format, target]).stdout.trim();
 
 /**
  * Checks what the tests rely on before they start: the simulator is up, the product
@@ -210,7 +211,7 @@ async function suite(keyFile, nodeDir, browserDir, testsDir) {
         }),
     ],
     [null, () => writeNodeInstallation(nodeDir, fixtureEnv)],
-    ["docker", ["build", "-f", "Dockerfile.rust", "--build-arg", `PP_COMMIT=${commit}`, "-t", image, "."]],
+    ["docker", imageArgs({ commit, image, env: process.env, inspect })],
     ["docker", ["network", "create", name]],
     [
       "docker",

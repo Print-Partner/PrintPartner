@@ -11,6 +11,18 @@ import { join } from "node:path";
 /** The seed of the synthetic Node installation (docs/storage.md#synthetic-installations). */
 export const SYNTHETIC_SEED = 1138;
 
+/** Build the working tree locally. CI already built HEAD and loaded it into Docker. */
+export function imageArgs({ commit, image, env, inspect }) {
+  if (env.GITHUB_ACTIONS !== "true") {
+    return ["build", "-f", "Dockerfile.rust", "--build-arg", `PP_COMMIT=${commit}`, "-t", image, "."];
+  }
+  const ciImage = env.PP_DAILY_LOOP_CI_IMAGE;
+  if (!/^sha256:[0-9a-f]{64}$/.test(ciImage)) throw new Error("Expected the full image ID from Buildx");
+  const revision = inspect(ciImage, '{{index .Config.Labels "org.opencontainers.image.revision"}}');
+  if (revision !== commit) throw new Error(`Expected image revision ${commit}, got ${revision || "none"}`);
+  return ["tag", ciImage, image];
+}
+
 /** The names one run gives what it creates, all from its unique `name`. */
 export function runNames(name) {
   return {

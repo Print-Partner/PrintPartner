@@ -116,6 +116,8 @@ class CiPathFilterTests(unittest.TestCase):
             self.assertFalse(ci_filter.relevant(path, "windows-tests"), path)
             self.assertFalse(ci_filter.relevant(path, "ui"), path)
         for path in ("web/apps/ui/src/farm/AnswerClearsNotice.test.tsx",
+                     "web/apps/ui/src/core/overview.test-utils.ts",
+                     "web/apps/ui/src/builds/sendQueueFake.test-utils.tsx",
                      "web/apps/ui/src/App.spec.ts", "web/apps/ui/src/App.spec.tsx",
                      "web/apps/ui/src/App.test.mjs", "web/apps/ui/src/App.spec.js",
                      "web/apps/ui/helper.test.cjs",
@@ -128,7 +130,9 @@ class CiPathFilterTests(unittest.TestCase):
                 self.assertFalse(ci_filter.relevant(path, "windows-tests"), path)
                 self.assertTrue(ci_filter.relevant(path, "ui"), path)
         for path in ("web/apps/ui/src/App.tsx", "web/apps/ui/src/testSetup.ts",
-                     "web/apps/ui/src/foo/testHelper.ts"):
+                     "web/apps/ui/src/foo/testHelper.ts", "web/apps/ui/src/core/name.test-utils.ts.bak",
+                     "web/apps/ui/src/core/name.test-utils.css", "web/apps/ui/src/foo.test-utils.ts/App.tsx",
+                     "web/apps/ui/public/name.test-utils.ts", "web/packages/rust-client/src/name.test-utils.tsx"):
             with self.subTest(non_test_ui=path):
                 self.assertTrue(ci_filter.relevant(path, "rust"), path)
                 self.assertTrue(ci_filter.relevant(path, "rust-image"), path)
@@ -160,6 +164,9 @@ class CiPathFilterTests(unittest.TestCase):
                     (["README.md"], "false"),
                     (["scripts/merge_class.py"], "false"),
                     (["scripts/linear/pr_status_sync.py"], "false"),
+                    (["web/apps/ui/src/core/overview.test-utils.ts",
+                      "web/apps/ui/src/builds/sendQueueFake.test-utils.tsx"], "false"),
+                    (["web/apps/ui/src/core/overview.test-utils.ts", "web/apps/ui/src/App.tsx"], "true"),
                     ([".github/workflows/web-ci.yml"], "false"),
                     (["docs/x.md", "README.md", "scripts/agent-guard.py",
                       ".github/workflows/actionlint.yml"], "false"),
@@ -265,6 +272,8 @@ class CiPathFilterTests(unittest.TestCase):
                     (["README.md"], "false"),
                     ([".github/workflows/web-ci.yml"], "false"),
                     (["docs/x.md", "README.md", ".github/workflows/web-ci.yml"], "false"),
+                    (["web/apps/ui/src/builds/sendQueueFake.test-utils.tsx"], "false"),
+                    (["web/apps/ui/src/builds/sendQueueFake.test-utils.tsx", "rust/crates/x/src/lib.rs"], "true"),
                     (["docs/x.md", "rust/y.rs"], "true"),
                     (["web/apps/ui/dist"], "true"),
                     (["web/apps/ui/src/App.tsx"], "true"),
@@ -298,6 +307,7 @@ class CiPathFilterTests(unittest.TestCase):
                 "rust/scripts/stage-desktop.py", "rust/scripts/assemble-linux-deb.py",
                 "rust/scripts/build-desktop-manifest.py", "desktop/packaged-smoke/smoke.py",
                 "web/apps/ui/src/App.tsx", "web/packages/rust-client/src/client.ts",
+                "web/apps/ui/src/core/overview.test-utils.ts",
                 "web/package-lock.json", "rust/Cargo.lock", "rust-toolchain.toml", "rust/.config/nextest.toml",
                 "LICENSE", "LICENSE-SUMMARY.md", "ATTRIBUTION.md", "THIRD_PARTY_NOTICES.md",
                 ".github/actions/linux-gui-deps/action.yml", ".github/workflows/desktop-linux.yml",
@@ -315,6 +325,7 @@ class CiPathFilterTests(unittest.TestCase):
                 "rust/scripts/desktop-bundle.sh", "rust/scripts/stage-desktop.py",
                 "rust/scripts/build-desktop-manifest.py", "desktop/packaged-smoke/smoke.py",
                 "web/apps/ui/src/App.tsx", "web/packages/rust-client/src/client.ts",
+                "web/apps/ui/src/builds/sendQueueFake.test-utils.tsx",
                 "web/package.json", "web/package-lock.json", "rust/Cargo.toml", "rust/Cargo.lock",
                 "rust-toolchain.toml", "rust/.cargo/config.toml",
                 "LICENSE", "LICENSE-SUMMARY.md", "ATTRIBUTION.md", "THIRD_PARTY_NOTICES.md",

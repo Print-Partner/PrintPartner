@@ -44,6 +44,8 @@ def is_web_test_only(path):
     if not path.startswith("web/apps/ui/"):
         return False
     basename = path.rsplit("/", 1)[-1]
+    if path.startswith("web/apps/ui/src/") and basename.endswith((".test-utils.ts", ".test-utils.tsx")):
+        return True
     return ".test." in basename or ".spec." in basename
 
 

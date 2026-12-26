@@ -2,7 +2,6 @@ import hashlib
 import json
 import os
 import pathlib
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -83,78 +82,6 @@ class StageTests(unittest.TestCase):
         self.assertEqual(result.returncode, 2)
         self.assertIn("unrecognized arguments: --node", result.stderr)
         self.assertFalse(self.output.exists())
-
-
-class CargoManifestTests(unittest.TestCase):
-    def setUp(self):
-        temporary = tempfile.TemporaryDirectory()
-        self.addCleanup(temporary.cleanup)
-        self.root = pathlib.Path(temporary.name).resolve()
-        self.env = dict(os.environ, CARGO_HOME=str(self.root / "cargo-home"),
-                        CARGO_TARGET_DIR=str(self.root / "target"))
-        self.env.pop("PP_DESKTOP_RELEASE_MANIFEST", None)
-
-    def checkout(self, name):
-        # Exercise the real build script without compiling the application twice.
-        root = self.root / name
-        write(root / "rust/Cargo.toml", '[workspace]\nmembers = ["crates/pp-core"]\nresolver = "3"\n')
-        crate = root / "rust/crates/pp-core"
-        write(crate / "Cargo.toml", '[package]\nname = "pp-core"\nversion = "0.1.0"\nedition = "2024"\n')
-        write(crate / "src/lib.rs", "")
-        shutil.copyfile(SCRIPT.parents[1] / "crates/pp-core/build.rs", crate / "build.rs")
-        write_web(root / "web")
-        manifest = root / "rust/bundle-manifest.json"
-        subprocess.run([sys.executable, str(MANIFEST), "--web", root / "web",
-                        "--output", manifest, "--commit", name * 40],
-                       check=True, stdout=subprocess.DEVNULL)
-        return root
-
-    def check(self, checkout, expected, *, cwd=None):
-        run = subprocess.run(
-            ["cargo", "check", "--offline", "--manifest-path", checkout / "rust/Cargo.toml",
-             "-p", "pp-core", "--message-format=json"],
-            cwd=cwd or checkout, env=self.env, capture_output=True, text=True)
-        if expected is None:
-            self.assertNotEqual(run.returncode, 0)
-            self.assertIn("Generate the measured desktop manifest before building Rust", run.stderr)
-            return
-        self.assertEqual(run.returncode, 0, run.stderr)
-        messages = map(json.loads, run.stdout.splitlines())
-        [out] = [pathlib.Path(m["out_dir"]) for m in messages
-                 if m["reason"] == "build-script-executed"]
-        self.assertEqual((out / "bundle-manifest.json").read_bytes(), expected.read_bytes())
-        watches = (out.parent / "output").read_text().splitlines()
-        crate = checkout / "rust/crates/pp-core"
-        paths = [(crate / line.split("=", 1)[1]).resolve() for line in watches
-                 if line.startswith("cargo:rerun-if-changed=")]
-        self.assertEqual(paths, [expected])
-        return out
-
-    def test_shared_target_switches_back_to_an_older_manifest(self):
-        first = self.checkout("a")
-        second = self.checkout("b")
-        older = first / "rust/bundle-manifest.json"
-        os.utime(older, (1_000_000_000, 1_000_000_000))
-        out = self.check(first, older)
-        self.assertEqual(self.check(second, second / "rust/bundle-manifest.json"), out)
-        self.assertEqual(self.check(first, older, cwd=self.root), out)
-
-    def test_shared_target_honors_manifest_overrides_and_in_place_updates(self):
-        first = self.checkout("a")
-        second = self.checkout("b")
-        staged = first / "rust/staged.json"
-        override = second / "rust/staged.json"
-        shutil.copyfile(second / "rust/bundle-manifest.json", staged)
-        shutil.copyfile(first / "rust/bundle-manifest.json", override)
-        self.env["PP_DESKTOP_RELEASE_MANIFEST"] = "../../staged.json"
-        self.check(first, staged)
-        self.check(second, override)
-        self.env["PP_DESKTOP_RELEASE_MANIFEST"] = str(override)
-        self.check(first, override)
-        shutil.copyfile(staged, override)
-        self.check(first, override)
-        override.unlink()
-        self.check(first, None)
 
 
 class ManifestTests(unittest.TestCase):

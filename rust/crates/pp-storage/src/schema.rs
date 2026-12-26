@@ -2,6 +2,7 @@ use anyhow::{Context, Result, bail, ensure};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, types::Value};
 use serde::Deserialize;
 use std::{
+    collections::HashMap,
     fs::File,
     path::{Path, PathBuf},
     time::Duration,
@@ -1016,22 +1017,27 @@ fn realign_equivalent_indexes_and_triggers(
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     drop(statement);
+    // Normalize each migration once per open. A second match makes the
+    // identity ambiguous, even if both statements have identical text.
+    let mut by_identity = HashMap::with_capacity(migrations.len());
+    for migration in migrations {
+        by_identity
+            .entry(sql_identity(migration))
+            .and_modify(|entry| *entry = None)
+            .or_insert(Some(migration.as_str()));
+    }
     let mut replacements = Vec::new();
     for (kind, name, sql) in rows {
-        let identity = sql_identity(&sql);
-        let mut matches = migrations
-            .iter()
-            .filter(|statement| sql_identity(statement) == identity);
-        let Some(canonical) = matches.next() else {
+        let Some(&Some(canonical)) = by_identity.get(&sql_identity(&sql)) else {
             continue;
         };
         // sqlite_master omits the leading IF NOT EXISTS that schema.json keeps.
         // A raw compare is therefore false for every matching object and this
         // path drops and recreates it on every open. Compare the stored form.
-        if matches.next().is_some() || sqlite_catalog_sql(canonical) == sqlite_catalog_sql(&sql) {
+        if sqlite_catalog_sql(canonical) == sqlite_catalog_sql(&sql) {
             continue;
         }
-        replacements.push((kind, name, canonical.clone()));
+        replacements.push((kind, name, canonical));
     }
     if replacements.is_empty() {
         return Ok(());
@@ -1077,6 +1083,54 @@ pub(crate) fn add_column(conn: &Connection, table: &str, column: &str, sql: &str
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn realignment_repairs_only_unique_matches_and_leaves_duplicates_ambiguous() -> Result<()> {
+        let mut conn = Connection::open_in_memory()?;
+        conn.execute_batch(
+            "CREATE TABLE items (id INTEGER);
+             CREATE INDEX one ON  items(id);
+             CREATE INDEX two ON  items(id);
+             CREATE INDEX three ON  items(id);
+             CREATE INDEX other ON  items(id);
+             CREATE TRIGGER changed AFTER INSERT ON  items BEGIN SELECT 1; END;",
+        )?;
+        let migrations = [
+            "CREATE INDEX IF NOT EXISTS one ON items(id)",
+            "CREATE INDEX two ON items(id)",
+            "CREATE INDEX two ON items(id)",
+            "CREATE INDEX three ON items(id)",
+            "CREATE INDEX IF NOT EXISTS three ON items(id)",
+            "CREATE INDEX three ON items(id)",
+            "CREATE TRIGGER IF NOT EXISTS changed AFTER INSERT ON items BEGIN SELECT 1; END",
+        ]
+        .map(String::from);
+        let schema_version =
+            |db: &Connection| db.query_row("PRAGMA schema_version", [], |row| row.get::<_, i64>(0));
+        let before = schema_version(&conn)?;
+        realign_equivalent_indexes_and_triggers(&mut conn, &migrations)?;
+        let sql = conn
+            .prepare(
+                "SELECT sql FROM sqlite_master WHERE type IN ('index', 'trigger') ORDER BY name",
+            )?
+            .query_map([], |row| row.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        assert_eq!(
+            sql,
+            [
+                "CREATE TRIGGER changed AFTER INSERT ON items BEGIN SELECT 1; END",
+                "CREATE INDEX one ON items(id)",
+                "CREATE INDEX other ON  items(id)",
+                "CREATE INDEX three ON  items(id)",
+                "CREATE INDEX two ON  items(id)",
+            ]
+        );
+        // Only the unique index and trigger were dropped and recreated.
+        assert_eq!(schema_version(&conn)?, before + 4);
+        realign_equivalent_indexes_and_triggers(&mut conn, &migrations)?;
+        assert_eq!(schema_version(&conn)?, before + 4);
+        Ok(())
+    }
 
     #[test]
     fn migration_ignores_only_sqlite_duplicate_column_errors() {

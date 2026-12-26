@@ -246,32 +246,52 @@ test('replacement UI job lints, tests and builds the UI package', () => {
   assert.doesNotMatch(run, /@print-partner\/web/);
 });
 
-test('browser shards run each check exactly once and a failure beats a skip', t => {
+test('browser groups overlap independent checks and a failure beats a skip', t => {
   const source = join(root, 'web/apps/ui/test/browser');
   const directory = mkdtempSync(join(tmpdir(), 'ci-browser-'));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
   copyFileSync(join(source, 'all.mjs'), join(directory, 'all.mjs'));
   const checks = readdirSync(source).filter(name => name.endsWith('.browser.mjs')).sort();
   for (const name of checks) {
-    writeFileSync(join(directory, name), `console.log('${name}');\n`);
+    writeFileSync(join(directory, name), `console.log(${JSON.stringify(name)});\n`);
   }
   const launch = (...args) => {
-    const result = spawnSync(process.execPath, ['all.mjs', ...args], { cwd: directory, encoding: 'utf8' });
-    return { code: result.status, checks: result.stdout.trim().split('\n') };
+    const result = spawnSync(process.execPath, ['all.mjs', ...args], {
+      cwd: directory, encoding: 'utf8', timeout: 20_000,
+    });
+    assert.ifError(result.error);
+    return { code: result.status, checks: result.stdout.trim().split('\n').sort() };
   };
+  assert.deepEqual(launch(), { code: 0, checks });
+  assert.equal(launch('unknown').code, 1);
+
+  // The first script in each sequence waits for its peer. A serial schedule
+  // cannot pass this check, even on a fast runner.
+  for (const pair of [['font-requests', 'mobile-sheet'], ['send-now', 'reflow']]) {
+    for (const name of pair) {
+      const peer = pair.find(other => other !== name);
+      appendFileSync(join(directory, name + '.browser.mjs'), `
+        import { existsSync, writeFileSync } from 'node:fs';
+        import { setTimeout as delay } from 'node:timers/promises';
+        writeFileSync('${name}', '');
+        for (let i = 0; i < 500 && !existsSync('${peer}'); i++) await delay(10);
+        if (!existsSync('${peer}')) throw Error('checks did not overlap');
+      `);
+    }
+  }
   const webkit = launch('webkit');
   const chromium = launch('chromium');
   assert.equal(webkit.code, 0);
   assert.equal(chromium.code, 0);
-  const every = [...webkit.checks, ...chromium.checks];
-  assert.deepEqual(every.toSorted(), checks);
-  assert.deepEqual(launch(), { code: 0, checks: every });
+  assert.deepEqual([...webkit.checks, ...chromium.checks].sort(), checks);
 
-  // A missing engine must neither stop the remaining checks nor hide their failures.
-  appendFileSync(join(directory, webkit.checks[0]), 'process.exitCode = 77;\n');
+  // Skip in one sequence and fail in the other. Both must still finish.
+  appendFileSync(join(directory, 'font-requests.browser.mjs'), 'process.exitCode = 77;\n');
   assert.deepEqual(launch('webkit'), { code: 77, checks: webkit.checks });
-  appendFileSync(join(directory, webkit.checks[1]), 'process.exitCode = 2;\n');
+  appendFileSync(join(directory, 'mobile-sheet.browser.mjs'), 'process.exitCode = 2;\n');
   assert.deepEqual(launch('webkit'), { code: 2, checks: webkit.checks });
+  appendFileSync(join(directory, 'reflow.browser.mjs'), 'process.kill(process.pid);\n');
+  assert.deepEqual(launch('chromium'), { code: 1, checks: chromium.checks });
 });
 
 test('replacement UI package job checks rust-client, knip, and @print-partner/ui including test:browser on merge_group', t => {

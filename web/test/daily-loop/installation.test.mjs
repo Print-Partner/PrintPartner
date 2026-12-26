@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import {
   cleanupCommands,
+  imageArgs,
   importerRunArgs,
   leftoverLists,
   productRunArgs,
@@ -13,6 +14,35 @@ import {
 } from "./installation.mjs";
 
 const RUN = "pp-daily-loop-0a1b2c3d";
+
+test("a local run builds the working tree and a CI run tags the exact image for HEAD", () => {
+  const commit = "a".repeat(40);
+  const image = runNames(RUN).image;
+  assert.deepEqual(imageArgs({ commit, image, env: { PP_DAILY_LOOP_CI_IMAGE: "ignored locally" } }), [
+    "build", "-f", "Dockerfile.rust", "--build-arg", `PP_COMMIT=${commit}`, "-t", image, ".",
+  ]);
+  const ciImage = `sha256:${"b".repeat(64)}`;
+  const inspect = (id, format) => {
+    assert.equal(id, ciImage);
+    assert.equal(format, '{{index .Config.Labels "org.opencontainers.image.revision"}}');
+    return commit;
+  };
+  const env = { GITHUB_ACTIONS: "true", PP_DAILY_LOOP_CI_IMAGE: ciImage };
+  assert.deepEqual(imageArgs({ commit, image, env, inspect }), ["tag", ciImage, image]);
+});
+
+test("a missing image ID, mutable tag or wrong revision stops CI before the containers start", () => {
+  const options = { commit: "a".repeat(40), image: runNames(RUN).image };
+  const env = { GITHUB_ACTIONS: "true" };
+  assert.throws(() => imageArgs({ ...options, env }), /full image ID/);
+  for (const ciImage of ["", "pp-server:ci", "sha256:123", "--help"]) {
+    assert.throws(() => imageArgs({ ...options, env: { ...env, PP_DAILY_LOOP_CI_IMAGE: ciImage } }), /full image ID/);
+  }
+  env.PP_DAILY_LOOP_CI_IMAGE = `sha256:${"b".repeat(64)}`;
+  for (const revision of ["", "c".repeat(40)]) {
+    assert.throws(() => imageArgs({ ...options, env, inspect: () => revision }), /Expected image revision/);
+  }
+});
 
 test("every container, volume, network and tag of a run carries the run's name", () => {
   const names = runNames(RUN);

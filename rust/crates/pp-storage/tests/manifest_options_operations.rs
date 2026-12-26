@@ -186,6 +186,7 @@ impl Fixture {
     }
     fn save(&self, kit: Value) -> anyhow::Result<ManifestOptionsOutcome> {
         self.run(ManifestOptionsCommand::SaveKit {
+            expected: None,
             build: id(1),
             request: serde_json::to_vec(&json!({"kit":kit})).unwrap(),
         })
@@ -383,6 +384,7 @@ fn cancellation_observation_failure_missing_plan_and_tenant_isolation() {
             ManifestOptionsCommand::ReadKit { build },
             ManifestOptionsCommand::ReadBuilder { build },
             ManifestOptionsCommand::SaveKit {
+                expected: None,
                 build,
                 request: b"invalid".to_vec(),
             },
@@ -399,6 +401,7 @@ fn cancellation_observation_failure_missing_plan_and_tenant_isolation() {
         ManifestOptionsCommand::ReadKit { build: id(1) },
         ManifestOptionsCommand::ReadBuilder { build: id(1) },
         ManifestOptionsCommand::SaveKit {
+            expected: None,
             build: id(1),
             request: b"{}".to_vec(),
         },
@@ -447,6 +450,7 @@ fn invalid_credentials_and_stopped_owner_refuse_before_observation() {
         ManifestOptionsCommand::ReadKit { build: id(1) },
         ManifestOptionsCommand::ReadBuilder { build: id(1) },
         ManifestOptionsCommand::SaveKit {
+            expected: None,
             build: id(1),
             request: b"{}".to_vec(),
         },
@@ -469,6 +473,7 @@ fn invalid_credentials_and_stopped_owner_refuse_before_observation() {
         ManifestOptionsCommand::ReadKit { build: id(1) },
         ManifestOptionsCommand::ReadBuilder { build: id(1) },
         ManifestOptionsCommand::SaveKit {
+            expected: None,
             build: id(1),
             request: b"{}".to_vec(),
         },
@@ -478,4 +483,29 @@ fn invalid_credentials_and_stopped_owner_refuse_before_observation() {
             Some(Failure::Stopped)
         ));
     }
+}
+
+#[test]
+fn stale_kit_edit_preserves_a_concurrent_save() {
+    let f = Fixture::new(Change::None);
+    let ManifestOptionsOutcome::Kit { kit, .. } = f
+        .run(ManifestOptionsCommand::ReadKit { build: id(1) })
+        .unwrap()
+    else {
+        panic!("expected kit");
+    };
+    assert!(matches!(
+        f.save(json!({"include":["new.stl"]})).unwrap(),
+        ManifestOptionsOutcome::Saved { .. }
+    ));
+    let current = f.state();
+    let refused = f
+        .run(ManifestOptionsCommand::SaveKit {
+            build: id(1),
+            request: serde_json::to_vec(&json!({"kit":{"exclude":["old.stl"]}})).unwrap(),
+            expected: Some(kit),
+        })
+        .unwrap();
+    assert!(matches!(refused, ManifestOptionsOutcome::StaleObservation));
+    assert_eq!(current, f.state());
 }

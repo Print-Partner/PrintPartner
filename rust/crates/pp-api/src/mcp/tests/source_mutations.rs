@@ -89,6 +89,44 @@ impl Ctx {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn browser_applies_source_category_proposal() {
+    let c = Ctx::new().await;
+    let proposal = c.ok(C, json!({"name":"Fixtures"})).await;
+    let id = proposal["action"]["id"].as_str().unwrap();
+    let (status, result) =
+        super::session_keys::ui(&c.s, axum::http::Method::POST, &format!("/{id}/apply")).await;
+    assert_eq!((status, result), (200, json!("applied")));
+    c.cat_src("Fixtures", 0).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn source_sync_enqueues_only_after_browser_apply() {
+    let c = Ctx::new().await;
+    let jobs = || {
+        database(&c.s)
+            .query_row(
+                "SELECT count(*) FROM durable_jobs WHERE kind='sync'",
+                [],
+                |r| r.get::<_, i64>(0),
+            )
+            .unwrap()
+    };
+    let proposal = c.ok("start_sync", json!({"source_id":101})).await;
+    assert_eq!(proposal["status"], "proposed");
+    assert_eq!(proposal["action"]["params"]["project_ids"], json!([101]));
+    assert_eq!(jobs(), 0);
+    let id = proposal["action"]["id"].as_str().unwrap();
+    let (status, body) =
+        super::session_keys::ui(&c.s, axum::http::Method::POST, &format!("/{id}/apply")).await;
+    assert_eq!((status, body), (200, json!("applied")));
+    assert_eq!(jobs(), 1);
+    let (status, _) =
+        super::session_keys::ui(&c.s, axum::http::Method::POST, &format!("/{id}/apply")).await;
+    assert_eq!(status, 409);
+    assert_eq!(jobs(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn source_category_tools_list_auth_read_and_preview() {
     let c = Ctx::new().await;
     for t in TOOLS {
@@ -392,6 +430,18 @@ async fn source_add_update_git_ref_and_mapping_propose_confirm_idempotent_and_st
         .apply(G, json!({"source_name":"Voron-Trident","tag":"v2.5"}))
         .await["result"]["source"];
     assert!(ts["branch"] == "main-v2" && ts["tag"] == "v2.5");
+    let bp = c
+        .ok(G, json!({"source_name":"Voron-Trident","branch":"next"}))
+        .await;
+    assert!(
+        bp["action"]["summary"]
+            .as_str()
+            .unwrap()
+            .contains("Clear any existing tag.")
+    );
+    let applied = c.conf(&bp).await;
+    assert_eq!(applied["result"]["source"]["branch"], "next");
+    assert_eq!(applied["result"]["source"]["tag"], Value::Null);
 
     c.err(M, json!({"source_name":"StealthBurner","category":"Toolheads","plan_id":50,"option_groups":{"mount":"nonexistent"}}), "invalid_input").await;
     c.err(M, json!({"source_name":"StealthBurner","category":"Toolheads","plan_id":50,"option_groups":{"mount":[]}}), "invalid_input").await;

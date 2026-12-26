@@ -61,6 +61,7 @@ impl Served {
             McpClients {
                 sources: owner.source_files(policy).unwrap(),
                 catalog: owner.catalog_key_access(policy, "default".into()).unwrap(),
+                catalog_sessions: owner.catalog_access(policy).unwrap(),
                 builds: owner
                     .build_graph_with_observations(policy, reads(), Default::default())
                     .unwrap(),

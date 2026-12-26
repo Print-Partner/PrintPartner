@@ -255,43 +255,77 @@ test('browser groups overlap independent checks and a failure beats a skip', t =
   for (const name of checks) {
     writeFileSync(join(directory, name), `console.log(${JSON.stringify(name)});\n`);
   }
+  // Observe the launcher's real children. Process start and close events
+  // tell us which scripts overlap without sleeps or a timing threshold.
+  writeFileSync(join(directory, 'observe.mjs'), `
+    import { subscribe } from 'node:diagnostics_channel';
+    import { writeFileSync } from 'node:fs';
+    import { basename } from 'node:path';
+    const active = new Set();
+    const starts = [];
+    subscribe('child_process', ({ process: child }) => {
+      child.once('spawn', () => {
+        const name = basename(child.spawnargs[1]);
+        starts.push({ name, alongside: [...active] });
+        active.add(name);
+        child.once('close', () => active.delete(name));
+      });
+    });
+    process.on('exit', () => writeFileSync('starts.json', JSON.stringify(starts)));
+  `);
   const launch = (...args) => {
-    const result = spawnSync(process.execPath, ['all.mjs', ...args], {
+    const result = spawnSync(process.execPath, ['--import', './observe.mjs', 'all.mjs', ...args], {
       cwd: directory, encoding: 'utf8', timeout: 20_000,
     });
     assert.ifError(result.error);
-    return { code: result.status, checks: result.stdout.trim().split('\n').sort() };
+    const starts = JSON.parse(readFileSync(join(directory, 'starts.json'), 'utf8'));
+    const reported = result.stdout.trim().split('\n').filter(Boolean).sort();
+    assert.deepEqual(starts.map(s => s.name).sort(), reported);
+    return { code: result.status, checks: reported, starts, stderr: result.stderr };
   };
-  assert.deepEqual(launch(), { code: 0, checks });
+  const local = launch();
+  assert.equal(local.code, 0);
+  assert.deepEqual(local.checks, checks);
+  assert.ok(local.starts.every(s => s.alongside.length === 0));
   assert.equal(launch('unknown').code, 1);
 
-  // The first script in each sequence waits for its peer. A serial schedule
-  // cannot pass this check, even on a fast runner.
-  for (const pair of [['font-requests', 'mobile-sheet'], ['send-now', 'reflow']]) {
-    for (const name of pair) {
-      const peer = pair.find(other => other !== name);
-      appendFileSync(join(directory, name + '.browser.mjs'), `
-        import { existsSync, writeFileSync } from 'node:fs';
-        import { setTimeout as delay } from 'node:timers/promises';
-        writeFileSync('${name}', '');
-        for (let i = 0; i < 500 && !existsSync('${peer}'); i++) await delay(10);
-        if (!existsSync('${peer}')) throw Error('checks did not overlap');
-      `);
-    }
-  }
   const webkit = launch('webkit');
   const chromium = launch('chromium');
-  assert.equal(webkit.code, 0);
-  assert.equal(chromium.code, 0);
   assert.deepEqual([...webkit.checks, ...chromium.checks].sort(), checks);
+  const display = checks.filter(name => readFileSync(join(source, name), 'utf8').includes('runWebKitGtk'));
+  assert.ok(display.length > 0 && display.every(name => webkit.checks.includes(name)));
+  const serial = [];
+  for (const [group, first] of [[webkit, display], [chromium, ['send-now.browser.mjs']]]) {
+    assert.equal(group.code, 0);
+    assert.ok(group.starts.some(s => s.alongside.length === 1));
+    for (const { name, alongside } of group.starts) {
+      assert.ok(alongside.length <= 1, name);
+      for (const other of alongside) assert.notEqual(first.includes(name), first.includes(other), name);
+    }
+    const order = group.starts.map(s => s.name);
+    serial.push(...order.filter(n => first.includes(n)), ...order.filter(n => !first.includes(n)));
+  }
+  assert.deepEqual(local.starts.map(s => s.name), serial);
 
+  function expectResult(group, code) {
+    const result = launch(group);
+    assert.equal(result.code, code);
+    assert.deepEqual(result.checks, group === 'webkit' ? webkit.checks : chromium.checks);
+  }
   // Skip in one sequence and fail in the other. Both must still finish.
   appendFileSync(join(directory, 'font-requests.browser.mjs'), 'process.exitCode = 77;\n');
-  assert.deepEqual(launch('webkit'), { code: 77, checks: webkit.checks });
+  expectResult('webkit', 77);
   appendFileSync(join(directory, 'mobile-sheet.browser.mjs'), 'process.exitCode = 2;\n');
-  assert.deepEqual(launch('webkit'), { code: 2, checks: webkit.checks });
+  expectResult('webkit', 2);
   appendFileSync(join(directory, 'reflow.browser.mjs'), 'process.kill(process.pid);\n');
-  assert.deepEqual(launch('chromium'), { code: 1, checks: chromium.checks });
+  expectResult('chromium', 1);
+
+  // Force an actual spawn error. Every script must still be attempted.
+  appendFileSync(join(directory, 'observe.mjs'), "process.execPath = './missing-node';");
+  const missing = launch('chromium');
+  assert.equal(missing.code, 1);
+  assert.deepEqual(missing.starts, []);
+  for (const name of chromium.checks) assert.ok(missing.stderr.includes(name), name);
 });
 
 test('replacement UI package job checks rust-client, knip, and @print-partner/ui including test:browser on merge_group', t => {

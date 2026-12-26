@@ -56,7 +56,7 @@ Binary `pp-perf-capture` (`src/bin/pp-perf-capture.rs`, Linux only): `--kind --n
 - Child processes: none from `CoreRuntime`. `perf_launch` spawns the measured command and reads `/proc`; `perf_seed` runs loopback Moonraker simulators on threads.
 - Env: `layout` reads `PP_PORTABLE_DIR`, `APPDATA`, `LOCALAPPDATA`, and `XDG_*_HOME`. Desktop settings pass `PP_EXCHANGE_DIR`, `PP_COMPOSE_FILE`, and other paths to the Node child.
 - `review_observations` makes outbound HTTP checked by `pp_net::outbound`, and `spoolman` makes Spoolman GETs through `pp_net::outbound::HttpGuard`.
-- `build.rs` copies the bundle manifest (`PP_DESKTOP_RELEASE_MANIFEST`, else `rust/bundle-manifest.json`) into `OUT_DIR` for `rust_release`. A missing file aborts the build; a change to the file or environment variable triggers a rebuild.
+- `build.rs` copies the measured manifest into `OUT_DIR` for `rust_release`. It reads `CARGO_MANIFEST_DIR` each time it runs so checkouts that share a target directory each embed their own `rust/bundle-manifest.json`. `PP_DESKTOP_RELEASE_MANIFEST` overrides that path. Cargo watches the file and the override. A missing file stops the build.
 
 ## Tests
 

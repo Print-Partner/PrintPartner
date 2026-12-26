@@ -14,5 +14,5 @@ rules:
       - desktop-e2e.yml:29
       - desktop-linux.yml:67
       - desktop-webkit.yml:30
-      - rust-cross-os.yml:173
+      - rust-cross-os.yml:170
       - web-ci.yml:107

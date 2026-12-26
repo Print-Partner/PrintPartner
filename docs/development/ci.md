@@ -179,12 +179,12 @@ the diff. Other non-PR events select every kind. See [required checks](#merge-qu
 
 ## Agent guidance check
 
-The `agent-guidance` job in `actionlint.yml` runs `scripts/check-agent-guidance.py`. It makes no network requests.
+The guidance step of `python-lint` in `actionlint.yml` runs `scripts/check-agent-guidance.py`. The script makes no network requests.
 
 - **Links in every page:** for every tracked Markdown page (`git ls-files '*.md'`), each local link (inline, image or reference definition) must point to a file or directory inside the checkout, and each `#anchor` into a Markdown page must match a heading anchor as GitHub generates it or an explicit HTML `id` or `name` anchor. Links in fenced code blocks and inline code are examples and are skipped. External links are not fetched.
 - **Guidance rules:** only for the shared guidance (the root `AGENTS.md`, `docs/development/agent-workflow.md` and the repo skills in `.claude/skills/`): a `# ` title (skills excepted), each skill's `name` and `description`, and that Git does not ignore these files.
 
-The job also tests the agent safety guard and the staged-Rust snapshot in the opt-in pre-commit hook (including sparse worktrees). Run it locally with `just guidance`; the `agent-guidance` step of `just ci` runs the link check and its tests. Renaming a heading or moving a page fails this check until every link to it is updated.
+The step also tests the agent safety guard and the staged Rust snapshot in the opt-in pre-commit hook, including sparse worktrees. Run it locally with `just guidance`. The `agent-guidance` step of `just ci` runs the link check and its tests. Renaming a heading or moving a page fails this check until every link to it is updated.
 
 ## Large-file and pre-commit checks
 
@@ -242,8 +242,8 @@ criterion or add broad source exclusions to manufacture a pass.
 
 ## Python lint
 
-The `python-lint` job in `actionlint.yml` checks file sizes, case collisions
-and Python lint from one checkout (GRE-2614). Each has its own step. If a
+The `python-lint` job in `actionlint.yml` checks guidance, file sizes, case
+collisions and Python lint from one checkout. Each has its own step. If a
 step fails, the job fails and the remaining independent checks still run.
 The Ruff step requires a successful tool install.
 
@@ -384,10 +384,10 @@ Build caching and linking:
 - On GitHub-hosted Linux runners only, a part prints `df -h /` and deletes preinstalled toolchains it never uses (`/usr/share/dotnet`, `/usr/local/lib/android`, `/opt/ghc`, `/usr/local/.ghcup` and CodeQL in the tool cache) when fewer than 50G are free. The GRE-1649 warm run spent about two minutes on that delete while 80G were still free, and one default-feature tree fits without it. pp-local skips the step. A hosted part prints `df -h /` again after nextest.
 - The workflow sets `CARGO_PROFILE_DEV_DEBUG` and `CARGO_PROFILE_TEST_DEBUG` to `line-tables-only`.
 
-Each Linux part runs these steps. `check` stops after clippy. A `m/n` part skips clippy and runs nextest. `1/1` runs both.
+Hosted Linux runs formatting and clippy once in `check`. The six test parts run nextest independently. On a local runner, `1/1` runs all three checks.
 
 1. Install the toolchain. A part that runs nextest also installs nextest 0.9.148.
-2. `cargo fmt --all --check`. A format failure skips the rest of that part.
+2. On `check` and `1/1`, run `cargo fmt --all --check`. A format failure stops that part and fails the Linux aggregate.
 3. Install the GTK and WebKit packages and `mold`.
 4. Install Node 22.23.3 for the storage fixtures and Node 24.21.0, then build the desktop web assets and write `rust/bundle-manifest.json`. `pp-core` embeds this file at compile time.
 5. On `check` and `1/1`: `cargo clippy --workspace --all-targets --keep-going -- -D warnings`, with default features.
@@ -449,7 +449,7 @@ If `sccache` is on `PATH`, or at `/opt/agent-fleet/bin/sccache`, both the full a
 | `selector-tests` | The path-filter and macOS-alert unit tests | `rust-cross-os.yml` and `actionlint.yml` `changes` |
 | `perf-baseline-tests` | The unit tests of the Node-versus-Rust baseline harness in `scripts/perf-baseline` | None yet. A local-only line; see [Performance](performance.md). |
 | `actionlint` | `actionlint -color` | `actionlint` (required) |
-| `agent-guidance` | `test_agent_guidance.py` and `check-agent-guidance.py`: local links and anchors in every tracked Markdown page, and the guidance title and skill rules | `agent-guidance` in `actionlint.yml` |
+| `agent-guidance` | `test_agent_guidance.py` and `check-agent-guidance.py` verify local links and anchors in every tracked Markdown page and the guidance title and skill rules | `python-lint` in `actionlint.yml` |
 | `large-files` | `test_check_large_files.py` and `check-large-files.py`: tracked file size limit | `python-lint` in `actionlint.yml` |
 | `case-collisions` | `test_check_case_collisions.py` and `check-case-collisions.py`: case-insensitive path, directory, and JS/TS script-stem collisions across every tracked path | `python-lint` in `actionlint.yml` |
 | `zizmor` | `zizmor --min-severity informational --config .github/zizmor.yml .` | `zizmor` (required) |

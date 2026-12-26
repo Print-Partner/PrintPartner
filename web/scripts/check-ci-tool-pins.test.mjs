@@ -363,7 +363,7 @@ for (const [name, source] of [
   });
 }
 
-const webCI = { jobs: Object.fromEntries(['ui', 'ui-package'].map(name => [name, {
+const webCI = { jobs: Object.fromEntries(['ui', 'ui-package', 'ui-chromium'].map(name => [name, {
   steps: [
     { uses: setupNode, with: { 'node-version': '24.21.0' } },
     { run: 'test "$(node --version)" = "v24.21.0"' },
@@ -378,7 +378,7 @@ for (const filename of ['web-ci.yml', 'web-ci.yaml']) {
   });
 }
 
-for (const name of ['ui', 'ui-package']) {
+for (const name of ['ui', 'ui-package', 'ui-chromium']) {
   for (const version of ['24', '24.21', '24.x', 'lts/*', '^24.21.0', 'v24.21.0', '24.21.0-rc.1', '024.21.0', '22.23.3', '1.0.0', '${{ inputs.node }}', 24, null]) {
     test(`reject Web CI ${name} Node ${JSON.stringify(version)}`, t => {
       const source = JSON.parse(JSON.stringify(webCI));
@@ -418,7 +418,7 @@ for (const name of ['ui', 'ui-package']) {
   }
 }
 
-for (const name of ['ui', 'ui-package']) {
+for (const name of ['ui', 'ui-package', 'ui-chromium']) {
   test(`accept Web CI ${name} with exact changes dependency and selection`, t => {
     const source = JSON.parse(JSON.stringify(webCI));
     source.jobs[name].needs = ['changes'];

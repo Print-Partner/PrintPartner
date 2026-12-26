@@ -2,7 +2,7 @@ name: Daily loop
 
 # The twelve steps of docs/product/daily-loop.md, driven in a browser against the
 # Rust-only image built from Dockerfile.rust at the commit under test. The score is
-# the number of steps that pass with no expected-fail marker. It runs on each push
+# the number of steps that pass with no expected-fail marker. It runs on pushes
 # to main, on manual dispatch, and on a ready pull request that carries the label
 # ci:daily-loop. It is not a required check and does not run in merge groups
 # (docs/development/ci.md#daily-loop).
@@ -16,10 +16,11 @@ on:
 permissions:
   contents: read
 
-# Every push to main gets its own run and its own score. A new push, label or
+# A push to main waits for the run before it, and a newer push takes its place, so
+# merges in quick succession get one score, for the newest commit. A new push, label or
 # draft change on a pull request cancels that pull request's older run.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.event_name == 'push' && github.ref == 'refs/heads/main' && github.run_attempt == '1' && 'main' || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 defaults:

@@ -14,9 +14,9 @@ Every pull request meets this bar before it merges. The [pull request template](
 
 Chad merges. An agent opens the PR and stops.
 
-Chad's merge is automatic on most PRs. [Auto-merge](ci-controls.md#auto-merge) enables GitHub auto-merge with Chad's token on each ready PR the `poitee` account opens from this repository, so the PR lands once the ruleset's requirements below are met. To hold a PR, open it as a draft or disable auto-merge on it.
+Chad's merge is automatic on most PRs. To run checks and wait for Chad to merge, put `<!-- manual-merge -->` on its own line in the PR description **before** opening the PR or marking a draft ready. For a PR that already has auto-merge enabled, [disable it first](ci-controls.md#auto-merge).
 
-The repository has one maintainer, so the ruleset requires no approving review (owner decision, 2026-12-04, GRE-2138). Devin Review posts actionable bug and security findings as review threads, and an open thread blocks the merge. Nothing else holds a PR once its checks are green: Chad disables auto-merge on a PR he wants to read first.
+The repository has one maintainer, so the ruleset requires no approving review (owner decision, 2026-12-04, GRE-2138). Devin Review posts actionable bug and security findings as review threads, and an open thread blocks the merge.
 
 The reviewer checks failure and recovery paths when the change can lose or corrupt data:
 

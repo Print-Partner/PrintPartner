@@ -3,13 +3,13 @@
 A pull request, a push to `main`, and a merge group run four parts (GRE-1649):
 
 1. `actionlint` and `zizmor` in `.github/workflows/actionlint.yml`, unchanged.
-2. `rust (linux)` in `.github/workflows/rust-cross-os.yml`: `cargo fmt`, `cargo clippy -D warnings`, and `cargo nextest run` on the default build. After GRE-1646 that default is the Rust-only build. The commands pass no `--features` or `--no-default-features`. On `ubuntu-latest` (GRE-1664, rebalanced in GRE-1892) nextest runs as six `hash` partitions, and fmt plus clippy run on a separate part. The required check is the aggregate, still named `rust (linux)`.
-3. `ui` in `.github/workflows/web-ci.yml`: replacement UI lint, UI and generated Rust client tests, and a build of the replacement UI. The same workflow runs `ui-package` (non-required until A11; Node 24.21.0 with Chromium and WebKitGTK, `@print-partner/rust-client` `typecheck` and `test`, `knip`, and `@print-partner/ui` `typecheck`, `lint`, `test`, `build`, and `test:browser`), `ci-pins`, and `release-audit` on every ready PR, push and merge group.
+2. `rust (linux)` in `.github/workflows/rust-cross-os.yml` requires `cargo fmt`, `cargo clippy -D warnings` and `cargo nextest run` on the default Rust-only build. The Linux job steps below describe how hosted runners divide that work.
+3. `ui` in `.github/workflows/web-ci.yml` lints, tests and builds the replacement UI and verifies the generated Rust client. Web CI also checks package types, unused code, browser behavior, tool pins and release inputs.
 4. `rust image` and `rust image (arm64)` in `.github/workflows/rust-image.yml`: build `Dockerfile.rust` and run `scripts/docker-rust-smoke.py`, which includes sign-in, when image inputs change on a pull request (and on every push to `main` and merge group). `rust image` runs on `ubuntu-latest` (amd64) and `rust image (arm64)` on the native `ubuntu-24.04-arm` runner, so each architecture is built and run on its own hardware (GRE-1295).
 
 The Linux Rust job runs `rust/scripts/build-desktop-manifest.py`. It builds the UI and writes the manifest that `pp-core` embeds. Node parity and the legacy desktop smoke and packaging workflows remain dispatch-only. For desktop pull requests, see [Linux desktop check](#linux-desktop-check).
 
-The nightly schedule (`37 7 * * *`) and a manual dispatch of Rust cross-OS build the workspace on `windows-latest` and `macos-26`. Those legs are named `rust (windows)` and `rust (macos)`. They compile with `cargo build --locked --workspace`. They do not run nextest, and they do not run on pull requests, pushes, or merge groups. A manual dispatch does not also run the Linux nextest job. A nightly `rust (macos)` failure opens the `ci-macos-main` issue. The daily-loop test runs on each push to `main`; see [Daily loop](#daily-loop).
+The nightly schedule (`37 7 * * *`) and a manual dispatch of Rust cross-OS build the workspace on `windows-latest` and `macos-26`. Those legs are named `rust (windows)` and `rust (macos)`. They compile with `cargo build --locked --workspace`. They do not run nextest, and they do not run on pull requests, pushes, or merge groups. A manual dispatch does not also run the Linux nextest job. A nightly `rust (macos)` failure opens the `ci-macos-main` issue. The daily-loop test runs on pushes to `main`; see [Daily loop](#daily-loop).
 
 #### Windows tests on pull requests
 
@@ -33,13 +33,13 @@ The Windows job installs the UI workspace and its dependencies, including the Ru
 | --- | --- |
 | GRE-1796 | `slice0_mount::slice0_mount_over_limit_body_gets_the_413_over_a_real_socket` (pp-gateway) |
 | GRE-1799 | `health::tests::*` in the `pp-server` binary |
-| GRE-1680 | Names matching `ticket_gre_1679` in `pp-core` |
 | GRE-1680 | Names matching `ticket_gre_1679`, `ticket_gre_1680` or `ticket_t_38_` in `pp-gateway` |
+| GRE-1680 | Names matching `ticket_gre_1679` in `pp-core` |
 | GRE-1680 | Names matching `ticket_gre_1679` or `ticket_gre_1680` in `pp-desktop` |
 
-The first two calls share `-p pp-gateway -p pp-server`. The remaining calls select their own packages. A filter that selects no tests fails. The health check selects by prefix, so it still runs if one test leaves the module and others remain. The job stages the desktop and launches the same installation twice.
+The first three calls share `-p pp-gateway -p pp-server` so Cargo can reuse the gateway binaries. The gateway filters select only `pp-gateway` tests. The last two calls select their own packages. A filter that selects no tests fails. The health check selects by prefix, so it still runs if one test leaves the module and others remain. The job stages the desktop and launches the same installation twice.
 
-This job covers only those selections on `windows-latest`. It has no local equivalent on Linux and `just ci` does not run it. To reproduce the setup and the first filter on Windows with Node 24.21.0, run these commands in Git Bash.
+This job covers only those selections on `windows-latest`. It has no local equivalent on Linux and `just ci` does not run it. To reproduce the setup and the first and third filters on Windows with Node 24.21.0, run these commands in Git Bash.
 
 ```bash
 export VITE_PRINT_PARTNER_DESKTOP=1
@@ -47,13 +47,15 @@ npm --prefix web ci --workspace @print-partner/ui
 python3 rust/scripts/build-desktop-manifest.py --web web --output rust/bundle-manifest.json --commit "$(git rev-parse HEAD)"
 cargo nextest run --manifest-path rust/Cargo.toml --locked --no-fail-fast --no-tests=fail \
   -p pp-gateway -p pp-server -E 'package(pp-gateway) & test(=slice0_mount::slice0_mount_over_limit_body_gets_the_413_over_a_real_socket)'
+cargo nextest run --manifest-path rust/Cargo.toml --locked --no-fail-fast --no-tests=fail \
+  -p pp-gateway -p pp-server -E 'package(pp-gateway) & test(/ticket_gre_1679|ticket_gre_1680|ticket_t_38_/)'
 ```
 
 Draft pull requests skip CI jobs before runner allocation, while each job still reports a skipped check. Marking a PR ready starts CI. Converting it back to a draft cancels its older PR run.
 
 On a ready pull request, `rust (linux)` runs when `scripts/ci-path-filter.py rust` finds a change to `rust/**`, `rust-toolchain.toml`, `web/package*.json`, `web/apps/**`, `web/packages/**`, `web/tsconfig*.json`, `web/scripts/atomic-package-build.mjs`, `web/scripts/storage-fixtures/**`, `fixtures/**`, `scripts/setup-ci-linux.sh`, `.github/actions/linux-gui-deps/action.yml`, the workflow itself, or the CI filter scripts and their tests. Other changes skip it while keeping its check report present. The filter is a job `if`, not a workflow `paths:` list, so a skip still reports `skipped`. Markdown is not a Rust input, except the legal texts under `web/apps/server/src/data/` that pp-api and pp-gateway embed, and anything under `fixtures/`. Non-bundled UI/web test files (`web/test/**`, `web/apps/ui/test/**`, `web/apps/ui/src/test/**`, and any `web/apps/ui/**` file whose basename contains `.test.` or `.spec.`) are also skipped for `rust`, `rust-image`, and `windows-tests` on pull requests (`ui` still typechecks and builds `@print-partner/ui`, and merge groups run all jobs). A change under `web/apps/web/` still selects `rust (linux)` because the job builds that tree into the manifest.
 
-When the Linux job runs on a pull request, nextest uses the affected-crate filter from `scripts/ci-affected-nextest-filter.py`: for each changed `rust/crates/<pkg>/` path it unions `rdeps(=<pkg>)`. A crate whose sources read another crate's files by path joins the selection when that crate changes. The nextest step passes `--no-tests=warn`. Shared inputs (workspace `Cargo.toml` / `Cargo.lock`, toolchain, web assets, fixtures, `rust/tests/**`, `rust/scripts/**`, the workflow, or the filter scripts) keep `all()`. Clippy covers the whole workspace. On `ubuntu-latest` that same filter is applied in six parts, `--partition hash:1/6` through `hash:6/6`. A part that matches nothing passes because of `--no-tests=warn`. pp-local runs one part, `hash:1/1`, which is the whole filter.
+When the Linux job runs on a pull request, nextest uses the affected-crate filter from `scripts/ci-affected-nextest-filter.py`: for each changed `rust/crates/<pkg>/` path it unions `rdeps(=<pkg>)`. A crate whose sources read another crate's files by path joins the selection when that crate changes. The nextest step passes `--no-tests=warn`. Shared inputs (workspace `Cargo.toml` / `Cargo.lock`, toolchain, web assets, fixtures, `rust/tests/**`, `rust/scripts/**`, the workflow, or the filter scripts) keep `all()`. Clippy covers the whole workspace. On `ubuntu-latest` the same filter applies to all six [Linux parts](#linux-rust-runner). A part that matches nothing passes because of `--no-tests=warn`. pp-local runs one part, `hash:1/1`, which is the whole filter.
 
 #### Cross-OS PR label
 
@@ -61,7 +63,7 @@ When the Linux job runs on a pull request, nextest uses the affected-crate filte
 
 A push to `main` runs the same four parts, with nextest's filter `all()` (owner decision, 2026-11-12, GRE-1476, kept so a push does not wait on a macOS runner). A merge group runs the same Linux job, including nextest, on `ubuntu-latest` ([Merge queue](#merge-queue)). A new push to a pull request cancels that pull request's older run, and a running `main` run is never cancelled and at most one newer `main` run waits behind it (see [Superseded runs](#superseded-runs)).
 
-Hosted parts restore `Swatinem/rust-cache` with `shared-key: rust-linux`, the job id that saved the cache before the split. The `1/6` part saves that same key on a pull request and on `main`. The other parts only restore. pp-local skips this cache. The Rust image jobs use the GitHub Actions cache with `mode=max`, including on pull requests: scope `dockerfile-rust` for amd64 and `dockerfile-rust-arm64` for arm64. The first image build of a new cache is cold.
+For the hosted Rust cache keys and save policy, see [Actions cache](#actions-cache) and the Linux job steps below. The Rust image jobs use GitHub Actions caching with `mode=max`, scope `dockerfile-rust` for amd64 and `dockerfile-rust-arm64` for arm64. The first build of a new cache is cold.
 
 This page covers what the jobs run and how to reproduce them. [Change a CI workflow](ci-controls.md) covers review, the actionlint and zizmor checks, action pins and required checks.
 
@@ -113,18 +115,20 @@ For the hosted result, check that `changes` logged `desktop-windows inputs chang
 
 `web-ci.yml` starts on every PR, pushes to `main` and `master`, merge groups,
 manual dispatch and reusable-workflow calls. Its jobs are `release-audit`,
-`ci-pins`, `ui` (required until A11), and `ui-package` (non-required until A11).
+`ci-pins`, `ui` (required until A11), and `ui-package` and `ui-chromium` (non-required until A11).
 There is no `web`, `web-build`, `sidecar` or Node `docker` job. The Rust
 image is `.github/workflows/rust-image.yml`, not this file.
 
-The `changes` job runs `ci-path-filter.py ui`. Both `ui` and `ui-package` need that output.
+The `changes` job runs `ci-path-filter.py ui`. `ui`, `ui-package` and `ui-chromium` need that output.
 The job fails if the selector fails, and runs the full UI checks if the diff is unknown. Draft PRs skip
 before runner allocation. The `ui` kind covers `web/apps/ui/`, `web/test/`, shared packages
 including `rust-client`, web scripts and configuration, fixtures, manifests,
-scripts (other than the non-build governance, sync and evidence scripts) and CI inputs. Both `ui` and `ui-package` run on Node 24.21.0:
+scripts (other than the non-build governance, sync and evidence scripts) and CI inputs. All three run on Node 24.21.0.
+They install the locked packages without lifecycle scripts. These checks use the UI and client
+tooling and do not need the native database or SSH modules. The `ui` job runs the following commands.
 
 ```sh
-npm ci
+npm ci --ignore-scripts
 npm run lint --workspace @print-partner/ui
 npm test -w @print-partner/rust-client
 npm run test --workspace @print-partner/ui
@@ -135,10 +139,12 @@ npm run build --workspace @print-partner/ui
 `ui-package` job installs WebKitGTK (`python3-gi`, `gir1.2-gtk-3.0`,
 `gir1.2-webkit2-4.1`, `xvfb`, `xauth`, `dbus-x11`, `libgl1-mesa-dri`) through
 `./.github/actions/linux-gui-deps`, sets `PLAYWRIGHT_CHROMIUM_EXECUTABLE=/usr/bin/google-chrome`,
-runs `npm run typecheck -w @print-partner/rust-client`,
-`npm test -w @print-partner/rust-client` (`client.mjs --verify`), and
-`npm run lint:dead` (`knip`), then runs `typecheck`, `lint`, `test`, `build`,
-and `dbus-run-session -- xvfb-run -a -s '-screen 0 1280x1024x24' npm run test:browser --workspace @print-partner/ui`.
+runs `npm run typecheck -w @print-partner/rust-client` and
+`npm run lint:dead` (`knip`), then runs `build` and
+`dbus-run-session -- xvfb-run -a -s '-screen 0 1280x1024x24' npm run test:browser --workspace @print-partner/ui -- webkit`.
+It leaves lint, unit tests and the rust-client test (`client.mjs --verify`) to `ui`, which runs on the same commits.
+`ui-chromium` builds the UI and runs the other browser checks with
+`npm run test:browser --workspace @print-partner/ui -- chromium` (GRE-2590). They need no WebKitGTK.
 The local `ui-package` step of `just ci` runs `@print-partner/ui` `lint`, `test`, `build`, and `test:browser`.
 It skips its own build when `web-assets` has already passed in [the same run](#replacement-ui-package).
 
@@ -361,7 +367,7 @@ The Linux job and the nightly matrix use the toolchain pinned in `rust-toolchain
 | `rust (macos)` | nightly schedule or manual dispatch | `macos-26` | `cargo build --locked --workspace` |
 | `desktop (windows)` | pull request that changes its inputs | `windows-latest` | `cargo build --locked -p pp-desktop`; see [Windows desktop build](#windows-desktop-build) |
 
-The Linux parts do not run on the nightly schedule or on a manual dispatch. See [Linux Rust runner](#linux-rust-runner). There is no `desktop_rebuild` rebuild partition and no `CARGO_SCOPE`. Hosted nextest uses `hash` partitions instead.
+The Linux parts do not run on the nightly schedule or on a manual dispatch. See [Linux Rust runner](#linux-rust-runner). There is no `desktop_rebuild` rebuild partition and no `CARGO_SCOPE`.
 
 Build caching and linking:
 
@@ -379,7 +385,7 @@ Each Linux part runs these steps. `check` stops after clippy. A `m/n` part skips
 3. Install the GTK and WebKit packages and `mold`.
 4. Install Node 22.23.3 for the storage fixtures and Node 24.21.0, then build the desktop web assets and write `rust/bundle-manifest.json`. `pp-core` embeds this file at compile time.
 5. On `check` and `1/1`: `cargo clippy --workspace --all-targets --keep-going -- -D warnings`, with default features.
-6. On `m/n` and `1/1`: `cargo nextest run --workspace --no-fail-fast --no-tests=warn --partition hash:m/n -E "$NEXTEST_FILTER"`, with default features.
+6. Each test part runs `rust/scripts/run-nextest-part.py`. It selects targets for `cargo nextest run --locked --workspace --no-fail-fast --no-tests=warn -E "$NEXTEST_FILTER"` with default features.
 
 The `check` part does not run nextest, so a clippy failure does not cancel the partitions. A partition does not run clippy. On `1/1`, nextest still runs when clippy fails, because its `if` does not require the clippy step. The parts do not run doctests and do not run `rust/scripts/check-clippy-limits.py`. `just ci` still runs it on Linux.
 
@@ -557,7 +563,8 @@ typed on stays open when the session ends, and leaving it loads sign-in as a new
 document, so a save that still waited is never sent. `phone-tables` opens the Builds list, both Sources tables, a
 Plan's Parts, a Build's History and sends, the Farm log and the Filament deductions at 390 and 320 px: each row must
 be one card, every value named and no word broken that fits on its line. `all.mjs`
-lists its checks by name, so add a new `*.browser.mjs` file there. Under `xvfb-run` the harness reads the
+lists its checks by name in two groups, one per hosted job, so add a new `*.browser.mjs` file to one of them.
+With no group named, it runs both. Under `xvfb-run` the harness reads the
 script's stderr on its own descriptor, because `xvfb-run` merges stderr into
 stdout. A missing engine prints `SKIP <engine>`. `test/browser/all.mjs` runs
 every check even when one skips or fails, and exits with the worst status: a
@@ -740,6 +747,19 @@ each job runs in a fresh `pp-slot-N` container. The required check name stays
 part. Hosted runs use six nextest partitions (GRE-1892, up from four in GRE-1664) because one job's nextest was
 the whole PR wall (1170s of tests on the GRE-1649 warm run, 28m40s end to end).
 
+On hosted Linux, parts 1 and 2 split `--lib --bins` with nextest hash partitions.
+Part 1 also builds the workspace examples, which Cargo otherwise omits with
+explicit target selectors. Parts 3 through 6 take every fourth name in the
+sorted list of integration targets from `cargo metadata --no-deps`. Cargo
+selects every package with that name, so a shared name goes to one part.
+This keeps the entire workspace in dependency resolution while each
+integration binary builds on one runner (GRE-2623).
+
+If the layout changes to include a testable example, a gated integration
+target or another unsupported target, all six parts log the fallback and use the
+original workspace hash split. A metadata error fails the job. The one-part pp-local
+command still runs the whole filter.
+
 PRs stay off pp-local because it ran the PR suite more slowly than hosted. On PR
 #1349, the old `rust (linux) build` job took 60m02s on pp-local with a 99.57 %
 sccache hit rate, and 87m42s with a cold cache, against 33m40s on a hosted
@@ -780,12 +800,11 @@ another container is compiling. `scripts/setup-ci-linux.sh` and
 ### Actions cache
 
 The repository's Actions cache is limited to 10 GB, so older entries are evicted
-first when it fills. Hosted parts set `shared-key: rust-linux`, because the
-action otherwise includes the job id and a rename misses the saved entry. The
-`1/6` part saves that key on `main` and on pull requests. The other parts only
-restore. One save avoids six writers racing on the same key. pp-local does not use this cache. The Rust image job
-saves its Buildx cache (`scope=dockerfile-rust`, `mode=max`) on pull requests
-too. The Tauri CLI archive still saves only from `main`. `actions/setup-node`
+first when it fills. Each hosted Rust build uses a stable `shared-key` so a job
+rename does not invalidate its dependencies. pp-local uses sccache. The Rust
+image jobs use separate Buildx scopes for amd64 and arm64. See
+[CI and release builds](../docker.md#ci-and-release-builds) for the image jobs.
+The Tauri CLI archive still saves only from `main`. `actions/setup-node`
 and `actions/setup-python` have no save switch; they save only when the lockfile
 key is new.
 
@@ -822,7 +841,7 @@ every merge that was replaced, but a replaced merge gets no run of its own.
 
 `desktop-fleet-rust.yml` no longer runs on a push. `just ci` runs the ast-grep ratchet and the Clippy limits scan. Tag pushes, other branches, merge groups, the schedule and manual runs keep their
 own `run_id` group, except Rust cross-OS and the Rust image merge groups, which use the queue ref and merge-group head SHA. Queue refs change when entries are superseded, so concurrency does not cancel dropped or superseded entries by itself. A rerun (attempt 2 and
-later, which `main-red` starts for failed `main` runs) also keeps its `run_id` group, so it
+later, which `main-red` starts for a failed `main` run when the one before it passed) also keeps its `run_id` group, so it
 never replaces the pending run and, because the original has finished, does not wait.
 
 | Event | Group | `cancel-in-progress` |
@@ -848,8 +867,8 @@ The `ui` job times out at 20 minutes, and `ui-package` times out at 15 minutes. 
 
 `daily-loop.yml` (workflow `Daily loop`, job `daily loop`) builds the Rust-only image from `Dockerfile.rust` at the commit under test and walks the twelve steps of [the daily loop](../product/daily-loop.md) in a browser. [Score](../product/daily-loop.md#score) explains the states and the markers.
 
-- **Triggers.** Each push to `main`, manual dispatch, and a ready pull request that carries the label `ci:daily-loop`. Adding the label starts a run, and removing it cancels a running one. Each later push, label change or draft change on that PR starts another and cancels the older one. A PR run tests the PR's head commit, not the merge commit. Without the label, or on a draft, the job reports skipped. Every push to `main` gets its own run.
-- **Not a required check.** It is not in the ruleset and does not run in merge groups. `main-red.yml` reports a failed push run on `main`, which includes a marked step that passed.
+- **Triggers.** Pushes to `main`, manual dispatch, and a ready pull request that carries the label `ci:daily-loop`. Adding the label starts a run, and removing it cancels a running one. Each later push, label change or draft change on that PR starts another and cancels the older one. A PR run tests the PR's head commit, not the merge commit. Without the label, or on a draft, the job reports skipped. Pushes to `main` share one group, as in the other workflows: one runs, one waits, and a newer push takes the waiting one's place.
+- **Not a required check.** It is not in the ruleset and does not run in merge groups. `main-red.yml` reruns a failed push run on `main` once, and reports it when the rerun fails too. When the workflow's run before that failed, it reports at once, without a rerun (GRE-2577). A failure includes a marked step that passed.
 - **Result.** The log prints one line per step and `Daily loop: N of 12`, and the job summary holds the same table. The artifact `daily-loop-score` holds one file, `daily-loop-score.json`: `{commit, score, steps: [{number, title, state, ticket}]}`, where `commit` is the full SHA, `state` is `pass`, `expected_fail`, `fail` or `unexpected_pass`, and `ticket` is a `GRE-n` string or null. The Control Room scorecard reads that file, so keep those names. A run that stops before the tests start (the title check, the image build or the container start) has no score file, artifact or table.
 - **Locally.** `npm --prefix web run test:daily-loop` runs the same suite. It needs Docker, Chrome or Chromium, and `npm --prefix web ci`. It builds the working tree and records `HEAD` as the commit, so commit first. It writes `web/test-results/daily-loop/daily-loop-score.json` and removes what it created when the run passes, fails or is stopped: the container, the volume, the network and the image tag, each named `pp-daily-loop-<8 hex digits>`, the simulator container `pp-daily-loop-<8 hex digits>-sim`, the Spoolman stand-in container `pp-daily-loop-<8 hex digits>-spoolman`, the importer container `pp-daily-loop-<8 hex digits>-import`, the import's volume `pp-daily-loop-<8 hex digits>-imported`, Step 12's restore container `pp-daily-loop-<8 hex digits>-restore` and its volume `pp-daily-loop-<8 hex digits>-restored`.
 
@@ -867,7 +886,7 @@ GitHub's merge queue is available because the repository belongs to the Print-Pa
 | Required check | Workflow | On `merge_group` |
 | --- | --- | --- |
 | `actionlint`, `zizmor` | `actionlint.yml` | Both linters run in full. `ci-path-filter.py` selects the `actions` kind on merge groups, because the group's diff against `main` is not the PR's diff. |
-| `rust (linux)` | `rust-cross-os.yml` | The aggregate. On `ubuntu-latest` it waits for fmt, clippy and six nextest hash partitions. The filter is `all()` because a merge group selects the `rust` kind without reading the PR diff. |
+| `rust (linux)` | `rust-cross-os.yml` | The aggregate. On `ubuntu-latest` it waits for fmt, clippy and six nextest parts. The filter is `all()` because a merge group selects the `rust` kind without reading the PR diff. |
 | `ui` | `web-ci.yml` | Lints, tests and builds the replacement UI and tests the generated Rust client. |
 | `release-audit` | `web-ci.yml` | Audits public release inputs on the combined commit. |
 | `rust image` | `rust-image.yml` | Builds the amd64 Rust-only image and smoke-tests sign-in and the replacement UI. |

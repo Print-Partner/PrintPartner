@@ -57,7 +57,7 @@ A marker is the ticket in `step(3, "GRE-1531", …)`, the ticket that will make 
 Playwright runs a marked step as `test.fail`, expecting it to fail; `score.ts` then scores it
 by the State table above. The ticket that makes a step work sets the marker to `null` in the
 same PR; the label `ci:daily-loop` runs the test on that PR. The `Daily loop` workflow runs
-it on each push to `main` and publishes the score ([CI](../development/ci.md#daily-loop)).
+it on pushes to `main` and publishes the score ([CI](../development/ci.md#daily-loop)).
 
 ## Speed
 

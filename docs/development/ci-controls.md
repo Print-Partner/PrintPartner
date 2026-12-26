@@ -186,13 +186,19 @@ The ruleset relies on CI and resolved review threads, and Chad merges.
 
 `.github/workflows/auto-merge.yml` runs `gh pr merge <number> --auto --squash --match-head-commit <sha>` when a PR is opened, reopened or marked ready.
 It acts only on a non-draft PR that the `poitee` account opened against the default branch from a branch in this repository. Fork and Dependabot PRs are skipped.
-GitHub then merges the PR when the ruleset is satisfied: the six checks and resolved review threads. The workflow changes neither requirement.
+The [manual merge hold](#manual-merge-hold) overrides this default. When auto-merge is enabled, GitHub waits for all six required checks and resolved review threads.
 
 - The job uses the repository secret `PP_AUTOMERGE_TOKEN`, a fine-grained token for this repository with read and write access to contents and pull requests. Without the secret the job prints a skip line and exits 0.
   `GITHUB_TOKEN` cannot replace it: a merge that `GITHUB_TOKEN` enables starts no `push` runs on `main`, so the main CI runs, the image publish and Pages would not start.
 - The workflow runs on `pull_request_target` so a PR cannot edit the job that reads the secret. It checks out nothing and passes the PR number and head SHA through `env`.
 - To hold one PR, open it as a draft, or run `gh pr merge <number> --disable-auto`. Marking a draft ready enables auto-merge again.
 - To turn it off for the repository, delete the secret or disable the workflow under Actions.
+
+### Manual merge hold
+
+To run CI and wait for a manual merge, put `<!-- manual-merge -->` on a line by itself in the PR description **before** opening, reopening or marking the PR ready. Keep the marker in place through review. The gate on the base commit reads the description from the event. A missing or malformed event keeps auto-merge off.
+
+Editing the description alone does not trigger the workflow. If auto-merge is already enabled, run `gh pr merge <number> --disable-auto` first. New commits recheck the gate and can disable auto-merge. They never enable it. Removing the marker alone leaves the PR for a manual merge.
 
 ### Apply the GitHub review cutover
 

@@ -1,4 +1,7 @@
 import json
+import os
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -96,6 +99,48 @@ class GateTests(unittest.TestCase):
 
     def test_cli_rejects_a_non_numeric_count(self):
         self.assertEqual(gate.main([str(Path(self.tmp.name) / "x"), "abc"]), gate.UNKNOWN)
+
+    def run_workflow_gate(self, event, *paths):
+        root = Path(self.tmp.name)
+        files = root / "files.json"
+        files.write_text(json.dumps(pages(*paths)), encoding="utf-8")
+        env = os.environ.copy()
+        env.pop("GITHUB_EVENT_PATH", None)
+        if event is not None:
+            payload = root / "event.json"
+            payload.write_text(json.dumps(event), encoding="utf-8")
+            env["GITHUB_EVENT_PATH"] = str(payload)
+        return subprocess.run(
+            [sys.executable, "-I", gate.__file__, str(files), str(len(paths))],
+            text=True, capture_output=True, env=env, check=False,
+        )
+
+    def test_manual_hold_on_lane_and_sensitive_changes(self):
+        body = "COMPUTE WINS\r\n\r\n  <!-- manual-merge -->  \r\n\r\nPrivate text"
+        for action in ("opened", "reopened", "ready_for_review", "synchronize"):
+            for paths in (("rust/Cargo.toml", "docs/development/ci.md"),
+                          ("rust/crates/pp-storage/src/schema.rs",)):
+                with self.subTest(action=action, paths=paths):
+                    result = self.run_workflow_gate({"action": action, "pull_request": {"body": body}}, *paths)
+                    self.assertEqual(result.returncode, gate.OWNER, result.stderr)
+                    self.assertEqual(result.stdout, "manual merge requested in the PR description\n")
+
+    def test_ordinary_pr_uses_existing_path_rules(self):
+        for body in (None, "", "Use `<!-- manual-merge -->` to request a hold."):
+            with self.subTest(body=body):
+                result = self.run_workflow_gate({"pull_request": {"body": body}}, "rust/Cargo.toml")
+                self.assertEqual(result.returncode, gate.ENABLE, result.stderr)
+                self.assertIn("merge class lane", result.stdout)
+        result = self.run_workflow_gate({"pull_request": {"body": None}}, "scripts/auto_merge_gate.py")
+        self.assertEqual(result.returncode, gate.OWNER)
+        self.assertIn("owner review required", result.stdout)
+
+    def test_unreadable_event_or_invalid_body_keeps_auto_merge_off(self):
+        for event in (None, [], {}, {"pull_request": {}}, {"pull_request": {"body": ["private"]}}):
+            with self.subTest(event=event):
+                result = self.run_workflow_gate(event, "README.md")
+                self.assertEqual(result.returncode, gate.UNKNOWN, result.stderr)
+                self.assertEqual(result.stdout, "cannot read the PR description, so auto-merge stays off\n")
 
 
 class CodeownersPatternTests(unittest.TestCase):

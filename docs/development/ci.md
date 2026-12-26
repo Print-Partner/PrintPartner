@@ -571,8 +571,12 @@ typed on stays open when the session ends, and leaving it loads sign-in as a new
 document, so a save that still waited is never sent. `phone-tables` opens the Builds list, both Sources tables, a
 Plan's Parts, a Build's History and sends, the Farm log and the Filament deductions at 390 and 320 px: each row must
 be one card, every value named and no word broken that fits on its line. `all.mjs`
-lists its checks by name in two groups, one per hosted job, so add a new `*.browser.mjs` file to one of them.
-With no group named, it runs both. Under `xvfb-run` the harness reads the
+lists two groups, one per hosted job. Add each new `*.browser.mjs` file once.
+Put every check that opens WebKitGTK in the first sequence of `webkit` so only one
+script uses the display at a time. The second sequence runs headless Chromium
+checks alongside it. Each group runs at most two scripts at once. In the Chromium job,
+the other scripts run alongside Send now. With no group named, the local command
+runs all scripts one at a time in list order. Under `xvfb-run` the harness reads the
 script's stderr on its own descriptor, because `xvfb-run` merges stderr into
 stdout. A missing engine prints `SKIP <engine>`. `test/browser/all.mjs` runs
 every check even when one skips or fails, and exits with the worst status: a

@@ -371,8 +371,9 @@ The Linux parts do not run on the nightly schedule or on a manual dispatch. See 
 
 Build caching and linking:
 
-- Hosted Linux parts reuse Web CI's npm downloads for `web/package-lock.json`. A miss still runs the full `npm ci`. The local runner keeps its own npm cache.
-- Linux and the nightly Windows and macOS jobs install all web dependencies, check for the linked Rust client and UI packages, then run `build-desktop-manifest.py`. It builds the desktop UI once and measures the output. A missing package fails the job before the builder can reuse an old UI.
+- Hosted Linux parts reuse Web CI's npm downloads for `web/package-lock.json`. On a miss, npm downloads the same locked dependencies. The local runner keeps its own npm cache.
+- Linux Clippy and the four parts that build named integration tests install the UI workspace and its dependencies (GRE-2642). The two library and binary parts need the full web install for the historical Node clients in the `pp-storage` migration tests. A full-workspace hash partition also gets the full install, including the local `1/1` run. The nightly Windows and macOS builds keep their full installs.
+- Each job checks for the linked Rust client and UI packages before running `build-desktop-manifest.py`. It builds the desktop UI once and measures the output. A missing package fails the job before the builder can reuse an old UI.
 - Hosted parts restore `Swatinem/rust-cache` with `shared-key: rust-linux`. The `1/6` part saves that key on a pull request and on `main`. The other parts only restore. pp-local parts skip the action and use the container's sccache instead.
 - Linux installs `mold` and links with it through `CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C link-arg=-fuse-ld=mold`. The nightly Windows and macOS builds keep their default linkers.
 - On GitHub-hosted Linux runners only, a part prints `df -h /` and deletes preinstalled toolchains it never uses (`/usr/share/dotnet`, `/usr/local/lib/android`, `/opt/ghc`, `/usr/local/.ghcup` and CodeQL in the tool cache) when fewer than 50G are free. The GRE-1649 warm run spent about two minutes on that delete while 80G were still free, and one default-feature tree fits without it. pp-local skips the step. A hosted part prints `df -h /` again after nextest.

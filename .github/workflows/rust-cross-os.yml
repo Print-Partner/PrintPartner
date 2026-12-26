@@ -199,6 +199,7 @@ jobs:
         id: assets
         if: ${{ !cancelled() && steps.fmt.outcome == 'success' }}
         env:
+          NEXTEST_PARTITION: ${{ matrix.part }}
           VITE_PRINT_PARTNER_DESKTOP: '1'
           MANIFEST_PYTHON: python3
         run: |
@@ -207,7 +208,7 @@ jobs:
           if [[ "$RUNNER_OS" == Linux ]]; then
             sudo ln -sf "$node_path" /usr/bin/node
           fi
-          npm --prefix web ci
+          python3 rust/scripts/run-nextest-part.py --install-web
           for package in web/node_modules/@print-partner/rust-client/package.json web/apps/ui/package.json; do
             if [[ ! -f "$package" ]]; then
               echo "Missing $package after npm ci" >&2

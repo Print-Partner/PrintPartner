@@ -1026,6 +1026,8 @@ const sendRow = (page: Page, file: string) =>
 /** HoldConfirmButton's hold, and a wait after a short click that outlasts it. */
 const HOLD_MS = 800;
 const PAST_HOLD_MS = 1000;
+/** Longer than a double click can last (`DOUBLE_CLICK_MS` in apps/ui/src/frame/press.ts). */
+const PAST_DOUBLE_CLICK_MS = 1000;
 
 async function uploadAndStart(
   page: Page,
@@ -1246,7 +1248,9 @@ step(10, null, async ({ page }) => {
   const recorded = (await history()).filter((entry) => !earlier.has(entry.id));
   expect(recorded.map((entry) => entry.type), "new history entries").toEqual(["checkoff_burst"]);
 
-  // Undo reverses the burst: every unit is as it was before.
+  // Undo reverses the burst: every unit is as it was before. It appears where Record was, so a click
+  // that comes as fast as the second one of a double click does nothing.
+  await page.waitForTimeout(PAST_DOUBLE_CLICK_MS);
   await tally.getByRole("button", { name: "Undo" }).click();
   await expect(tally).toContainText("Undid the last burst.");
   await expect(unit).not.toBeChecked();

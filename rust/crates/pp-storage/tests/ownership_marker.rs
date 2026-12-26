@@ -221,12 +221,6 @@ fn node_backed_path_refuses_any_marker_and_leaves_unmarked_directories_alone() {
     }
 }
 
-#[test]
-fn node_reads_schema_34_and_refuses_newer() {
-    let schema = std::str::from_utf8(pp_testkit::node_schema::SCHEMA_34_SOURCE).unwrap();
-    assert!(schema.contains("export const currentSchemaVersion = 34;"));
-}
-
 mod writer {
     use super::*;
     use pp_storage::{Limits, WriterOwner, lease::StorageLease, ownership_marker::WriterGate};

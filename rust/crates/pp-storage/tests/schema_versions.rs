@@ -135,15 +135,3 @@ fn node_lease_refuses_schemas_node_cannot_open() {
         );
     }
 }
-
-#[test]
-fn node_schema_matches_the_node_source() {
-    let schema_34 = std::str::from_utf8(pp_testkit::node_schema::SCHEMA_34_SOURCE).unwrap();
-    assert!(schema_34.contains(&format!(
-        "export const currentSchemaVersion = {NODE_SCHEMA};"
-    )));
-    let schema_31 = std::str::from_utf8(pp_testkit::node_schema::SCHEMA_31_SOURCE).unwrap();
-    assert!(schema_31.contains(&format!(
-        "export const currentSchemaVersion = {OLDEST_UPGRADABLE};"
-    )));
-}

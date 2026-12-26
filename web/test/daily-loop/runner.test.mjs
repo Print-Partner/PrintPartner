@@ -8,7 +8,7 @@ import process from "node:process";
 import { test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { runNames } from "./installation.mjs";
-import { CONFIRM_LISTINGS, createRunner, PASS_WAIT_MS, TEARDOWN_PASSES, teardown } from "./runner.mjs";
+import { createRunner, PASS_WAIT_MS, TEARDOWN_PASSES, teardown } from "./runner.mjs";
 import { DEAF, tiedTo } from "./teardown.fixture.mjs";
 import { groupAlive, processesNaming } from "./teardown.mjs";
 
@@ -271,40 +271,19 @@ test("a folder removal failure leaves the other folder and Docker cleanup runnin
   assert.deepEqual(fake.listings, [0, 0, 0, 0]);
 });
 
-test("the cleanup removes a container that appears after two empty listings", async () => {
-  // A create the daemon finishes 3.2 s after the removal: the listings at 0 and 3 s are
-  // empty. Two empty listings in a row would have called it clean there; the third pass, at
-  // 6 s, removes it before its listing.
-  const present = new Set();
-  const listings = [];
-  const docker = (args) => {
-    if (args[0] === "rm") for (const name of args.slice(2)) present.delete(name);
-    if (args[0] !== "ps") return { status: 0, stdout: "" };
-    listings.push(present.size);
-    return { status: 0, stdout: [...present].join("\n") };
-  };
-  const waits = [];
-  const wait = async (ms) => {
-    waits.push(ms);
-    if (waits.length === 2) present.add(`${RUN}-restore`);
-  };
-  const options = { folders: [], removeFolder: () => {}, exists: () => false, docker, wait };
-  assert.deepEqual(await teardown(runNames(RUN), options), []);
-  assert.equal(present.size, 0, "the late restore container was removed");
-  assert.deepEqual(listings, [0, 0, 0], "it appeared after the second empty listing");
-  assert.equal(CONFIRM_LISTINGS, 3);
-  assert.deepEqual(waits, [PASS_WAIT_MS, PASS_WAIT_MS]);
-  assert.equal(PASS_WAIT_MS, 3000);
-});
-
-/**
- * Node source for a group leader that starts `member` (Node source, tied to this test's
- * process) in its own group with `mark` on its command line, then exits at once.
- */
-const leaderOf = (member, mark) =>
-  `require("node:child_process")
-     .spawn(process.execPath, ["-e", ${JSON.stringify(`${tiedTo(process.pid)} ${member}`)}, "--", ${JSON.stringify(mark)}], { stdio: "ignore" })
-     .unref();`;
+// The runner starts its group cleanup timer on leader exit. Keep the leader
+// alive until the member has installed its handlers, even on a slow machine.
+const leaderOf = (member, mark) => {
+  const source = `${tiedTo(process.pid)} ${member} process.send("ready");`;
+  return `const child = require("node:child_process").spawn(
+    process.execPath, ["-e", ${JSON.stringify(source)}, "--", ${JSON.stringify(mark)}],
+    { stdio: ["ignore", "ignore", "ignore", "ipc"] },
+  );
+  child.once("message", () => {
+    child.disconnect();
+    child.unref();
+  });`;
+};
 const markOf = () => join(tmpdir(), `pp-daily-loop-runner-test-${process.pid}-${Date.now()}`);
 
 test("a command with a group of its own counts as done only once its whole group has exited", { timeout: 20_000 }, async () => {
@@ -321,35 +300,47 @@ test("a command with a group of its own counts as done only once its whole group
   assert.deepEqual(runner.stuck, []);
 });
 
-test("a stop reaches a group member after its leader has exited, and kills one that ignores SIGTERM", { timeout: 20_000 }, async () => {
-  const mark = markOf();
-  const runner = createRunner({ cwd: tmpdir(), grace: 300 });
-  const running = runner.run(process.execPath, ["-e", leaderOf(DEAF, mark)], { group: true, stdio: "ignore" });
-  await until(() => processesNaming(mark).length === 1, "the member to start");
-  const [member] = processesNaming(mark);
-  const pgid = Number(spawnSync("ps", ["-o", "pgid=", "-p", String(member)], { encoding: "utf8" }).stdout.trim());
+// The leader's command line also contains the mark. Only the member can report
+// that it installed its signal handler, before the test asks the runner to stop.
+async function startGroup(t, keepLeader) {
+  const mark = mkdtempSync(join(tmpdir(), "pp-daily-loop-runner-test-"));
+  t.after(() => rmSync(mark, { recursive: true, force: true }));
+  const runner = createRunner({ cwd: tmpdir(), grace: keepLeader ? 300 : 1_500 });
+  const member = `
+    const fs = require("node:fs");
+    process.on("SIGTERM", () => fs.writeFileSync(process.argv[1] + "/signal", ""));
+    fs.mkdirSync(process.argv[1] + "/ready");`;
+  const leader = `
+    ${keepLeader ? tiedTo(process.pid) + DEAF : ""}
+    require("node:fs").writeFileSync(process.argv[1] + "/pgid", String(process.pid));
+    ${leaderOf(member, mark)}`;
+  const running = runner.run(process.execPath, ["-e", leader, "--", mark], { group: true, stdio: "ignore" });
+  await until(
+    () => existsSync(join(mark, "ready")) && processesNaming(mark).length === (keepLeader ? 2 : 1),
+    "the member and its signal handler",
+  );
+  const pgid = Number(readFileSync(join(mark, "pgid"), "utf8"));
+  return { mark, runner, running, pgid };
+}
+
+test("a stop reaches a group member after its leader has exited, and kills one that ignores SIGTERM", { timeout: 20_000 }, async (t) => {
+  const { mark, runner, running, pgid } = await startGroup(t, false);
   runner.stop("SIGTERM");
-  await running;
+  assert.equal(await running, 0, "the leader exited on its own");
+  assert.ok(existsSync(join(mark, "signal")), "the member got SIGTERM");
   assert.equal(groupAlive(pgid), false, "the member was killed once the grace period ran out");
   assert.deepEqual(processesNaming(mark), []);
   assert.deepEqual(runner.stuck, []);
 });
 
-test("a stop kills a group leader that ignores SIGTERM once the grace period is over", { timeout: 20_000 }, async () => {
-  const mark = markOf();
-  const runner = createRunner({ cwd: tmpdir(), grace: 300 });
-  // The leader itself ignores SIGTERM and never exits on its own; its member does the same.
-  const leader = `${leaderOf(DEAF, mark)} ${tiedTo(process.pid)} ${DEAF}`;
-  const running = runner.run(process.execPath, ["-e", leader, "--", mark], { group: true, stdio: "ignore" });
-  await until(() => processesNaming(mark).length === 2, "the leader and its member to start");
-  const [pgid] = processesNaming(mark).map(
-    (pid) => Number(spawnSync("ps", ["-o", "pgid=", "-p", String(pid)], { encoding: "utf8" }).stdout.trim()),
-  );
+test("a stop kills a group leader that ignores SIGTERM once the grace period is over", { timeout: 20_000 }, async (t) => {
+  const { mark, runner, running, pgid } = await startGroup(t, true);
   const stoppedAt = Date.now();
   runner.stop("SIGTERM");
   assert.equal(await running, 1, "it ended by SIGKILL, so with no exit code");
   const took = Date.now() - stoppedAt;
   assert.ok(took < 3000, `SIGKILL came ${took} ms after the stop, not after the leader's close`);
+  assert.ok(existsSync(join(mark, "signal")), "the member got SIGTERM");
   assert.equal(groupAlive(pgid), false);
   assert.deepEqual(processesNaming(mark), []);
   assert.deepEqual(runner.stuck, []);

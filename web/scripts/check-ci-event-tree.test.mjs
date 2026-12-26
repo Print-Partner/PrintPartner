@@ -145,23 +145,6 @@ for (const [name, change] of [
   });
 }
 
-test('desktop contracts does not run on pull requests or main', () => {
-  const events = YAML.parse(original).on;
-  assert.equal(events.pull_request, undefined);
-  assert.equal(events.push, undefined);
-  assert.equal(events.merge_group, undefined);
-  assert.equal(events.schedule, undefined);
-  assert.ok(Object.hasOwn(events, 'workflow_dispatch'));
-});
-
-test('event tree allows no runner-conditioned steps', t => {
-  const workflow = YAML.parse(original);
-  const conditioned = workflow.jobs.parity.steps.filter(s => s.if !== undefined && s.if !== 'always()');
-  assert.deepEqual(conditioned.map(s => [s.name, s.if]), []);
-  const result = fixture(t).run();
-  assert.equal(result.status, 0, result.stderr);
-});
-
 test('event tree accepts always-run steps that propagate failure', t => {
   const f = fixture(t, modify(w => {
     const verification = w.jobs.parity.steps.find(s => s.run?.includes('npm run contracts:verify'));

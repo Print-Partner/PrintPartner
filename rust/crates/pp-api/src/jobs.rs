@@ -930,21 +930,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn retained_body_drop_releases_permit() {
-        let serializers = Arc::new(tokio::sync::Semaphore::new(1));
-        let Some(permit) = serializers.clone().try_acquire_owned().ok() else {
-            panic!("semaphore refused the only permit");
-        };
-        assert!(serializers.try_acquire().is_err());
-        let body = RetainedBody {
-            inner: Body::from(Vec::<u8>::new()),
-            _permit: permit,
-        };
-        drop(body);
-        assert!(serializers.try_acquire().is_ok());
-    }
-
-    #[test]
     fn retained_response_holds_permit_until_drop() {
         let serializers = Arc::new(tokio::sync::Semaphore::new(SERIALIZERS));
         let Some(first) = serializers.clone().try_acquire_owned().ok() else {

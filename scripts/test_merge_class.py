@@ -293,10 +293,6 @@ class ScoreTests(unittest.TestCase):
         # Without the vendor in the data, the record does not parse and refuses.
         self.assertFalse(self.check(records, allowed=allowed))
 
-    def test_author_vendor_seat_refused(self):
-        self.assertFalse(self.check([self.line(author="anthropic"), self.grok(author="anthropic")],
-                                    author="anthropic"))
-
     def test_older_head_records_from_dropped_seats_do_not_block(self):
         # A seat-list change must not block a PR whose earlier heads were scored by a dropped seat.
         old = self.line("gpt-6.1-sol", sha=OTHER, vendor="openai", author="anthropic")

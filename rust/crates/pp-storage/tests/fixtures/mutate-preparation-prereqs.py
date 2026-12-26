@@ -30,7 +30,7 @@ mutants = [
     ('path entry budget omitted', manifest, '        b.entry(0, key.len())?;', ''),
     ('comparison work uncharged', manifest, '    b.comparison(work)?;', ''),
     ('raw comparison input uncharged', manifest, '    b.comparison(pattern.units().len().saturating_add(key.len()))?;', ''),
-    ('matcher steps uncounted', manifest, '        *work += 1;', ''),
+    ('matcher steps uncounted', manifest, '        (matched, work)', '        (matched, self.text.units().len() + key.len())'),
     ('comparisons charged to document bytes', manifest, '    b.comparison(work)?;', '    b.comparison(work)?;\n    b.expansion(work.saturating_mul(2))?;'),
 ]
 

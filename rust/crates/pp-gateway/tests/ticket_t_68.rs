@@ -371,12 +371,12 @@ async fn ticket_t_68_concurrent_redemption_has_one_private_success() {
     gateway.stop().await.unwrap();
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn ticket_t_68_expired_bootstrap_remains_private() {
     let mut gateway = gateway().await;
     let origin = gateway.origin().to_owned();
     let launch = gateway.take_launch_target().unwrap().into_url();
-    tokio::time::sleep(Duration::from_secs(61)).await;
+    tokio::time::advance(Duration::from_secs(60)).await;
     let (status, headers, body) = exchange(
         &origin,
         request(&origin, launch.strip_prefix(&origin).unwrap()),

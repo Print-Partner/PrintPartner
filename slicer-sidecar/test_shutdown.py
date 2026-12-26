@@ -203,6 +203,7 @@ class ShutdownTest(unittest.TestCase):
 
                 events = Path(os.environ["TEST_EVENTS"])
                 resume = threading.Event()
+                closed = threading.Event()
                 select = wasyncore.select.select
                 close_all = wasyncore.close_all
                 pull_trigger = trigger.trigger.pull_trigger
@@ -219,14 +220,24 @@ class ShutdownTest(unittest.TestCase):
                     try:
                         return close_all(*args, **kwargs)
                     finally:
+                        closed.set()
                         resume.set()
 
                 def release_pull(self, thunk=None):
-                    try:
-                        return pull_trigger(self, thunk)
-                    finally:
-                        if thunk is not None:
-                            resume.set()
+                    if thunk is None:
+                        return pull_trigger(self)
+                    # An earlier wake is readable when the close callback joins
+                    # the queue, before Waitress writes its own wake.
+                    pull_trigger(self)
+                    write = self._physical_pull
+
+                    def finish_wakeup():
+                        resume.set()
+                        closed.wait(0.2)
+                        write()
+
+                    self._physical_pull = finish_wakeup
+                    return pull_trigger(self, thunk)
 
                 wasyncore.select.select = gated_select
                 wasyncore.close_all = record_close

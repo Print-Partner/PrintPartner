@@ -1,7 +1,7 @@
 //! `pp-server bootstrap-url` against a running Rust-only server: each URL signs
-//! in once, an unused URL expires after 60 seconds, the wrong data directory
-//! and a stopped server fail without writing anything, and no URL or token
-//! reaches the server's stdout, stderr or status file. On an explicit
+//! in once, the wrong data directory and a stopped server fail without
+//! writing anything, and no URL or token reaches the server's stdout,
+//! stderr or status file. On an explicit
 //! non-loopback listener the URL names that listener's address and port.
 #![cfg(unix)]
 
@@ -18,7 +18,7 @@ use std::{
     os::unix::fs::{DirBuilderExt, PermissionsExt},
     path::Path,
     process::Output,
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 fn bootstrap_url(data: &Path) -> Output {
@@ -127,7 +127,7 @@ fn listing(directory: &Path) -> Vec<std::ffi::OsString> {
 }
 
 #[test]
-fn bootstrap_url_signs_in_once_expires_and_never_reaches_server_output() {
+fn bootstrap_url_signs_in_once_and_never_reaches_server_output() {
     // Under /tmp: the socket path must fit in about 100 bytes, which macOS's
     // per-user temporary directory leaves no room for.
     // Mode 0700 whatever the umask, as pp-storage's scratch directories: the
@@ -147,9 +147,8 @@ fn bootstrap_url_signs_in_once_expires_and_never_reaches_server_output() {
     assert!(redeem(&origin, &first).contains(" 303 "));
     assert!(redeem(&origin, &first).contains(" 401 "));
 
-    // Expiry: an unused URL works only within 60 seconds.
+    // pp-gateway checks expiry and the HTTP refusal with a paused clock.
     let unused = token(&fresh_url(&data), &origin);
-    let minted = Instant::now();
     assert_ne!(unused, first, "each request mints a new token");
 
     // The wrong directory, an empty one this account owns, fails and stays empty.
@@ -171,8 +170,6 @@ fn bootstrap_url_signs_in_once_expires_and_never_reaches_server_output() {
     assert!(listing(&other).is_empty());
 
     let recorded = std::fs::read_to_string(&status).unwrap();
-    std::thread::sleep(Duration::from_secs(61).saturating_sub(minted.elapsed()));
-    assert!(redeem(&origin, &unused).contains(" 401 "));
 
     let (exit, stdout, stderr) = server.stop();
     assert!(exit.success());

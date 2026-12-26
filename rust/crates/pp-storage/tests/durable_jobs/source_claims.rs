@@ -2,6 +2,7 @@
 
 use super::*;
 use rusqlite::ErrorCode;
+use std::path::Path;
 
 #[test]
 fn scoped_sync_reserves_and_leases_only_listed_sources() {
@@ -447,16 +448,28 @@ fn abandoned_claim_reply_releases_source_authority() {
     owner.shutdown().unwrap();
 }
 
+/// Claims take the oldest `created` second first; the tail job gets this one or a later one.
+fn created_earlier(path: &Path, job_id: &str) {
+    let raw = Connection::open(path.join("print-partner.db")).unwrap();
+    let changed = raw
+        .execute(
+            "UPDATE durable_jobs SET created=created-1 WHERE id=?1",
+            [job_id],
+        )
+        .unwrap();
+    assert_eq!(changed, 1);
+}
+
 #[test]
 fn missing_source_job_fails_without_starving_healthy_work() {
-    let (_, owner) = fixture();
+    let (path, owner) = fixture();
     let valid_id = source(&owner.local_source_catalog(), "Healthy tail");
     let invalid = enqueue(
         &owner,
         "missing-head",
         Payload::ImportScan { project_id: 9876 },
     );
-    std::thread::sleep(Duration::from_millis(1100));
+    created_earlier(&path, &invalid.job_id);
     let valid = enqueue(
         &owner,
         "healthy-tail",
@@ -500,7 +513,7 @@ fn missing_source_job_fails_without_starving_healthy_work() {
 #[test]
 fn foreign_source_job_fails_without_tenant_leak_or_starvation() {
     use pp_storage::catalog::Credentials;
-    let (_, owner) = fixture();
+    let (path, owner) = fixture();
     let (_, token) = register(&owner, "foreign-source@example.test");
     let tenant_catalog = owner.source_catalog(Credentials::Session(Secret::new(token)));
     let foreign_id = source(&tenant_catalog, "Foreign Source");
@@ -512,7 +525,7 @@ fn foreign_source_job_fails_without_tenant_leak_or_starvation() {
             project_id: foreign_id as u64,
         },
     );
-    std::thread::sleep(Duration::from_millis(1100));
+    created_earlier(&path, &invalid.job_id);
     let valid = enqueue(
         &owner,
         "local-tail",

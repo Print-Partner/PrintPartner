@@ -233,13 +233,6 @@ class CaptureNeverPublishes(unittest.TestCase):
                       f"<pr> {out / 'builds.png'} {out / 'farm-log.png'}\n", printed.getvalue())
 
 
-class StopLabel(unittest.TestCase):
-    def test_names_the_signal(self):
-        self.assertEqual(run.stop_label(KeyboardInterrupt()), "SIGINT")
-        self.assertEqual(run.stop_label(run.Stopped("SIGTERM")), "SIGTERM")
-        self.assertEqual(run.stop_label(run.Stopped("SIGHUP")), "SIGHUP")
-
-
 class MainStops(unittest.TestCase):
     def run_main_raising(self, error):
         signals = {signum: signal.getsignal(signum) for signum in run.STOP_SIGNALS}

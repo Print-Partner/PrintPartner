@@ -84,10 +84,4 @@ mod tests {
         let error = parse_args(&["--unknown", "value"]).expect_err("unknown option");
         assert_eq!(error.to_string(), "Unknown argument");
     }
-
-    #[test]
-    fn retired_node_option_is_rejected() {
-        let error = parse_args(&["--node", "/usr/bin/node"]).expect_err("retired option");
-        assert_eq!(error.to_string(), "Unknown argument");
-    }
 }

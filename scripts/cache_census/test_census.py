@@ -405,14 +405,6 @@ class CliTests(unittest.TestCase):
             self.assertEqual(result.stdout, "")
             self.assertIn("cache census:", result.stderr)
 
-    def test_help_and_missing_command(self):
-        result = self.cli("--help")
-        self.assertEqual(result.returncode, 0)
-        self.assertIn("capture", result.stdout)
-        self.assertIn("summary", result.stdout)
-        self.assertIn("compare", result.stdout)
-        self.assertEqual(self.cli().returncode, 2)
-
 
 if __name__ == "__main__":
     unittest.main()

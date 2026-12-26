@@ -401,11 +401,21 @@ def run_server():
     finally:
         server.task_dispatcher.shutdown(timeout=max(0, deadline - time.monotonic()))
         if io_thread.is_alive():
+            wake_done = threading.Event()
+
+            def close_after_wakeup():
+                # An earlier wake can run this callback as soon as Waitress queues
+                # it. Let pull_trigger finish writing before closing its pipe.
+                wake_done.wait(max(0, deadline - time.monotonic()))
+                close_io()
+
             try:
-                server.trigger.pull_trigger(close_io)
+                server.trigger.pull_trigger(close_after_wakeup)
             except OSError:
                 io_failed = True
                 app.logger.exception("Waitress shutdown wakeup failed")
+            finally:
+                wake_done.set()
         io_thread.join(max(0, deadline - time.monotonic()))
         if not io_thread.is_alive() and socket_map:
             close_io()

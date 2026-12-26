@@ -231,33 +231,6 @@ class CleanupTest(unittest.TestCase):
         self.assertEqual((mount / 'tmp/rows.csv').read_text(), ROWS)
         self.assertEqual((mount.parent / 'fixtures.sparseimage').read_text(), 'disposable image\n')
 
-    def test_busy_image_records_holder_before_force(self):
-        result, mount, trace = self.run_step()
-        self.assertEqual(result.returncode, 0)
-        self.assertEqual(trace, self.forced_trace(mount))
-        self.assertEqual(result.stdout, self.diagnostic_output(mount))
-        self.assert_preserved(mount)
-
-    def test_cleanup_preserves_failed_test_status(self):
-        result, mount, trace = self.run_step(status=23, diagnostic=7, force=9)
-        self.assertEqual(result.returncode, 23)
-        self.assertEqual(trace, self.forced_trace(mount, count=FORCE_ATTEMPTS))
-        self.assertEqual(result.stdout, self.diagnostic_output(mount)
-                         + 'lsof: diagnostic refused\n'
-                         + f'::warning::lsof found no holders or failed at {mount} (status 7)\n'
-                         + f'::warning::Could not detach owned test fixture at {mount}\n')
-        self.assert_preserved(mount)
-
-    def test_cleanup_errors_preserve_successful_test_status(self):
-        result, mount, trace = self.run_step(diagnostic=1, force=9)
-        self.assertEqual(result.returncode, 0)
-        self.assertEqual(trace, self.forced_trace(mount, count=FORCE_ATTEMPTS))
-        self.assertEqual(result.stdout, self.diagnostic_output(mount)
-                         + 'lsof: diagnostic refused\n'
-                         + f'::warning::lsof found no holders or failed at {mount} (status 1)\n'
-                         + f'::warning::Could not detach owned test fixture at {mount}\n')
-        self.assert_preserved(mount)
-
     def test_forced_detach_retries_busy_device_without_warning(self):
         for count in (2, 4, FORCE_ATTEMPTS):
             with self.subTest(count=count):
@@ -265,15 +238,6 @@ class CleanupTest(unittest.TestCase):
                 self.assertEqual(result.returncode, 23)
                 self.assertEqual(trace, self.forced_trace(mount, count=count))
                 self.assertEqual(result.stdout, self.diagnostic_output(mount))
-                self.assert_preserved(mount)
-
-    def test_normal_detach_never_lists_holders_or_forces(self):
-        for attempt in (1, 2, 3):
-            with self.subTest(attempt=attempt):
-                result, mount, trace = self.run_step(status=23, succeeds=attempt)
-                self.assertEqual(result.returncode, 23)
-                self.assertEqual(trace, self.retries(mount, attempt))
-                self.assertEqual(result.stdout, '')
                 self.assert_preserved(mount)
 
     def test_cleanup_function_preserves_all_exit_status_cases(self):

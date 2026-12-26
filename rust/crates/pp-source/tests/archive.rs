@@ -1726,11 +1726,3 @@ fn discarding_readiness_keeps_the_lock_for_a_running_owner_materialization() {
     assert_eq!(snapshot.files[0].size_bytes, 256 * 1024 * 1024);
     peer.try_lock().unwrap();
 }
-
-#[path = "../../pp-storage/tests/common/cleanup.rs"]
-mod cleanup;
-
-#[test]
-fn scratch_root_is_empty_after_tests() {
-    cleanup::assert_test_run_clean(&["--skip", "scratch_root_is_empty_after_tests"]);
-}

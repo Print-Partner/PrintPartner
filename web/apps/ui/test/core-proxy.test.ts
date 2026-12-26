@@ -1,5 +1,4 @@
 // @vitest-environment node
-import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { CORE_PATHS, coreProxy, originBridge } from "../core-proxy";
 
@@ -7,10 +6,6 @@ describe("dev server core proxy", () => {
   it("forwards nothing when PP_UI_CORE_URL is unset or blank", () => {
     expect(coreProxy({})).toEqual({});
     expect(coreProxy({ PP_UI_CORE_URL: "  " })).toEqual({});
-  });
-
-  it("ignores the legacy Node target variable", () => {
-    expect(coreProxy({ VITE_DEV_API_TARGET: "http://127.0.0.1:18765" })).toEqual({});
   });
 
   it("sends every core path to the configured Rust core only", () => {
@@ -70,10 +65,5 @@ describe("dev server core proxy", () => {
   it("wires the origin bridge into every proxied path", () => {
     const proxy = coreProxy({ PP_UI_CORE_URL: "http://127.0.0.1:8080" });
     for (const options of Object.values(proxy)) expect(typeof options.configure).toBe("function");
-  });
-
-  it("has no Node API target in the Vite config", () => {
-    const config = readFileSync(new URL("../vite.config.ts", import.meta.url), "utf8");
-    expect(config).not.toMatch(/18765|VITE_DEV_API_TARGET|apps\/server/);
   });
 });

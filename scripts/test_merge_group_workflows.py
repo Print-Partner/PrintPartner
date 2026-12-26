@@ -97,21 +97,21 @@ class MergeGroupWorkflowTests(unittest.TestCase):
     def test_file_checks_and_ruff_share_a_checkout_but_report_independent_failures(self):
         workflow = yaml.load((ROOT / ".github/workflows/actionlint.yml").read_text(), Loader=yaml.BaseLoader)
         jobs = workflow["jobs"]
-        self.assertFalse({"large-files", "case-collisions"} & jobs.keys())
         lint = jobs["python-lint"]
         self.assertEqual(lint["if"], "github.event_name != 'pull_request' || !github.event.pull_request.draft")
         self.assertNotIn("needs", lint)
         self.assertNotIn("continue-on-error", lint)
-        checkout, sizes, paths, install, ruff = lint["steps"]
+        checkout, guidance, sizes, paths, install, ruff = lint["steps"]
         self.assertEqual(checkout["id"], "checkout")
         self.assertEqual(install["id"], "install")
         self.assertTrue(checkout["uses"].startswith("actions/checkout@"))
         self.assertEqual(checkout["with"]["persist-credentials"], "false")
         for step in lint["steps"]:
             self.assertNotIn("continue-on-error", step)
-        self.assertNotIn("if", sizes)
+        self.assertNotIn("if", guidance)
+        self.assertIn("python3 -B scripts/check-agent-guidance.py", guidance["run"].splitlines())
         # A previous failure must not silence the next independent diagnostic.
-        for step in (paths, install):
+        for step in (sizes, paths, install):
             self.assertEqual(step["if"], "${{ !cancelled() && steps.checkout.outcome == 'success' }}")
         self.assertEqual(ruff["if"], "${{ !cancelled() && steps.install.outcome == 'success' }}")
         for step, name in ((sizes, "large-files"), (paths, "case-collisions")):
@@ -410,7 +410,8 @@ class MergeGroupWorkflowTests(unittest.TestCase):
         self.assertNotIn("merge_group", tests[0].get("if", ""))
         self.assertIn("matrix.part != 'check'", tests[0]["if"])
         self.assertEqual([step["name"] for step in checks], ["cargo fmt", "clippy"])
-        self.assertIn("matrix.part == 'check' || matrix.part == '1/1'", checks[1]["if"])
+        for step in checks:
+            self.assertIn("matrix.part == 'check' || matrix.part == '1/1'", step["if"])
 
     def test_rust_jobs_build_one_fresh_ui_with_the_dependencies_the_part_needs(self):
         jobs = yaml.load((ROOT / ".github/workflows/rust-cross-os.yml").read_text(),

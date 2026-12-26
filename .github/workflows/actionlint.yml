@@ -17,35 +17,28 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  agent-guidance:
-    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
-    runs-on: ubuntu-latest
-    timeout-minutes: 2
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Validate shared agent guidance
-        run: |
-          python3 -B -m unittest discover -s scripts -p test_agent_guidance.py -v
-          python3 -B scripts/check-agent-guidance.py
-          python3 -B -m unittest discover -s scripts -p test_agent_guard.py -v
-          python3 -B -m unittest discover -s scripts -p test_pre_commit_sparse_snapshot.py -v
-
   python-lint:
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: ubuntu-latest
-    timeout-minutes: 3
+    timeout-minutes: 5
     steps:
       - id: checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Validate shared agent guidance
+        timeout-minutes: 2
+        run: |
+          python3 -B -m unittest discover -s scripts -p test_agent_guidance.py -v
+          python3 -B scripts/check-agent-guidance.py
+          python3 -B -m unittest discover -s scripts -p test_agent_guard.py -v
+          python3 -B -m unittest discover -s scripts -p test_pre_commit_sparse_snapshot.py -v
+      # Run independent checks after a failure if their prerequisites passed.
       - name: Check tracked file sizes
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' }}
         run: |
           python3 -B -m unittest discover -s scripts -p test_check_large_files.py -v
           python3 -B scripts/check-large-files.py
-      # Run the other checks after a failure, but only if their prerequisites passed.
       - name: Check tracked path case collisions
         if: ${{ !cancelled() && steps.checkout.outcome == 'success' }}
         run: |

@@ -106,14 +106,7 @@ fn assert_private_installations(umask: &str) {
 
 /// `private_temp_dir` makes a new directory each call and never reuses or
 /// re-modes an entry that is already there, including a symlink to a
-/// directory (GRE-1398 review of `server_binary_routes`). The umask matrix
-/// above runs it again under each umask.
-#[cfg(unix)]
-#[test]
-fn private_temp_dir_is_new_and_leaves_existing_entries_alone() {
-    assert_private_temp_dir_is_new();
-}
-
+/// directory (GRE-1398 review of `server_binary_routes`).
 #[cfg(unix)]
 fn assert_private_temp_dir_is_new() {
     use std::os::unix::fs::PermissionsExt;
@@ -145,12 +138,6 @@ fn assert_private_temp_dir_is_new() {
     }
     assert_eq!(mode(&existing), 0o755);
     assert_eq!(fs::read(&keep).unwrap(), b"x");
-}
-
-#[cfg(unix)]
-#[test]
-fn private_dir_and_file_helpers_pin_modes_and_leave_ancestors_untouched() {
-    assert_private_dir_and_file_helpers();
 }
 
 #[cfg(unix)]
@@ -298,14 +285,6 @@ fn node_schema_34_is_a_real_node_database_without_a_marker() {
         .unwrap();
     assert_eq!(check, "ok");
     assert!(!installation.marker_path().exists());
-}
-
-#[test]
-fn schema_34_replay_matches_the_pinned_statement_count() {
-    assert_eq!(node_schema::schema_34_statements().unwrap().len(), 180);
-    assert_eq!(node_schema::schema_33_statements().unwrap().len(), 176);
-    assert_eq!(node_schema::schema_32_statements().unwrap().len(), 176);
-    assert_eq!(node_schema::schema_31_statements().unwrap().len(), 175);
 }
 
 #[test]

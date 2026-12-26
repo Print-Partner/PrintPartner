@@ -27,7 +27,9 @@ Any other path selects it: everything under `rust/`, non-test `web/` paths (incl
 
 The `rust-windows-tests` job restores the Windows dependencies that the scheduled or manually dispatched `rust-nightly` build saves on `main` (GRE-2603). Both jobs use `shared-key: rust-nightly`. The cache action separates operating systems, CPU architectures and toolchains. The test job never saves, even on dispatch. A cache miss still runs a full build.
 
-The Windows job installs the UI workspace and its dependencies, including the Rust client. `build-desktop-manifest.py` builds that UI once and writes `rust/bundle-manifest.json`. Each row below is a separate `cargo nextest run --locked --no-fail-fast --no-tests=fail` call with its own result in the job summary.
+The Windows job installs the UI workspace and its dependencies, including the Rust client. `build-desktop-manifest.py` builds that UI once and writes `rust/bundle-manifest.json`.
+
+`cargo nextest list --locked --list-type binaries-only` builds the test binaries for the four crates once. Each row below uses the saved binary list and reports its own result in the job summary.
 
 | Ticket | Tests |
 | --- | --- |
@@ -37,7 +39,7 @@ The Windows job installs the UI workspace and its dependencies, including the Ru
 | GRE-1680 | Names matching `ticket_gre_1679` in `pp-core` |
 | GRE-1680 | Names matching `ticket_gre_1679` or `ticket_gre_1680` in `pp-desktop` |
 
-The first three calls share `-p pp-gateway -p pp-server` so Cargo can reuse the gateway binaries. The gateway filters select only `pp-gateway` tests. The last two calls select their own packages. A filter that selects no tests fails. The health check selects by prefix, so it still runs if one test leaves the module and others remain. The job stages the desktop and launches the same installation twice.
+Each filter searches every test target in its crate and must match at least one test. The health check selects by prefix, so it still runs if one test leaves the module and others remain. The job stages the desktop and launches the same installation twice.
 
 This job covers only those selections on `windows-latest`. It has no local equivalent on Linux and `just ci` does not run it. To reproduce the setup and the first and third filters on Windows with Node 24.21.0, run these commands in Git Bash.
 
@@ -45,10 +47,14 @@ This job covers only those selections on `windows-latest`. It has no local equiv
 export VITE_PRINT_PARTNER_DESKTOP=1
 npm --prefix web ci --workspace @print-partner/ui
 python3 rust/scripts/build-desktop-manifest.py --web web --output rust/bundle-manifest.json --commit "$(git rev-parse HEAD)"
-cargo nextest run --manifest-path rust/Cargo.toml --locked --no-fail-fast --no-tests=fail \
-  -p pp-gateway -p pp-server -E 'package(pp-gateway) & test(=slice0_mount::slice0_mount_over_limit_body_gets_the_413_over_a_real_socket)'
-cargo nextest run --manifest-path rust/Cargo.toml --locked --no-fail-fast --no-tests=fail \
-  -p pp-gateway -p pp-server -E 'package(pp-gateway) & test(/ticket_gre_1679|ticket_gre_1680|ticket_t_38_/)'
+binaries="$(mktemp)"
+cargo nextest list --manifest-path rust/Cargo.toml --locked \
+  -p pp-gateway -p pp-server -p pp-core -p pp-desktop \
+  --list-type binaries-only --message-format json > "$binaries"
+cargo nextest run --manifest-path rust/Cargo.toml --binaries-metadata "$binaries" \
+  --no-fail-fast --no-tests=fail -E 'package(pp-gateway) & test(=slice0_mount::slice0_mount_over_limit_body_gets_the_413_over_a_real_socket)'
+cargo nextest run --manifest-path rust/Cargo.toml --binaries-metadata "$binaries" \
+  --no-fail-fast --no-tests=fail -E 'package(pp-gateway) & test(/ticket_gre_1679|ticket_gre_1680|ticket_t_38_/)'
 ```
 
 Draft pull requests skip CI jobs before runner allocation, while each job still reports a skipped check. Marking a PR ready starts CI. Converting it back to a draft cancels its older PR run.
@@ -75,7 +81,7 @@ On each ready PR, `scripts/ci-path-filter.py desktop-linux` checks the full PR d
 
 Both desktop workflows also run on a push to `main` that changes a Rust manifest, the lockfile, Cargo configuration, the toolchain or the workflow itself (GRE-2591). That run saves the dependency cache. The cache key includes the virtual workspace manifest so a profile change invalidates compiled dependencies. Pull requests only restore caches because other pull requests cannot read their writes.
 
-The job installs the Linux Tauri libraries, builds the binary, and runs the crate's tests with nextest and the `desktop-linux` profile. The profile excludes four origin-change tests that execute JavaScript in Node and the scratch audit that reruns the whole library test binary. The job uses a compile-only manifest that release verification rejects and starts no application Node process, UI, or desktop app. Installed startup and runtime bundle verification require a measured release and separate smoke testing.
+The job installs the Linux Tauri libraries, builds the binary, and runs the crate's tests with nextest and the `desktop-linux` profile. The profile excludes four origin-change tests that execute JavaScript in Node. The job uses a compile-only manifest that release verification rejects and starts no application Node process, UI, or desktop app. Installed startup and runtime bundle verification require a measured release and separate smoke testing.
 
 To run the build and tests locally with the Linux Tauri libraries, the repository Rust toolchain, and nextest 0.9.148:
 
@@ -173,12 +179,12 @@ the diff. Other non-PR events select every kind. See [required checks](#merge-qu
 
 ## Agent guidance check
 
-The `agent-guidance` job in `actionlint.yml` runs `scripts/check-agent-guidance.py`. It makes no network requests.
+The guidance step of `python-lint` in `actionlint.yml` runs `scripts/check-agent-guidance.py`. The script makes no network requests.
 
 - **Links in every page:** for every tracked Markdown page (`git ls-files '*.md'`), each local link (inline, image or reference definition) must point to a file or directory inside the checkout, and each `#anchor` into a Markdown page must match a heading anchor as GitHub generates it or an explicit HTML `id` or `name` anchor. Links in fenced code blocks and inline code are examples and are skipped. External links are not fetched.
 - **Guidance rules:** only for the shared guidance (the root `AGENTS.md`, `docs/development/agent-workflow.md` and the repo skills in `.claude/skills/`): a `# ` title (skills excepted), each skill's `name` and `description`, and that Git does not ignore these files.
 
-The job also tests the agent safety guard and the staged-Rust snapshot in the opt-in pre-commit hook (including sparse worktrees). Run it locally with `just guidance`; the `agent-guidance` step of `just ci` runs the link check and its tests. Renaming a heading or moving a page fails this check until every link to it is updated.
+The step also tests the agent safety guard and the staged Rust snapshot in the opt-in pre-commit hook, including sparse worktrees. Run it locally with `just guidance`. The `agent-guidance` step of `just ci` runs the link check and its tests. Renaming a heading or moving a page fails this check until every link to it is updated.
 
 ## Large-file and pre-commit checks
 
@@ -236,8 +242,8 @@ criterion or add broad source exclusions to manufacture a pass.
 
 ## Python lint
 
-The `python-lint` job in `actionlint.yml` checks file sizes, case collisions
-and Python lint from one checkout (GRE-2614). Each has its own step. If a
+The `python-lint` job in `actionlint.yml` checks guidance, file sizes, case
+collisions and Python lint from one checkout. Each has its own step. If a
 step fails, the job fails and the remaining independent checks still run.
 The Ruff step requires a successful tool install.
 
@@ -380,10 +386,10 @@ Build caching and linking:
 - The workflow sets `CARGO_PROFILE_DEV_DEBUG` and `CARGO_PROFILE_TEST_DEBUG` to `line-tables-only`.
 - The Cargo dev and test profiles compile bundled SQLite (`libsqlite3-sys`) at optimization level 1 to reduce CPU time in tests that open many databases. A fresh target directory pays for a slower C compile, even for a build without tests. Our `sccache` setup wraps only the Rust compiler. Local binaries can grow with debug information, and stepping through optimized SQLite can be less predictable. Application code and release builds keep their existing settings.
 
-Each Linux part runs these steps. `check` stops after clippy. A `m/n` part skips clippy and runs nextest. `1/1` runs both.
+Hosted Linux runs formatting and clippy once in `check`. The six test parts run nextest independently. On a local runner, `1/1` runs all three checks.
 
 1. Install the toolchain. A part that runs nextest also installs nextest 0.9.148.
-2. `cargo fmt --all --check`. A format failure skips the rest of that part.
+2. On `check` and `1/1`, run `cargo fmt --all --check`. A format failure stops that part and fails the Linux aggregate.
 3. Install the GTK and WebKit packages and `mold`.
 4. Install Node 22.23.3 for the storage fixtures and Node 24.21.0, then build the desktop web assets and write `rust/bundle-manifest.json`. `pp-core` embeds this file at compile time.
 5. On `check` and `1/1`: `cargo clippy --workspace --all-targets --keep-going -- -D warnings`, with default features.
@@ -445,7 +451,7 @@ If `sccache` is on `PATH`, or at `/opt/agent-fleet/bin/sccache`, both the full a
 | `selector-tests` | The path-filter and macOS-alert unit tests | `rust-cross-os.yml` and `actionlint.yml` `changes` |
 | `perf-baseline-tests` | The unit tests of the Node-versus-Rust baseline harness in `scripts/perf-baseline` | None yet. A local-only line; see [Performance](performance.md). |
 | `actionlint` | `actionlint -color` | `actionlint` (required) |
-| `agent-guidance` | `test_agent_guidance.py` and `check-agent-guidance.py`: local links and anchors in every tracked Markdown page, and the guidance title and skill rules | `agent-guidance` in `actionlint.yml` |
+| `agent-guidance` | `test_agent_guidance.py` and `check-agent-guidance.py` verify local links and anchors in every tracked Markdown page and the guidance title and skill rules | `python-lint` in `actionlint.yml` |
 | `large-files` | `test_check_large_files.py` and `check-large-files.py`: tracked file size limit | `python-lint` in `actionlint.yml` |
 | `case-collisions` | `test_check_case_collisions.py` and `check-case-collisions.py`: case-insensitive path, directory, and JS/TS script-stem collisions across every tracked path | `python-lint` in `actionlint.yml` |
 | `zizmor` | `zizmor --min-severity informational --config .github/zizmor.yml .` | `zizmor` (required) |
@@ -634,7 +640,14 @@ These failures are common:
 
 ## Test groups and flaky tests
 
-`rust/.config/nextest.toml` sets both rules below in the `default` profile, which CI and `just ci` use.
+For the 12 binaries listed in the `scratch` filter in `rust/.config/nextest.toml`,
+nextest runs each test once under `rust/scripts/check-test-scratch.py`. Put Python 3 on
+`PATH` as `python` on Windows or `python3` on Unix.
+The wrapper points the test and its children at a private temporary directory.
+If anything remains when the test exits, the wrapper fails that test and removes
+the directory. Use nextest to reproduce a leak. Plain `cargo test` skips this check.
+
+CI and `just ci` use the `default` profile.
 
 Tests that start real server processes run in the `process-heavy` test group, and at most two of them run at once. The group holds every `pp-core` `runtime_m0` test, the `gateway_mount` binary in `pp-core` and the `server_binary_routes` binary in `pp-server` (both formerly `slice0_mount`), and `pp-server`'s `stop_signal` and `bootstrap_url` tests. On a busy runner, four of these at once timed out (GRE-956). Other tests keep running on the remaining threads. To see which tests a build puts in the group, run `cargo nextest show-config test-groups --manifest-path rust/Cargo.toml`.
 

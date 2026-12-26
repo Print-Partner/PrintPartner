@@ -10,9 +10,6 @@ use std::{
 #[path = "../../pp-storage/tests/common/scratch.rs"]
 mod scratch;
 use scratch::Scratch;
-#[path = "../../pp-storage/tests/common/cleanup.rs"]
-mod cleanup;
-
 /// Returns the directory first so that, on panic, `owner` drops before the
 /// scratch directory is removed.
 fn open() -> (Scratch, Arc<Mutex<WriterOwner>>) {
@@ -1340,12 +1337,4 @@ async fn builder_read_refuses_bad_ids_missing_builds_and_anonymous_callers() {
     // Only the owner's successful reads observed the source; refusals never did.
     assert_eq!(fixture.calls(), PREFIXES.len() * 2 * 2);
     fixture.finish().await;
-}
-
-#[test]
-fn scratch_root_is_empty_after_manifest_options_http_tests() {
-    cleanup::assert_test_run_clean(&[
-        "--skip",
-        "scratch_root_is_empty_after_manifest_options_http_tests",
-    ]);
 }

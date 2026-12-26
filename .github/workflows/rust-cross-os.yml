@@ -66,6 +66,7 @@ jobs:
         run: |
           python3 -B -m unittest discover -s scripts -p 'test_*path_filter.py'
           python3 -B -m unittest discover -s scripts -p 'test_*affected_nextest_filter.py'
+          python3 -B -m unittest discover -s rust/scripts -p test_nextest_scratch.py
           python3 -B -m unittest discover -s scripts -p test_alert_macos_main.py
           python3 scripts/ci-path-filter.py rust
           python3 scripts/ci-affected-nextest-filter.py
@@ -146,7 +147,6 @@ jobs:
       - name: Fetch pinned historical schema commits
         run: rust/scripts/fetch-historical-schema-commits.sh
       - name: Install the pinned toolchain from rust-toolchain.toml
-        id: toolchain
         run: |
           rustup toolchain install
           rustc --version
@@ -164,31 +164,25 @@ jobs:
         with:
           tool: nextest@0.9.148
       - name: cargo fmt
-        id: fmt
-        if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
+        if: matrix.part == 'check' || matrix.part == '1/1'
         run: cargo fmt --manifest-path rust/Cargo.toml --all --check
       - name: Install Linux desktop dependencies
-        if: ${{ !cancelled() && steps.fmt.outcome == 'success' }}
         uses: ./.github/actions/linux-gui-deps
         with:
           packages: libglib2.0-dev libgtk-3-dev libwebkit2gtk-4.1-dev libsoup-3.0-dev libayatana-appindicator3-dev librsvg2-dev pkg-config mold
       - name: Link with mold
-        if: ${{ !cancelled() && steps.fmt.outcome == 'success' }}
         run: |
           mold --version
           echo 'CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C link-arg=-fuse-ld=mold' >> "$GITHUB_ENV"
       - name: Install pinned storage-fixture Node
-        if: ${{ !cancelled() && steps.fmt.outcome == 'success' }}
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: '22.23.3'
       - name: Record storage-fixture executable
-        if: ${{ !cancelled() && steps.fmt.outcome == 'success' }}
         run: |
           test "$(node --version)" = v22.23.3
           echo "PP_SCHEMA_PARITY_NODE=$(node -p process.execPath)" >> "$GITHUB_ENV"
       - name: Install Node for the measured manifest
-        if: ${{ !cancelled() && steps.fmt.outcome == 'success' }}
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: '24.21.0'
@@ -197,7 +191,6 @@ jobs:
           package-manager-cache: false
       - name: Build desktop assets and generate measured manifest
         id: assets
-        if: ${{ !cancelled() && steps.fmt.outcome == 'success' }}
         env:
           NEXTEST_PARTITION: ${{ matrix.part }}
           VITE_PRINT_PARTNER_DESKTOP: '1'
@@ -342,22 +335,26 @@ jobs:
           set -uo pipefail
           failed=0
           printf '| Ticket | Tests | Result |\n| --- | --- | --- |\n' >> "$GITHUB_STEP_SUMMARY"
+          # Build every test target in the four crates once. The filters below
+          # still find matching tests when they move between targets.
+          binaries="$RUNNER_TEMP/pp-windows-binaries.json"
+          cargo nextest list --manifest-path rust/Cargo.toml --locked \
+            -p pp-gateway -p pp-server -p pp-core -p pp-desktop \
+            --list-type binaries-only --message-format json > "$binaries" || exit 1
           run_tests() {
             local ticket=$1 filter=$2 result=pass
-            shift 2
             echo "::group::$ticket $filter"
-            cargo nextest run --manifest-path rust/Cargo.toml --locked --no-fail-fast --no-tests=fail \
-              --status-level pass "$@" -E "$filter" || { result=FAIL; failed=1; }
+            cargo nextest run --manifest-path rust/Cargo.toml --binaries-metadata "$binaries" \
+              --no-fail-fast --no-tests=fail --status-level pass -E "$filter" || { result=FAIL; failed=1; }
             echo "::endgroup::"
             echo "$ticket $filter: $result"
             echo "| $ticket | \`$filter\` | $result |" >> "$GITHUB_STEP_SUMMARY"
           }
-          gateway_server=(-p pp-gateway -p pp-server)
-          run_tests GRE-1796 'package(pp-gateway) & test(=slice0_mount::slice0_mount_over_limit_body_gets_the_413_over_a_real_socket)' "${gateway_server[@]}"
-          run_tests GRE-1799 'package(pp-server) & kind(bin) & test(/^health::tests::/)' "${gateway_server[@]}"
-          run_tests GRE-1680 'package(pp-gateway) & test(/ticket_gre_1679|ticket_gre_1680|ticket_t_38_/)' "${gateway_server[@]}"
-          run_tests GRE-1680 'package(pp-core) & test(/ticket_gre_1679/)' -p pp-core
-          run_tests GRE-1680 'package(pp-desktop) & test(/ticket_gre_1679|ticket_gre_1680/)' -p pp-desktop
+          run_tests GRE-1796 'package(pp-gateway) & test(=slice0_mount::slice0_mount_over_limit_body_gets_the_413_over_a_real_socket)'
+          run_tests GRE-1799 'package(pp-server) & kind(bin) & test(/^health::tests::/)'
+          run_tests GRE-1680 'package(pp-gateway) & test(/ticket_gre_1679|ticket_gre_1680|ticket_t_38_/)'
+          run_tests GRE-1680 'package(pp-core) & test(/ticket_gre_1679/)'
+          run_tests GRE-1680 'package(pp-desktop) & test(/ticket_gre_1679|ticket_gre_1680/)'
           exit "$failed"
       - name: Stage the desktop and launch the own install twice
         run: |

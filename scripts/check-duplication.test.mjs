@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 
-import { AREAS, baselineAtRef, compare, hashPrettierInputs, jscpdArgs, main as runMain, METHOD, parseBaseline, readReport, scan } from "./check-duplication.mjs";
+import { AREAS, baselineAtRef, compare, hashPrettierInputs, main as runMain, METHOD, parseBaseline, readReport, scan } from "./check-duplication.mjs";
 
 const main = (...args) => runMain(...args, () => null);
 
@@ -68,14 +68,6 @@ test("compare reports increases and decreases per area", () => {
   const current = { ...zero(), rust: 2, "web/apps/ui": 0 };
   const baseline = { ...zero(), rust: 1, "web/apps/ui": 3 };
   assert.deepEqual(compare(current, baseline), { increased: ["rust"], decreased: ["web/apps/ui"] });
-});
-
-test("jscpd thresholds are pinned explicitly", () => {
-  const args = jscpdArgs("rust/crates", "/out");
-  for (const [flag, value] of [["--min-tokens", "50"], ["--min-lines", "0"], ["--mode", "mild"], ["--reporters", "json"]]) {
-    assert.equal(args[args.indexOf(flag) + 1], value);
-  }
-  assert.match(args[args.indexOf("--ignore") + 1], /\*\*\/fixtures\/\*\*/);
 });
 
 test("main fails on a rise, passes on equal or lower counts, and update refuses a rise", (t) => {

@@ -182,21 +182,12 @@ impl Fixture {
     }
 }
 
-#[test]
-fn ticket_t_40_default_cap_is_eight() {
-    assert_eq!(DEFAULT_MAX_WS_PER_IP, 8);
-}
-
 #[tokio::test]
 async fn ticket_t_40_cap_refuses_the_next_upgrade_per_peer_address() {
-    let fixture = Fixture::start(true, 2).await;
+    let fixture = Fixture::start(true, 8).await;
     assert!(fixture.gateway.set_max_ws_per_ip(0).is_err());
-    assert!(
-        fixture
-            .gateway
-            .set_max_ws_per_ip(DEFAULT_MAX_WS_PER_IP + 1)
-            .is_err()
-    );
+    assert!(fixture.gateway.set_max_ws_per_ip(9).is_err());
+    fixture.gateway.set_max_ws_per_ip(2).unwrap();
     assert_eq!(fixture.active_upgrades().await, 0);
     let (a, b) = ("192.0.2.10", "192.0.2.11");
     let mut held = Vec::new();

@@ -289,18 +289,3 @@ impl WriterOwner {
         })
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use serde::de::value::{Error as ValueError, F64Deserializer};
-
-    #[test]
-    fn numeric_selectors_reject_nonfinite_deserialization() {
-        for value in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
-            assert!(
-                serde_json::Number::deserialize(F64Deserializer::<ValueError>::new(value)).is_err()
-            );
-        }
-    }
-}

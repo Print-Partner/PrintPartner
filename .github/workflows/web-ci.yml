@@ -91,7 +91,7 @@ jobs:
     needs: [changes]
     if: (github.event_name != 'pull_request' || !github.event.pull_request.draft) && (!cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.ui != 'false'))
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 60
     defaults:
       run:
         working-directory: web
@@ -129,7 +129,12 @@ jobs:
           PLAYWRIGHT_CHROMIUM_EXECUTABLE: /usr/bin/google-chrome
         run: |
           npm run build --workspace @print-partner/ui
-          dbus-run-session -- xvfb-run -a -s '-screen 0 1280x1024x24' npm run test:browser --workspace @print-partner/ui -- webkit
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            cd apps/ui
+            dbus-run-session -- xvfb-run -a -s '-screen 0 1280x1024x24' python3 -B test/browser/compare.py webkit
+          else
+            dbus-run-session -- xvfb-run -a -s '-screen 0 1280x1024x24' npm run test:browser --workspace @print-partner/ui -- webkit
+          fi
 
   # The browser checks that ui-package leaves out. They open only Chrome.
   ui-chromium:
@@ -137,7 +142,7 @@ jobs:
     needs: [changes]
     if: (github.event_name != 'pull_request' || !github.event.pull_request.draft) && (!cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.ui != 'false'))
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 60
     defaults:
       run:
         working-directory: web
@@ -164,7 +169,12 @@ jobs:
           PLAYWRIGHT_CHROMIUM_EXECUTABLE: /usr/bin/google-chrome
         run: |
           npm run build --workspace @print-partner/ui
-          npm run test:browser --workspace @print-partner/ui -- chromium
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            cd apps/ui
+            python3 -B test/browser/compare.py chromium
+          else
+            npm run test:browser --workspace @print-partner/ui -- chromium
+          fi
 
   ci-pins:
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft

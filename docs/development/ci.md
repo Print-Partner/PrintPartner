@@ -606,8 +606,10 @@ cargo nextest run --manifest-path rust/Cargo.toml --locked --workspace --no-fail
 
 `just ci` builds both items below in its `web-assets` step unless that step is skipped. A direct workspace `cargo nextest` run needs both first:
 
-- `rust/bundle-manifest.json`. Git ignores it, so a fresh worktree has none, and the `pp-core` build script stops the build with `Generate the measured desktop manifest before building Rust`. Run `just ci --only web-assets`. `PP_DESKTOP_RELEASE_MANIFEST` can name a manifest in another place.
+- `rust/bundle-manifest.json`. Git ignores it. Run `just ci --only web-assets` in each checkout. Direct Cargo commands use the checkout that contains `pp-core`, even when several checkouts share `CARGO_TARGET_DIR`. To select a staged manifest, set `PP_DESKTOP_RELEASE_MANIFEST` to its absolute path. A missing file stops the build with `Generate the measured desktop manifest before building Rust`.
 - `web/node_modules`, from `npm --prefix web ci`. Tests that start Node with `--import tsx` from the `web` directory, such as `pp-storage`'s `advisory_lock`, fail with `ERR_MODULE_NOT_FOUND` without it.
+
+`python3 -B rust/scripts/stage-desktop.py --self-test` checks which manifest Cargo watches and copies when switching between checkouts, including a switch back to an older file.
 
 A plain workspace command builds the whole Rust runtime; GRE-2209 removed the `desktop_rebuild` feature. Hosted CI runs the plain command only. Doctests are not a CI step. `just ci` still runs the Clippy limits scan on Linux.
 

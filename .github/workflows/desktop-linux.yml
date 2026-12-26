@@ -78,7 +78,7 @@ jobs:
           # rust-cache hashes member manifests but skips the virtual workspace's profiles.
           key: ${{ hashFiles('rust/Cargo.toml') }}
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+      - uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2.91.5
         with:
           tool: nextest@0.9.148
       - name: Generate the compile-only manifest

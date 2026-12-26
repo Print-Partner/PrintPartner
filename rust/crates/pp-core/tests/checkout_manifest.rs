@@ -64,6 +64,9 @@ fn check(dir: &Path, staged: Option<&Path>) -> Output {
         .env_remove("PP_DESKTOP_RELEASE_MANIFEST")
         .args([
             "check",
+            "-vv",
+            "--color",
+            "never",
             "--offline",
             "-p",
             "pp-core",
@@ -84,20 +87,21 @@ fn copied(dir: &Path, staged: Option<&Path>) -> PathBuf {
         "{}",
         String::from_utf8_lossy(&result.stderr)
     );
-    let message = std::str::from_utf8(&result.stdout)
-        .unwrap()
+    // Cargo -vv prints build script directives alongside the JSON messages.
+    let stdout = std::str::from_utf8(&result.stdout).unwrap();
+    let message = stdout
         .lines()
+        .filter(|line| line.starts_with('{'))
         .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
         .find(|message| message["reason"] == "build-script-executed")
         .unwrap();
     let out = PathBuf::from(message["out_dir"].as_str().unwrap());
     let input = staged.unwrap_or(Path::new("../../bundle-manifest.json"));
     let expected = dir.join("rust/crates/pp-core").join(input);
-    let watches = fs::read_to_string(out.parent().unwrap().join("output")).unwrap();
-    let watch = watches
+    let (_, watch) = stdout
         .lines()
-        .find_map(|line| line.strip_prefix("cargo:rerun-if-changed="))
-        .unwrap();
+        .find_map(|line| line.split_once("cargo:rerun-if-changed="))
+        .expect("Cargo must run the build script and watch the selected manifest");
     let watch = Path::new(watch);
     assert!(watch.is_absolute() && watch.ends_with(input), "{watch:?}");
     assert_eq!(

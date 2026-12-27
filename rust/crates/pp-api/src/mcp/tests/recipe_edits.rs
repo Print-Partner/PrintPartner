@@ -313,6 +313,9 @@ async fn set_base_and_remove_layer_propose_dismiss_and_apply() {
             && so["result"]["needs_sync"] == true
             && so["result"]["follow_up_action"]["type"] == "start_sync"
     );
+    let follow_up = &so["result"]["follow_up_action"];
+    assert!(follow_up.get("id").is_none());
+    assert_eq!(follow_up["params"]["plan_id"], 5);
 
     let (_, rm2) = propose_ok(
         &server,
@@ -422,6 +425,29 @@ async fn recipe_edits_enforce_tenant_isolation_on_propose_and_confirm() {
         .query_row("SELECT tag FROM projects WHERE id=104", [], |r| r.get(0))
         .unwrap();
     assert_eq!(untouched, None);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn browser_applies_set_base_proposal() {
+    let (server, headers) = setup_server().await;
+    let (_, id) = propose_ok(
+        &server,
+        &headers,
+        "set_base",
+        json!({"plan_id":5, "source_name":"Synced-Base", "tag":"v2.0"}),
+    )
+    .await;
+    let (status, body) =
+        super::session_keys::ui(&server, axum::http::Method::POST, &format!("/{id}/apply")).await;
+    assert_eq!((status, body), (200, json!("applied")));
+    let tag: String = database(&server)
+        .query_row(
+            "SELECT tag FROM projects WHERE name='Synced-Base' AND tenant_id='default'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(tag, "v2.0");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

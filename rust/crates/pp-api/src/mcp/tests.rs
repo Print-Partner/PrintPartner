@@ -540,10 +540,10 @@ async fn ticket_t_16_mcp_lists_tools_and_write_tools_only_propose() {
         );
     }
 
-    // An unported write tool reports a tool error and leaves nothing pending.
+    // A sync for an unknown Source reports an error and leaves nothing pending.
     let call = |id: u64, name: &str| {
         json!({ "jsonrpc": "2.0", "id": id, "method": "tools/call",
-                "params": { "name": name, "arguments": { "source_name": "Fixture" } } })
+                "params": { "name": name, "arguments": { "source_name": "Unknown Source" } } })
     };
     let (status, body, _) = server
         .post("/api/v1/mcp", &headers, &call(3, "start_sync"))

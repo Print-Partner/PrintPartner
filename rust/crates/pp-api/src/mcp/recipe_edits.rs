@@ -144,15 +144,16 @@ fn sync_follow_up(plan_id: i64, project_ids: Vec<i64>, source_name: &str) -> Val
     if !source_name.is_empty() {
         params.insert("source_name".into(), json!(source_name));
     }
-    let msg = format!("Sync {source_name}. Review plan #{plan_id} before rebuilding its parts.");
-    ProposedAction::new(
-        "start_sync",
-        plan_id,
-        format!("Sync {source_name}"),
-        &msg,
-        params,
-    )
-    .to_json()
+    if plan_id > 0 {
+        params.insert("plan_id".into(), json!(plan_id));
+    }
+    json!({
+        "type": "start_sync",
+        "plan_id": plan_id,
+        "label": format!("Sync {source_name}"),
+        "summary": format!("Call start_sync to propose the sync for {source_name}. Review plan #{plan_id} before rebuilding its parts."),
+        "params": params,
+    })
 }
 
 pub(super) fn action_plan(action: &ProposedAction) -> Result<PositiveId, Decision> {
@@ -378,15 +379,14 @@ impl ProductMcp {
         &self,
         p: &PresentedCredential,
         build: PositiveId,
-    ) -> Result<(), ToolResult> {
-        match self.exec_build(p, BuildCommand::Read { build }).await {
-            Ok(BuildOutcome::Read { .. }) => Ok(()),
-            Ok(BuildOutcome::MissingBuild) => Err(err_code(Code::PlanNotFound, "Plan not found")),
-            Ok(_) => Err(err_code(
+    ) -> Result<(), Refusal> {
+        match self.exec_build(p, BuildCommand::Read { build }).await? {
+            BuildOutcome::Read { .. } => Ok(()),
+            BuildOutcome::MissingBuild => Err(Refusal::new(Code::PlanNotFound, "Plan not found")),
+            _ => Err(Refusal::new(
                 Code::Internal,
                 "Unexpected build storage response.",
             )),
-            Err(r) => Err(refusal_tool(r)),
         }
     }
 
@@ -833,9 +833,6 @@ impl ProductMcp {
             Ok(id) => id,
             Err(d) => return d,
         };
-        let PresentedCredential::ApiKey { .. } = presented else {
-            return confirm_err(Code::Unauthorized, "The API key was not accepted.");
-        };
         let Ok(Some(source_name)) = opt_str(action.params.get("source_name"), "") else {
             return confirm_err(Code::InvalidInput, "source_name is required");
         };
@@ -882,8 +879,8 @@ impl ProductMcp {
         ) else {
             return err_code(Code::InvalidInput, "plan_id and layer_id required");
         };
-        if let Err(err) = self.ensure_plan_owned(&presented, plan).await {
-            return err;
+        if let Err(refusal) = self.ensure_plan_owned(&presented, plan).await {
+            return refusal_tool(refusal);
         }
         let lid = layer.get();
         let params = Map::from_iter([("layer_id".into(), json!(lid))]);

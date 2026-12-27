@@ -172,6 +172,7 @@ struct Reads {
     progress: ProgressClient,
     sources: pp_storage::source_files::SourceFilesClient,
     catalog: pp_storage::catalog::CatalogKeyAccess,
+    catalog_sessions: pp_storage::catalog::CatalogAccess,
     accepted: ReadClient,
     filaments: pp_storage::filaments::FilamentClient,
     jobs: pp_storage::jobs::AtomicJobClient,
@@ -195,6 +196,7 @@ pub struct McpClients {
     pub progress: ProgressClient,
     pub sources: pp_storage::source_files::SourceFilesClient,
     pub catalog: pp_storage::catalog::CatalogKeyAccess,
+    pub catalog_sessions: pp_storage::catalog::CatalogAccess,
     pub accepted: ReadClient,
     pub filaments: pp_storage::filaments::FilamentClient,
     pub jobs: pp_storage::jobs::AtomicJobClient,
@@ -214,6 +216,7 @@ impl McpClients {
             progress: self.progress,
             sources: self.sources,
             catalog: self.catalog,
+            catalog_sessions: self.catalog_sessions,
             accepted: self.accepted,
             filaments: self.filaments,
             jobs: self.jobs,
@@ -433,6 +436,7 @@ fn test_router_watching_uploads(
         catalog: owner
             .catalog_key_access(policy, config.api_key_tenant.clone())
             .unwrap(),
+        catalog_sessions: owner.catalog_access(policy).unwrap(),
         accepted,
         filaments: owner.filaments_with_policy(policy).unwrap(),
         jobs: owner.jobs(policy).unwrap(),

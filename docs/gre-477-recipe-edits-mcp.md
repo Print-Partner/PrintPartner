@@ -26,6 +26,12 @@
 - `propose_exclude_replaced_parts` `{ plan_id, excludes, rationale? }`: verifies plan ownership, validates non-empty string excludes, blocks dismissed fingerprints, stages `{ excludes }`, and deduplicates/merges into `kit_manifest_<id>.exclude` on `confirm_apply` while logging `applied_action` in `plan_decisions`.
 - `apply_build_recipe` `{ plan_id, source_plan_id? }`: verifies target plan ownership, derives the source recipe via `analysis_reads::build_recipe_sync` and catalog presets, emits ordered replay steps (`apply_stack_preset`, `set_base`, `add_addon`, `update_kit_selections`), blocks dismissed fingerprints, rejects `start_recompute` steps on `confirm_apply`, executes each step in sequence (halting with `completed_steps` on failure and propagating `needs_sync`), and logs `applied_action` in `plan_decisions`.
 
+## Applying Source and recipe proposals
+
+MCP callers use an API key to stage an action. A signed-in browser can apply that action from the proposals panel. A recipe that stops after a step has committed lists its completed steps and requires review before another proposal. Kit edits refuse the save if another edit changed the kit after it was read.
+
+Call `start_sync` with `source_id`, `source_name`, or `project_ids` to stage a Source sync. The job starts after Apply. A `start_sync` follow-up from Set Base or a preset contains arguments for staging that next proposal. A newly staged branch-only `set_source_git_ref` proposal shows that it clears the tag.
+
 ## Remaining Cutover Gate
 
 - **Node cutover (`GRE-1682`)**: Node handlers remain untouched until Rust parity and cutover criteria are complete.

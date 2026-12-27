@@ -268,11 +268,31 @@ async fn apply_build_recipe_replays_handles_recompute_and_partial_failure() {
          VALUES ('default','fail-mid-1','apply_build_recipe',5,'Replay','Replay','{\"steps\":[{\"type\":\"set_base\",\"params\":{\"source_name\":\"PresetBase\"}},{\"type\":\"add_addon\",\"params\":{\"source_name\":\"Unsynced-Addon\"}}]}','[]','test','pending','2026-11-30T00:00:00Z','9999-12-31T23:59:59Z');",
     );
     let (mid, err) = confirm(&server, &headers, "fail-mid-1").await;
-    assert!(err && mid["ok"] == false, "{mid}");
+    assert!(
+        err && mid["ok"] == false && mid["outcome_unknown"] == true,
+        "{mid}"
+    );
     assert_eq!(
         mid["result"]["completed_steps"].as_array().unwrap().len(),
         1
     );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn browser_applies_recipe_with_base_change() {
+    let (server, headers) = setup_server().await;
+    let before = db_state(&server);
+    let (_, id) = propose_ok(
+        &server,
+        &headers,
+        "apply_build_recipe",
+        json!({"plan_id":4, "source_plan_id":3}),
+    )
+    .await;
+    let (status, body) =
+        super::session_keys::ui(&server, axum::http::Method::POST, &format!("/{id}/apply")).await;
+    assert_eq!((status, body), (200, json!("applied")));
+    assert_ne!(db_state(&server), before);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

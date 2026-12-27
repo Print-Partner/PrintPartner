@@ -156,6 +156,45 @@ esac
                 self.index.write_text("stale")
                 self.assertEqual(self.calls(*flags), ["lint", "test", "build", "test:browser"])
 
+    @unittest.skipUnless(shutil.which("cargo"), "requires Cargo to embed the measured manifest")
+    def test_web_assets_recovers_a_backdated_manifest_at_the_same_path(self):
+        package = self.root / "rust/crates/pp-core"
+        (package / "src").mkdir(parents=True)
+        shutil.copyfile(ROOT / "rust-toolchain.toml", self.root / "rust-toolchain.toml")
+        shutil.copyfile(ROOT / "rust/crates/pp-core/build.rs", package / "build.rs")
+        (package / "Cargo.toml").write_text(
+            '[package]\nname = "pp-core"\nversion = "0.1.0"\nedition = "2024"\n')
+        (package / "src/main.rs").write_text(
+            'fn main() { print!("{}", include_str!(concat!(env!("OUT_DIR"), "/bundle-manifest.json"))); }')
+        self.env.pop("PP_DESKTOP_RELEASE_MANIFEST", None)
+        self.env.update(CARGO_HOME=str(self.root / "cargo-home"),
+                        CARGO_TARGET_DIR=str(self.root / "target"),
+                        CARGO_BUILD_BUILD_DIR=str(self.root / "target"),
+                        RUSTC_WRAPPER="", RUSTC_WORKSPACE_WRAPPER="")
+
+        def embedded():
+            result = subprocess.run(["cargo", "run", "--quiet", "--offline"], cwd=package,
+                                    env=self.env, capture_output=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return result.stdout
+
+        manifest = self.root / "rust/bundle-manifest.json"
+        self.calls("--only", "web-assets")
+        original = manifest.read_bytes()
+        self.assertEqual(embedded(), original)
+
+        self.env["GITHUB_SHA"] = "b" * 40
+        self.calls("--only", "web-assets")
+        restored = manifest.read_bytes()
+        self.assertEqual(json.loads(restored)["commit"], "b" * 40)
+        self.assertNotEqual(restored, original)
+        os.utime(manifest, (1_000_000_000, 1_000_000_000))
+
+        # Remeasuring must refresh the file even when its bytes already match.
+        self.assertEqual(self.calls("--only", "web-assets"), ["ci", "build"])
+        self.assertEqual(manifest.read_bytes(), restored)
+        self.assertEqual(embedded(), restored)
+
     def test_partial_install_cannot_measure_stale_files_and_ui_still_builds(self):
         for missing in (self.client, self.root / "web/apps/ui/package.json"):
             with self.subTest(missing=missing):

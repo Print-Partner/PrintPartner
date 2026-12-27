@@ -422,6 +422,9 @@ workspaces are present, then runs the desktop manifest generator. The generator
 typechecks and builds the UI before it measures the files. A partial install
 fails this step even if a previous run left a build on disk.
 
+After restoring a checkout, [regenerate the release manifest](#restore-a-local-build)
+before using a cached Rust build.
+
 Runtime nextest needs matching web builds and `rust/bundle-manifest.json`. Selecting
 `nextest`, or `--fast --only nextest-affected`, also runs `web-assets`
 first, even with `--only`. This applies to `pp-check iter` too: it calls this script.
@@ -598,6 +601,34 @@ workspace's `dependencies`, run `npm --prefix web run docs:licenses`. Web CI run
 the same script with `--check`. `fixtures/admin/node-oracle.json` records the
 notice's length and SHA-256 for `/legal/third-party`, so a changed table also
 needs the oracle update in [fixtures/admin/README.md](../../fixtures/admin/README.md).
+
+## Restore a local build
+
+Treat `rust/bundle-manifest.json` as generated output. If you restore it at the
+same path with an older modification time, Cargo can skip the `pp-core` build
+script and keep the previous release in the binary. A successful `cargo check`
+alone cannot confirm which release the binary contains.
+
+To rebuild from the current checkout, use Node 24.21.0 and run these commands
+from the repository root. The subshell clears any CI commit or staging override
+for this build only.
+
+```sh
+(
+  unset GITHUB_SHA PP_DESKTOP_RELEASE_MANIFEST
+  just ci --only web-assets --fail-on-skip &&
+    cargo build --manifest-path rust/Cargo.toml --locked -p pp-server
+)
+```
+
+Check that `web-assets` reports `PASS`. It remeasures the UI and rewrites the
+manifest even if the restored bytes already match. Keep the Cargo target
+directory so unchanged builds can reuse it.
+
+The command regenerates only the checkout's manifest. For a packaged desktop
+build, [create a fresh stage](../../rust/crates/pp-desktop/README.md#create-an-unsigned-target-native-stage)
+and point `PP_DESKTOP_RELEASE_MANIFEST` at its new `bundle-manifest.json` when
+you rebuild the binary.
 
 ## Run a job locally
 

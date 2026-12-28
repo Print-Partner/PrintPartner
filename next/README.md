@@ -118,7 +118,9 @@ python3 tools/release.py activate workshop.zip --channel development --trust pub
 python3 tools/release.py launch "$HOME/.local/printpartner-app"
 ```
 
-The last three commands require a publisher-signed package. Use a separately trusted public PEM and the raw, detached Ed25519 signature of the exact `release.json` bytes. The development bundle is unsigned. Use its direct launcher. The updater checks publisher, channel, version, platform, schema and file hashes before switching versions. It never downloads an update or changes a workshop during activation. See [release tests](tests/release.py) for disposable signing and failure cases.
+Use Python 3.11 or newer and OpenSSL 3. The last three commands require a publisher-signed package. Use a separately trusted public PEM and the raw, detached Ed25519 signature of the exact `release.json` bytes. For a development bundle, use its direct launcher. The offline installer checks the publisher, channel, version, platform, schema and file hashes before switching versions. For an update, add `--data /path/to/stopped-workshop` to `activate`. It locks the existing workshop, tests recovery from a copy, saves an archive under `recovery/` and tests the candidate on an empty workshop. Keep each installation root paired with one workshop.
+
+The [release guide](docs/release.md) covers the explicit stable and beta download command, troubleshooting, package checks and platform limits. No automatic downloads or background updates run. The [update tests](tests/release.py) use disposable signatures and private workshops.
 
 ## Engineering and evidence
 

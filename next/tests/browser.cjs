@@ -120,7 +120,17 @@ module.exports = { click, button, shot, state, run, assert }
 if (require.main === module)
   run(async (p, { restart }) => {
     await shot(p, 'welcome')
+    await p.evaluate(async () => {
+      await caches.open('printpartner-browser')
+      await navigator.serviceWorker.register('/models.js', { scope: '/browser/' })
+    })
+    await p.waitForFunction(async () =>
+      (await navigator.serviceWorker.getRegistrations()).some((r) => r.active)
+    )
+    await p.reload()
     await click(p, 'Try the example')
+    assert.deepEqual(await p.evaluate(() => caches.keys()), ['printpartner-browser'])
+    assert.equal(await p.evaluate(async () => (await navigator.serviceWorker.getRegistrations()).length), 1)
     await button(p, 'Check pieces').waitFor()
     const build = Object.keys((await state(p)).builds)[0]
     const kit = async () => (await state(p)).builds[build]

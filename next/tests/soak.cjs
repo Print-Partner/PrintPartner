@@ -163,17 +163,30 @@ module.exports = async function soak({ p, host, build, command, api, checkCharge
     })
     let cycles = 0
     const peaks = { ...initial }
+    const status = new URL('/api/status/' + target, p.url()).href
+    const refresh = async () => {
+      for (let attempt = 0; attempt < 3; attempt++) {
+        const r = await p.request.post(status, { headers: { 'x-print-partner': '1' }, data: {} })
+        const result = await r.json()
+        if (r.status() === 409 && result.error === 'A newer status was recorded. Refresh the printer.') {
+          log({ event: 'status-superseded', cycles, offline })
+          continue
+        }
+        if (offline) assert.ok([400, 409, 502].includes(r.status()))
+        else {
+          assert.equal(r.status(), 200)
+          assert.equal(result.state, 'standby')
+        }
+        return
+      }
+      throw Error('No current printer status after three reads')
+    }
     do {
       const reader = await slowReader(p)
       try {
         offline = true
-        const status = 'status/' + target
         const before = outages
-        const response = await p.request.post(new URL('/api/' + status, p.url()).href, {
-          headers: { 'x-print-partner': '1' },
-          data: {},
-        })
-        assert.ok([400, 409, 502].includes(response.status()))
+        await refresh()
         assert.ok(outages > before)
         assert.equal((await api('farm')).devices[target].status.state, 'unreachable')
         await p.context().setOffline(true)
@@ -188,7 +201,8 @@ module.exports = async function soak({ p, host, build, command, api, checkCharge
         await cdp.send('Page.setWebLifecycleState', { state: 'active' })
         await p.context().setOffline(false)
         offline = false
-        assert.equal((await api(status, {})).state, 'standby')
+        await refresh()
+        assert.equal((await api('farm')).devices[target].status.state, 'standby')
         assert.equal((await p.request.get(new URL('/health', p.url()).href)).status(), 200)
         await api('dispatch', { ...dispatch, base: await base() }, 409)
         await verify(p)

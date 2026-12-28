@@ -194,17 +194,43 @@ async function main() {
         console.log('PASS private desktop Secret Service, authenticated inventory refresh after restart')
       }
     }
+    if (process.platform === 'linux') {
+      const processes = []
+      function descendants(pid) {
+        const root = '/proc/' + pid
+        try {
+          processes.push(path.basename(fs.readlinkSync(root + '/exe')))
+          for (const thread of fs.readdirSync(root + '/task')) {
+            const entries = fs.readFileSync(root + '/task/' + thread + '/children', 'utf8')
+            for (const item of entries.trim().split(/\s+/).filter(Boolean)) descendants(item)
+          }
+        } catch (error) {
+          if (error.code !== 'ENOENT') throw error
+        }
+      }
+      descendants(child.pid)
+      const names = [...new Set(processes)].sort()
+      assert.ok(names.includes('printpartner-next') && names.some((name) => /chrom(e|ium)/i.test(name)))
+      assert.ok(!names.some((name) => /^(node(js)?|chromedriver|geckodriver)$/i.test(name)))
+      console.log('Desktop process names', names.join(', '))
+    }
     await p.evaluate(async () => {
+      // The fixture geometry script is valid, inert worker code with no fetch handler.
+      await navigator.serviceWorker.register('/models.js', { scope: '/retired/' })
       localStorage.setItem('keep-workshop-setting', 'on')
       await caches.open('unrelated')
       const cache = await caches.open('printpartner-ui-old')
       await cache.put('/app.js', new Response('prior version'))
     })
+    await p.waitForFunction(async () =>
+      (await navigator.serviceWorker.getRegistrations()).some((r) => r.active)
+    )
     await close()
     p = await launch()
     await p.locator('header button').first().waitFor()
     assert.equal(await p.evaluate(() => localStorage.getItem('keep-workshop-setting')), 'on')
     assert.deepEqual(await p.evaluate(() => caches.keys()), ['unrelated'])
+    assert.equal(await p.evaluate(async () => (await navigator.serviceWorker.getRegistrations()).length), 0)
     const kill = once(child, 'exit')
     child.kill('SIGKILL')
     await kill

@@ -641,7 +641,26 @@ impl State {
             Stock { change } => self.record_stock(change, id)?,
             Bom { build, lines } => self.import_bom(build, lines, id)?,
             Layout { build, change } => self.layout(build, change, id)?,
-            Farm { action } => self.manage(action, id, at)?,
+            Farm { action } => {
+                use crate::farm::Action as A;
+                let detail = match action {
+                    A::Order { job, .. }
+                    | A::Requeue { job, .. }
+                    | A::Lock { job, .. }
+                    | A::Cancel { job } => Some(self.job(job)?.file.path.clone()),
+                    A::Move { jobs, .. } => Some(format!("{} selected", jobs.len())),
+                    A::Reflow { moves } => Some(format!("Reflow · {} selected", moves.len())),
+                    A::UndoQueue { .. } => Some("Undo".into()),
+                    _ => None,
+                };
+                let msg = self.manage(action, id, at)?;
+                if let Some(label) = detail {
+                    self.farm
+                        .queue_records
+                        .insert(id.clone(), format!("{label} · {msg}"));
+                }
+                msg
+            }
             Check { build, change } => self.check_build(build, change, id, at)?,
         };
         // Only commands with a single-build write set may use the short refresh.

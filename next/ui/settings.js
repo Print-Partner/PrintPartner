@@ -113,7 +113,7 @@ Object.assign(actions, {
         modal(
           'Review previous workshop',
           `<p>Schema ${r.schema} · ${r.sources} sources · ${r.files} files</p>
-      <h3>${r.builds} build${r.builds===1?'':'s'} · ${r.revisions} accepted plan${r.revisions===1?'':'s'} · ${r.drafts} draft${r.drafts===1?'':'s'}</h3>
+      <h3>${r.builds} build${r.builds === 1 ? '' : 's'} · ${r.revisions} accepted plan${r.revisions === 1 ? '' : 's'} · ${r.drafts} draft${r.drafts === 1 ? '' : 's'}</h3>
       <p>${r.copies} copies · ${r.verified} verified · ${r.fitted} fitted · ${r.plates} plates</p>
       <p>${r.history} records · ${r.printers} offline printer profiles</p>
       ${r.warnings.map((s) => `<p class="small">${esc(s)}</p>`).join('')}

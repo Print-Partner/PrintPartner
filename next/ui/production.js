@@ -158,13 +158,15 @@ sections.production = (b, p) => {
   const free = b.pieces.filter((u) => !verified(u) && !placed.has(u.id))
   const prior = prod.saved.filter((r) => r.plan === b.revisions.at(-1).id)
   const buttons = editable(b)
-    ? btn('bed assign', 'Assign bed') +
+    ? (prod.plates.length ? btn('clearLayout', 'Clear layout', 'link') : '') +
+      btn('bed assign', 'Assign bed') +
       btn('bed empty', 'New plate', 'outline', 'plus') +
       btn('bed arrange', 'Arrange plates', 'primary', 'grid')
     : ''
   return `<div class="row strip"><span class="grow">${prod.plates.length} plates · ${free.length} unplaced · ${entries(prod.assigned).length} assigned</span>${buttons}</div>
     ${typeof buildJobs === 'function' ? buildJobs(key) : ''}
     <div class="grid plates">${prod.plates.map((g) => platePanel(b, p, g, c)).join('')}</div>
+    ${!prod.plates.length && prior.length ? btn('pastLayouts', 'Earlier layouts', 'link', 'clock') : ''}
     ${prod.plates.length ? `<div class="row sub">${btn('platePack ' + key, 'Download plate bundle', 'outline', 'download')}${prior.length ? btn('pastLayouts', 'Earlier layouts', 'link', 'clock') : ''}</div>` : empty('Arrange unverified pieces on a bed. Download or check a plate without connecting a printer.')}
     ${
       free.length && prod.plates.length
@@ -241,6 +243,14 @@ Object.assign(actions, {
   platePack: (k) => exportFile(k, 'plates'),
   bed: bedForm,
   position: (id) => position(id),
+  clearLayout: () =>
+    modal(
+      'Clear layout?',
+      '<p>Return outstanding pieces to Unplaced and remove empty plates. Verified pieces stay on their beds. You can restore this layout from Earlier layouts.</p>' +
+        tick('pins', 'Also unplace pinned pieces'),
+      'Clear positions',
+      (d) => layout({ kind: 'clear', include_pinned: !!d.pins })
+    ),
   unplace: (unit) => layout({ kind: 'unplace', unit }),
   pastLayouts: () =>
     modal(
@@ -250,7 +260,12 @@ Object.assign(actions, {
         .map((r) =>
           btn(
             'restoreLayout ' + r.id,
-            date(S.history.find((e) => e.id === r.id).at) + ' · ' + r.plates.length + ' plates'
+            (S.history.some((e) => e.id === r.id)
+              ? date(S.history.find((e) => e.id === r.id).at)
+              : 'Imported ' + esc(r.id)) +
+              ' · ' +
+              r.plates.length +
+              ' plates'
           )
         )
         .join('')

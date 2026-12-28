@@ -7,6 +7,13 @@ run(async (p) => {
     operating = 'standby'
   const server = http.createServer(async (req, res) => {
     res.setHeader('content-type', 'application/json')
+    if (req.url === '/snapshot.png')
+      return res.end(
+        Buffer.from(
+          'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jR7cAAAAASUVORK5CYII=',
+          'base64'
+        )
+      )
     if (req.method === 'GET')
       return res.end(JSON.stringify({ result: { status: { print_stats: { state: operating } } } }))
     for await (const _ of req) {
@@ -54,6 +61,29 @@ run(async (p) => {
     await button(p, 'Confirm clear bed').waitFor()
     assert.equal((await read()).devices[printer].status.clear, false)
     assert.equal((await state(p)).version, beforeVersion)
+    assert.equal(uploads, 0)
+    await click(p, 'Service')
+    await input('note').fill('Replaced nozzle')
+    await input('next').fill('2027-04-20')
+    await click(p, 'Record service')
+    await p.getByText('Service 2027-04-20').waitFor()
+    await click(p, 'Service')
+    await click(p, 'Edit location')
+    await input('room').fill('Bay 2')
+    await click(p, 'Save location')
+    await p.getByText('Bay 2').waitFor()
+    await click(p, 'Activity')
+    await input('camera').fill('http://127.0.0.1:' + server.address().port + '/snapshot.png')
+    await click(p, 'Save monitoring')
+    await click(p, 'Activity')
+    await button(p, 'Acknowledge').waitFor()
+    await shot(p, 'activity')
+    await click(p, 'Acknowledge')
+    await p.getByText('Seen', { exact: true }).waitFor()
+    await click(p, 'View snapshot')
+    await p.waitForFunction(() => document.querySelector('img.frame')?.naturalWidth === 1)
+    await click(p, 'Close')
+    assert.equal((await state(p)).farm.service[printer].length, 1)
     assert.equal(uploads, 0)
     await click(p, 'Builds')
     await click(p, 'Kestrel CoreXY')

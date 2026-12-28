@@ -1125,3 +1125,12 @@ body:has(dialog[open]) {
 .plateView:active {
   cursor: grabbing;
 }
+
+[data-job]:focus-visible {outline: 3px solid var(--accent,#167a6c);outline-offset: 3px}
+dialog button[type=submit]{touch-action:manipulation}
+.holding{position:relative;overflow:hidden;user-select:none;touch-action:none}
+.holding::after{content:""; position:absolute;inset:auto 0 0;height:5px;background:#f8bd55;transform-origin:left;animation:confirmStart 1s linear forwards}
+@keyframes confirmStart{from{transform:scaleX(0)}to{transform:scaleX(1)}}
+.times{display:grid;grid-template-columns:repeat(auto-fit,minmax(126px,1fr));gap:16px}
+.times progress{max-width:100%;height:6px;accent-color:#13756b}
+img.frame{width:100%;height:auto;max-height:60vh;object-fit:contain}

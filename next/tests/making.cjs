@@ -49,6 +49,19 @@ run(async (p, { restart }) => {
   await p.getByLabel('Pin when arranging').check()
   await click(p, 'Save position')
   await button(p, 'Earlier layouts').waitFor()
+  const pinned = (await build()).production
+  await click(p, 'Clear layout')
+  await click(p, 'Clear positions')
+  await p.getByText(/15 unplaced/).waitFor()
+  const remain = (await build()).production.plates.flatMap((plate) => plate.items)
+  assert.deepEqual(
+    remain,
+    pinned.plates.flatMap((plate) => plate.items).filter((i) => i.pinned)
+  )
+  await click(p, 'Earlier layouts')
+  await p.locator('[data-act="restoreLayout ' + pinned.revision + '"]').click()
+  await p.getByText(/0 unplaced/).waitFor()
+  assert.deepEqual((await build()).production.plates, pinned.plates)
   await click(p, 'Assembly')
   await click(p, 'Add step')
   await set(p, 'name', 'Gantry')

@@ -1,5 +1,11 @@
 const serviceOn = (name) => S.settings.integrations.includes(name)
-const farmAction = (action) => commit({ op: 'farm', action })
+async function farmAction(action) {
+  const anchor = action.job || action.jobs?.[0] || document.activeElement.closest('[data-job]')?.dataset.job
+  const receipt = await commit({ op: 'farm', action })
+  const id = action.kind === 'requeue' ? receipt.id : anchor
+  if (view === 'farm' && id) ($('[data-job="' + CSS.escape(id) + '"]') || $('[data-job]'))?.focus()
+  return receipt
+}
 const printers = () => entries(S.farm.printers).map(([k, p]) => [k, p.name])
 const jobs = () => S.farm.queue.order.map((k) => [k, S.farm.queue.jobs[k]])
 const printRecords = () => entries(S.farm.evidence).filter(([, e]) => !e.dismissed && !e.verified)
@@ -42,7 +48,7 @@ function printerStatus(d, id) {
     s.bed != null ? 'Bed ' + s.bed + ' °C' : '',
     s.nozzle != null ? 'Nozzle ' + s.nozzle + ' °C' : '',
   ].filter(Boolean)
-  return `<div class="row">${badge(s.state, s.state === 'unreachable' ? 'warn' : 'ok')} ${esc(info.join(' · '))}</div><p class="small">${date(s.at * 1000)}</p>
+  return `<div class="row">${d.watch.unread ? badge(d.watch.unread + ' alerts', 'warn') : ''}${badge(s.state, s.state === 'unreachable' ? 'warn' : 'ok')} ${esc(info.join(' · '))}</div><p class="small">${date(s.at * 1000)}</p>
     ${s.can_check ? `<div class="row">${badge(s.clear ? 'Ready' : 'Bed to clear', s.clear ? 'ok' : 'warn')} ${owner() ? btn('bedCheck ' + id + ' ' + s.observed + ' ' + (s.clear ? 'occupied' : 'clear'), s.clear ? 'Mark occupied' : 'Confirm clear bed', 'link') : ''}</div>` : ''}
     ${(s.slots || []).map((slot) => badge('AMS ' + slot.module + ' / ' + slot.slot + ' · ' + (slot.material || 'Unknown') + ' ' + (slot.color || ''))).join(' ')}`
 }
@@ -56,14 +62,14 @@ function printerCard(id, p) {
   return block(
     p.name,
     `<p>${esc(p.model)} · ${driverLabel[p.driver]} · ${p.nozzle} mm nozzle<br>${p.width} × ${p.depth} × ${p.height} mm</p>
-    <div data-status="${id}">${printerStatus(status, id)}</div>
+    <div class="row">${S.farm.rooms[id] ? badge(S.farm.rooms[id]) : ''}${S.farm.service[id]?.at(-1)?.next ? badge('Service ' + S.farm.service[id].at(-1).next) : ''}</div><div data-status="${id}">${printerStatus(status, id)}</div>
     ${p.maintenance ? badge('Maintenance', 'warn') : p.offline ? badge('Offline', 'warn') : ''}${p.notes ? `<p class="text">${esc(p.notes)}</p>` : ''}
     <p class="small">${
       entries(p.slots)
         .map(([k, v]) => esc(k + ' · ' + (S.stock.spools[v]?.label || 'unknown')))
         .join(' / ') || 'No slot assignments'
     }</p>
-    <div class="row">${owner() ? btn('slots ' + id, 'Loaded slots') + choices : ''}</div>`,
+    <div class="row">${owner() ? btn('slots ' + id, 'Loaded slots') + choices + btn('watch ' + id, 'Activity') + btn('maintenance ' + id, 'Service') : ''}</div>`,
     buttons
   )
 }
@@ -79,6 +85,7 @@ function queueRow(id, j, full = false) {
     ? pending
       ? btn('dispatch ' + id, 'Send now', 'primary', 'arrow') +
         btn('moveJob ' + id, 'Move') +
+        btn('targets ' + id, 'Compare') +
         btn('pinJob ' + id, j.locked ? 'Unpin' : 'Pin') +
         arrows('orderJob ' + id + ' ' + pos, pos, siblings.length) +
         btn('cancelJob ' + id, 'Remove', 'danger')
@@ -88,7 +95,7 @@ function queueRow(id, j, full = false) {
           ? btn('finishJob ' + id, 'Record outcome')
           : btn('requeue ' + id, 'Requeue')
     : ''
-  return `<article class="entry"><div class="row">${pending && full && owner() ? tick('moveJob', '', false, `value="${id}" aria-label="Select ${esc(j.file.path)}"`) : ''}
+  return `<article data-job="${id}" tabindex="0" class="entry" aria-label="${esc(j.file.path + ' · ' + statusWord[j.phase])}"><div class="row">${pending && full && owner() ? tick('moveJob', '', false, `value="${id}" aria-label="Select ${esc(j.file.path)}"`) : ''}
     <div class="grow"><strong>${esc(j.file.path)}</strong><p>${esc(name)} · ${esc(printer.name)} · ${j.start ? 'Upload and start' : 'Upload only'}</p>
     <p class="small">${date(j.at)} · ${j.minutes} min · ${grams(j.grams)} · ${j.units.length === 1 ? '1 copy' : j.units.length + ' copies'} linked</p>
     ${j.reason ? `<p class="small">${esc(j.reason)}</p>` : ''}</div>
@@ -218,6 +225,7 @@ pages.farm = () => {
         .join('') || empty('Add a printer for bed planning and queue tracking. Connections start off.')
     }</div>
   <div class="split"><div class="flow">${block('Queue', active.map(([id, j]) => queueRow(id, j, true)).join('') || empty('Add sliced files in a build’s Production tab.'), owner() && rows.length ? btn('bulkMove', 'Move selected') + btn('reflow', 'Reflow') + (S.farm.undo_token ? btn('undoQueue', 'Undo', 'link', 'undo') : '') : '')}
+    ${queueChanges()}
     ${block('Match prints', printList(), owner() && printRecords().length ? btn('matchGroup', 'Review matches') + btn('dismissPrints', 'Dismiss selected', 'link') : '')}
     ${block(
       'Job log',
@@ -348,7 +356,7 @@ async function dispatch(id) {
     <p>${j.start ? 'The printer will start immediately. Check the bed, material and machine first.' : 'The printer will receive the file. It will wait for a separate start.'}</p>
     <p class="warn">${esc(info.suggestions[id]?.reason)}</p>
     ${tick('ready', 'I checked this printer and file', false, 'required')}`,
-    j.start ? 'Upload and start print' : 'Upload only',
+    j.start ? 'Hold to start print' : 'Upload only',
     async () => {
       busy++
       try {
@@ -368,6 +376,7 @@ async function dispatch(id) {
       }
     }
   )
+  if (j.start) requireHold()
 }
 function moveJobs(list) {
   if (!list.length) throw Error('Select queued files first.')
@@ -424,11 +433,12 @@ function reviewPrint(id) {
 }
 function reflow() {
   return api('farm').then(({ suggestions, base }) => {
+    if (base !== S.version) throw Error('The queue changed. Refresh and review Reflow again.')
     const moves = {}
     for (const [k, s] of entries(suggestions)) if (s.printer) moves[k] = s.printer
     modal(
       'Review reflow',
-      `<div class="row">${btn('close', 'Keep the plan', 'primary', '', 'autofocus')}${badge(entries(moves).length + ' moves')}</div>${entries(
+      `<div class="row">${btn('close', 'Keep the plan', 'primary', '', 'autofocus')}${badge(entries(moves).length + ' moves')}</div><p>Only queued files move. Pinned or incompatible files stay. Undo is available until the next queue or printer change.</p>${entries(
         suggestions
       )
         .map(([k, v]) => {
@@ -719,15 +729,10 @@ actions.exactMatches = () => $$('[name=verifiedPrint]').forEach((t, i) => (t.che
 function observeStatus(old, current) {
   if (!local.notify || !old || !window.Notification || Notification.permission !== 'granted') return
   for (const [k, d] of entries(current.devices)) {
-    const before = old.devices[k]?.status?.state?.toLowerCase(),
-      now = d.status?.state?.toLowerCase()
-    if (
-      d.enabled &&
-      ['printing', 'running', 'busy'].includes(before) &&
-      ['complete', 'finished', 'error', 'failed', 'paused', 'idle', 'standby'].includes(now)
-    ) {
+    const a = d.watch.recent
+    if (d.enabled && a && old.devices[k]?.watch.recent?.id !== a.id && !a.quiet && !a.seen) {
       new Notification('Print Partner', {
-        body: S.farm.printers[k].name + ' · ' + nice(now) + '. Check the bed.',
+        body: S.farm.printers[k].name + ' · ' + a.message,
         tag: 'bed-' + k,
       })
     }
@@ -807,4 +812,191 @@ actions.sendReady = async () => {
       }
     }
   )
+  if (ready.some(([, j]) => j.start))
+    requireHold(() => $$('dialog input[name=job]:checked').some((n) => S.farm.queue.jobs[n.value]?.start))
+}
+
+function requireHold(needed = () => true) {
+  const button = $('dialog button[type=submit]'),
+    form = button.form,
+    original = submit,
+    plain = button.textContent
+  const hint = document.createElement('p')
+  hint.className = 'small'
+  hint.setAttribute('role', 'status')
+  button.before(hint)
+  let held,
+    approved = false
+  const reset = () => {
+    held = null
+    button.classList.remove('holding')
+    button.textContent = needed() ? 'Hold to start print' : plain
+    hint.textContent = needed() ? 'Hold for one second, then release. Use a pointer, Space or Enter.' : ''
+  }
+  reset()
+  submit = (data, f) => {
+    if (needed() && !approved) throw Error('Hold to confirm the physical start.')
+    approved = false
+    return original(data, f)
+  }
+  const begin = (e, id) => {
+    if (!needed() || held || !e.isTrusted || form.dataset.busy) return
+    if (!form.reportValidity()) return
+    held = { id, at: performance.now() }
+    button.classList.add('holding')
+    hint.textContent = 'Keep holding until the bar fills, then release.'
+  }
+  const end = (id) => {
+    if (!held || held.id !== id || !button.isConnected || !dialog.open) return
+    const enough = performance.now() - held.at >= 1000
+    reset()
+    if (!enough) {
+      hint.textContent = 'Released early. Nothing was sent. Hold for one second.'
+      return
+    }
+    approved = true
+    form.requestSubmit(button)
+    approved = false
+  }
+  form.addEventListener('change', reset)
+  button.onpointerdown = (e) => {
+    if (e.isPrimary && e.button === 0) begin(e, e.pointerId)
+  }
+  button.onpointerup = (e) => {
+    const r = button.getBoundingClientRect()
+    if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) reset()
+    else end(e.pointerId)
+  }
+  button.onpointercancel = button.onpointerleave = button.onblur = reset
+  button.onkeydown = (e) => {
+    if (needed() && ['Enter', ' '].includes(e.key)) {
+      e.preventDefault()
+      if (!e.repeat) begin(e, e.key)
+    }
+  }
+  button.onkeyup = (e) => {
+    if (needed() && ['Enter', ' '].includes(e.key)) {
+      e.preventDefault()
+      end(e.key)
+    }
+  }
+  button.onclick = (e) => {
+    if (needed()) e.preventDefault()
+  }
+}
+
+function queueChanges() {
+  const rows = S.history.filter((e) => S.farm.queue_records[e.id]).reverse()
+  return `<details class="entry"><summary>Queue history · ${rows.length}</summary><p class="small">Focus a job. Use Alt + ↑ or ↓ to reorder, Q to requeue a failure and Ctrl + Z to undo the latest queue change.</p>
+ ${rows.map((r) => `<p>${esc(S.farm.queue_records[r.id])}<br><small>${date(r.at)}</small></p>`).join('')}
+ ${!S.farm.undo_token ? '<p>Undo is available after a queue edit, until the next printer or queue action.</p>' : ''}</details>`
+}
+document.addEventListener('keydown', (e) => {
+  if (
+    e.defaultPrevented ||
+    e.repeat ||
+    busy ||
+    !me ||
+    !owner() ||
+    view !== 'farm' ||
+    dialog.open ||
+    e.target.closest('input,textarea,select,[contenteditable]')
+  )
+    return
+  const id = e.target.closest('[data-job]')?.dataset.job,
+    j = S.farm.queue.jobs[id]
+  let action
+  if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === 'z' && S.farm.undo_token)
+    action = actions.undoQueue
+  else if (j?.phase === 'failed' && e.key.toLowerCase() === 'q' && !e.ctrlKey && !e.altKey && !e.metaKey)
+    action = () => actions.requeue(id)
+  else if (j?.phase === 'queued' && e.altKey && ['ArrowUp', 'ArrowDown'].includes(e.key)) {
+    const siblings = jobs().filter(([, s]) => s.phase === 'queued' && s.printer === j.printer)
+    const pos = siblings.findIndex(([k]) => k === id)
+    const next = e.key === 'ArrowUp' ? pos - 1 : pos + 1
+    if (next >= 0 && next < siblings.length) action = () => actions.orderJob(id, pos, next < pos ? 'up' : 'down')
+  }
+  if (action) {
+    e.preventDefault()
+    act(e.target, action)
+  }
+})
+actions.targets = async (id) => {
+  const report = await api('targets/' + id)
+  if (report.base !== S.version) throw Error('Refresh this queue before comparing printers.')
+  modal(
+    'Compare printers',
+    `<p>Start with a compatible profile and loaded stock. Check live readings before sending. Your selection stays in place until you move the file.</p>${report.targets.map((t) => `<article class="entry"><h3>${esc(S.farm.printers[t.printer].name)} ${t.selected ? badge('Selected') : ''}</h3><p>${esc(t.reason)} · ${esc(t.readiness)}</p></article>`).join('')}` +
+      btn('moveJob ' + id, 'Move')
+  )
+}
+actions.maintenance = (id) => {
+  const records = S.farm.service[id] || []
+  modal(
+    'Service · ' + S.farm.printers[id].name,
+    field('note', 'Work performed', '', 'text', 'required maxlength=500') +
+      field('next', 'Next service (optional)', '', 'date') +
+      btn('room ' + id, 'Edit location', 'link') +
+      records
+        .slice()
+        .reverse()
+        .map(
+          (r) =>
+            `<article class="entry"><strong>${esc(r.note)}</strong><p>${date(r.at)}${r.next ? ' · Next ' + esc(r.next) : ''}</p></article>`
+        )
+        .join(''),
+    'Record service',
+    (d) => farmAction({ kind: 'service', printer: id, note: d.note, next: d.next || null })
+  )
+}
+actions.room = (id) =>
+  modal(
+    'Printer location',
+    field('room', 'Room or bench', S.farm.rooms[id] || '', 'text', 'maxlength=100'),
+    'Save location',
+    (d) => farmAction({ kind: 'location', printer: id, room: d.room })
+  )
+actions.watch = async (id) => {
+  const { options, seconds, alerts } = await api('watch/' + id)
+  const period = options.quiet || [22, 7]
+  modal(
+    'Activity · ' + S.farm.printers[id].name,
+    `<h3>Last 24 hours</h3><div class="times">${entries(seconds)
+      .map(
+        ([label, s]) =>
+          `<div><strong>${esc(label)}</strong><p>${Math.floor(s / 3600)} h ${Math.floor(s / 60) % 60} min</p><progress max="86400" value="${s}"></progress></div>`
+      )
+      .join('')}</div>
+ <p class="small">Only intervals between recent readings count. Time before monitoring and gaps count as unknown. These estimates never credit pieces.</p>
+ ${options.camera ? btn('camera ' + id, 'View snapshot') : ''}
+ ${alerts.length ? '<h3>Alerts</h3>' + alerts.map((a) => `<div class="row entry"><div class="grow">${esc(a.message)} ${a.quiet ? badge('Quiet') : ''}<p class="small">${date(a.at * 1000)}</p></div>${a.seen ? badge('Seen') : btn('seen ' + id + ' ' + a.id, 'Acknowledge')}</div>`).join('') : ''}
+ <h3>Monitoring</h3>${tick('quiet', 'Mute printer alerts during quiet hours', !!options.quiet)}
+ <div class="fields">${field('from', 'From hour', period[0], 'number', 'min=0 max=23 required') + field('until', 'Until hour', period[1], 'number', 'min=0 max=23 required')}</div>
+ <p class="small">Hours use the workshop host’s local clock. Quiet alerts stay in this list. Enable optional delivery in Settings.</p>
+ ${field('camera', 'Snapshot URL (optional)', options.camera, 'url', 'placeholder="http://192.168.1.20/frame.jpg"')}
+ <p class="small">Enter a private IP and image path without credentials. Only an owner can fetch a frame. Leave blank to disable.</p>`,
+    'Save monitoring',
+    async (d) => {
+      await api('watch/' + id, { quiet: d.quiet ? [+d.from, +d.until] : null, camera: d.camera })
+      closeModal()
+      await refreshFarm()
+      notice('Monitoring settings saved.')
+    }
+  )
+}
+actions.seen = async (id, alert) => {
+  await api('watch/' + id + '/' + alert, {})
+  await refreshFarm()
+  await actions.watch(id)
+}
+actions.camera = async (id) => {
+  const r = await api('photo/' + id, {}, true)
+  const url = URL.createObjectURL(await r.blob())
+  modal(
+    'Snapshot · ' + S.farm.printers[id].name,
+    `<img class="frame" alt="Single printer snapshot">${btn('camera ' + id, 'Refresh snapshot')}`
+  )
+  const img = $('dialog img.frame')
+  img.onload = img.onerror = () => URL.revokeObjectURL(url)
+  img.src = url
 }

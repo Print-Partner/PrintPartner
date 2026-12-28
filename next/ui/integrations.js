@@ -14,7 +14,10 @@ async function slices(plate) {
     .map((j) => {
       const build = S.builds[j.build]
       const current =
-        build && !build.archived && build.revisions.at(-1)?.id === j.plan && build.production.revision === j.layout
+        build &&
+        !build.archived &&
+        build.revisions.at(-1)?.id === j.plan &&
+        build.production.revision === j.layout
       const remote = j.endpoint_id !== 'native'
       const controls =
         remote && x.external
@@ -81,6 +84,7 @@ Object.assign(actions, {
 
 const services = { spoolman: 'Spoolman', webhook: 'Local webhook', discord: 'Discord' }
 const eventsForDelivery = {
+  attention: 'Printer needs attention',
   accepted: 'Plan accepted',
   published: 'Source saved',
   inspected: 'Pieces inspected',

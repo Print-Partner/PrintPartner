@@ -151,6 +151,44 @@ pub async fn configure(
     db.set_private(&format!("status/{k}"), "null")?;
     Ok(Json(json!({"enabled":c.enabled})))
 }
+pub async fn targets(
+    App(host): App<Host>,
+    h: HeaderMap,
+    Path(job): Path<Id>,
+) -> Result<Json<Value>> {
+    host.reader(&h)?;
+    let db = host.store()?;
+    let state = db.read();
+    let j = state.job(&job)?;
+    let mut candidates = vec![];
+    for (k, reason) in state.candidates(j) {
+        let p = state.printer(&k)?;
+        let status = cached_status(&db, &host, &k)?;
+        let available =
+            live(&db, &k).is_ok() && matches!(p.driver, Driver::Moonraker | Driver::PrusaLink);
+        let (priority, readiness) = if !available {
+            (3, "Manual handoff or disabled")
+        } else if let Some(s) = status {
+            if !idle(&s) {
+                (2, "Busy or unavailable")
+            } else if s["clear"] == true {
+                (0, "Confirmed clear")
+            } else {
+                (1, "Check bed")
+            }
+        } else {
+            (2, "Status unknown")
+        };
+        let rank = if reason.starts_with("Matched") {
+            priority
+        } else {
+            4
+        };
+        candidates.push(json!({"printer":k,"reason":reason,"readiness":readiness,"rank":rank,"selected":j.printer==k}))
+    }
+    candidates.sort_by_key(|a| a["rank"].as_u64());
+    Ok(Json(json!({"targets":candidates,"base":state.version})))
+}
 pub async fn info(App(host): App<Host>, h: HeaderMap) -> Result<Json<Value>> {
     host.reader(&h)?;
     let db = host.store()?;
@@ -159,7 +197,7 @@ pub async fn info(App(host): App<Host>, h: HeaderMap) -> Result<Json<Value>> {
     for (k, p) in &state.farm.printers {
         let c = get(&db, k)?;
         let status = cached_status(&db, &host, k)?;
-        devices.insert(k.clone(),json!({"enabled":c.enabled&&enabled(&db).is_ok(),"binding":binding(k,&c,p.driver)?,"configured":!c.endpoint.is_empty(),"status":status}));
+        devices.insert(k.clone(),json!({"enabled":c.enabled&&enabled(&db).is_ok(),"binding":binding(k,&c,p.driver)?,"configured":!c.endpoint.is_empty(),"status":status,"watch":crate::monitor::summary(&db,k,status.as_ref())?}));
     }
     Ok(Json(
         json!({"devices":devices,"base":state.version,"suggestions":state.suggestions()}),
@@ -345,7 +383,7 @@ pub async fn bed(
     }
     status["clear"] = json!(review.clear);
     status["observed"] = json!(uuid::Uuid::new_v4());
-    db.set_private(&format!("status/{k}"), &serde_json::to_string(&status)?)?;
+    crate::monitor::observe(&db, &k, &status)?;
     Ok(Json(status))
 }
 async fn refresh(host: &Host, k: &str) -> Result<Value> {
@@ -376,7 +414,7 @@ async fn refresh(host: &Host, k: &str) -> Result<Value> {
         .map(|prev| prev["observed"].clone())
         .unwrap_or_else(|| json!(uuid::Uuid::new_v4()));
     status["at"] = json!(now());
-    db.set_private(&format!("status/{k}"), &serde_json::to_string(&status)?)?;
+    crate::monitor::observe(&db, &k, &status)?;
     result?;
     Ok(status)
 }

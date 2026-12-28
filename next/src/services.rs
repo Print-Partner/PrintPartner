@@ -71,7 +71,12 @@ pub async fn configure(
                 && s.events.iter().all(|v| {
                     matches!(
                         v.as_str(),
-                        "accepted" | "inspected" | "finished" | "failed" | "published"
+                        "attention"
+                            | "accepted"
+                            | "inspected"
+                            | "finished"
+                            | "failed"
+                            | "published"
                     )
                 }),
             "Check these connection details.",
@@ -332,6 +337,15 @@ pub(crate) fn record(tx: &Transaction, state: &State, e: &Event) -> Result<()> {
         }
         _ => return Ok(()),
     };
+    notify(tx, kind, burst, state.version, e.at)
+}
+pub(crate) fn notify(
+    tx: &Transaction,
+    kind: &str,
+    burst: &str,
+    version: u64,
+    at: i64,
+) -> Result<()> {
     for name in ["webhook", "discord"] {
         let cfg = meta(tx, name)?;
         if let Some(account) = cfg["account"].as_str()
@@ -340,10 +354,10 @@ pub(crate) fn record(tx: &Transaction, state: &State, e: &Event) -> Result<()> {
                 .is_some_and(|l| l.iter().any(|v| v == kind))
         {
             let id = hash(format!("{name}/{burst}").as_bytes());
-            let content = json!({"event":kind,"version":state.version,"at":e.at});
+            let content = json!({"event":kind,"version":version,"at":at});
             tx.execute(
                 "INSERT INTO outbox VALUES(?,?,?,?,?,'pending',?)",
-                params![id, name, account, burst, content.to_string(), e.at],
+                params![id, name, account, burst, content.to_string(), at],
             )?;
         }
     }

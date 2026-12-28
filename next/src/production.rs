@@ -64,6 +64,9 @@ pub struct Production {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Layout {
+    Clear {
+        include_pinned: bool,
+    },
     Assign {
         units: Vec<Id>,
         bed: Bed,
@@ -292,6 +295,13 @@ impl State {
         }
         let mut next = data.plates.clone();
         match change {
+            Layout::Clear { include_pinned } => {
+                for p in &mut next {
+                    p.items
+                        .retain(|i| shapes[&i.unit].done || (i.pinned && !include_pinned))
+                }
+                next.retain(|p| !p.items.is_empty());
+            }
             Layout::Assign { bed, units } => {
                 bed.validate()?;
                 require(

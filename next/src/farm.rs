@@ -87,6 +87,14 @@ pub struct Evidence {
 }
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Farm {
+    #[serde(default)]
+    pub rooms: Map<String>,
+    #[serde(default)]
+    pub service: Map<Vec<ServiceEntry>>,
+    #[serde(default)]
+    pub mapped_spools: Map<Map<Map<Id>>>,
+    #[serde(default)]
+    pub queue_records: Map<String>,
     pub printers: Map<Printer>,
     pub queue: Queue,
     pub evidence: Map<Evidence>,
@@ -96,8 +104,23 @@ pub struct Farm {
     pub undo_token: Option<Id>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ServiceEntry {
+    pub at: i64,
+    pub note: String,
+    pub next: Option<String>,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Action {
+    Location {
+        printer: Id,
+        room: String,
+    },
+    Service {
+        printer: Id,
+        note: String,
+        next: Option<String>,
+    },
     Printer {
         id: Option<Id>,
         printer: Printer,
@@ -290,6 +313,17 @@ impl State {
             }
             let part = parts.get(&u.part).ok_or("Part removed")?;
             let pin = mapping.and_then(|m| m.get(&part.role));
+            if let Some(slot) = pin
+                && let Some(spool) = self
+                    .farm
+                    .mapped_spools
+                    .get(&job.build)
+                    .and_then(|m| m.get(k))
+                    .and_then(|m| m.get(&part.role))
+                && printer.slots.get(slot).and_then(Option::as_ref) != Some(spool)
+            {
+                return Err("Loaded spool changed · review the assigned slot".into());
+            }
             let unknown = printer.slots.is_empty() || printer.slots.values().any(Option::is_none);
             let (_, spool_id) = printer
                 .slots
@@ -333,6 +367,19 @@ impl State {
         Ok(demand)
     }
 
+    pub fn candidates(&self, job: &Job) -> Map<String> {
+        self.farm
+            .printers
+            .keys()
+            .map(|k| {
+                let detail = match self.demand(job, k, &Map::new()) {
+                    Ok(_) => "Matched material, color, slot and weight".to_string(),
+                    Err(e) => e,
+                };
+                (k.clone(), detail)
+            })
+            .collect()
+    }
     pub fn suggestions(&self) -> Map<Suggestion> {
         let mut load: Map<u64> = self.farm.printers.keys().map(|k| (k.clone(), 0)).collect();
         let mut allocated = Map::new();
@@ -508,6 +555,38 @@ impl State {
             self.farm.undo_token = None
         }
         match action {
+            Location { printer, room } => {
+                self.printer(printer)?;
+                if !room.is_empty() {
+                    text(room, 100, "a printer location")?;
+                }
+                self.farm.rooms.insert(printer.clone(), room.clone());
+                Ok("Saved printer location".into())
+            }
+            Service {
+                printer,
+                note,
+                next,
+            } => {
+                let name = self.printer(printer)?.name.clone();
+                text(note, 500, "a maintenance record")?;
+                if let Some(date) = next {
+                    require(
+                        date.parse::<chrono::NaiveDate>().is_ok(),
+                        "Choose a valid next service date.",
+                    )?;
+                }
+                self.farm
+                    .service
+                    .entry(printer.clone())
+                    .or_default()
+                    .push(ServiceEntry {
+                        at,
+                        note: note.clone(),
+                        next: next.clone(),
+                    });
+                Ok(format!("Recorded maintenance on {name}"))
+            }
             Printer {
                 id: prior,
                 printer: p,
@@ -577,6 +656,15 @@ impl State {
                         "Choose a slot matching this role's material, color and spool.",
                     )?
                 }
+                let assigned = roles
+                    .iter()
+                    .filter_map(|(role, slot)| Some((role.clone(), p.slots[slot].clone()?)))
+                    .collect();
+                self.farm
+                    .mapped_spools
+                    .entry(build.clone())
+                    .or_default()
+                    .insert(printer.clone(), assigned);
                 self.farm
                     .mapping
                     .entry(build.clone())

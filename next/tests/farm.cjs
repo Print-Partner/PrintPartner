@@ -1,0 +1,106 @@
+'use strict'
+const { run, click, button, shot, state, assert } = require('./browser.cjs')
+const http = require('node:http')
+const { once } = require('node:events')
+run(async (p) => {
+  let uploads = 0,
+    operating = 'standby'
+  const server = http.createServer(async (req, res) => {
+    res.setHeader('content-type', 'application/json')
+    if (req.method === 'GET')
+      return res.end(JSON.stringify({ result: { status: { print_stats: { state: operating } } } }))
+    for await (const _ of req) {
+    }
+    uploads++
+    res.end(JSON.stringify({ item: { path: 'bench.gcode' } }))
+  })
+  server.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  const input = (k) => p.locator('dialog [name="' + k + '"]')
+  try {
+    await click(p, 'Try the example')
+    await button(p, 'Check pieces').waitFor()
+    await click(p, 'Settings')
+    await click(p, 'Enable Farm')
+    await button(p, 'Disable Farm').waitFor()
+    await click(p, 'Farm')
+    await click(p, 'Add printer')
+    await input('name').fill('Orchid simulator')
+    await input('model').fill('Workshop 250')
+    await input('driver').selectOption('moonraker')
+    await click(p, 'Save printer')
+    await click(p, 'Connection')
+    await input('endpoint').fill('http://127.0.0.1:' + server.address().port)
+    await click(p, 'Save and enable')
+    await click(p, 'Refresh')
+    await p.getByText('standby', { exact: true }).waitFor()
+    const read = async () => (await p.context().request.get(new URL('/api/farm', p.url()).href)).json()
+    const [printer, before] = Object.entries((await read()).devices)[0]
+    const beforeVersion = (await state(p)).version
+    await click(p, 'Confirm clear bed')
+    await button(p, 'Mark occupied').waitFor()
+    assert.equal((await read()).devices[printer].status.clear, true)
+    const old = await p.context().request.post(new URL('/api/bed/' + printer, p.url()).href, {
+      headers: { 'x-print-partner': '1' },
+      data: { observed: before.status.observed, clear: false },
+    })
+    assert.equal(old.status(), 409)
+    operating = 'printing'
+    await click(p, 'Refresh')
+    await p.getByText('printing', { exact: true }).waitFor()
+    assert.equal(await button(p, 'Mark occupied').count(), 0)
+    operating = 'standby'
+    await click(p, 'Refresh')
+    await button(p, 'Confirm clear bed').waitFor()
+    assert.equal((await read()).devices[printer].status.clear, false)
+    assert.equal((await state(p)).version, beforeVersion)
+    assert.equal(uploads, 0)
+    await click(p, 'Builds')
+    await click(p, 'Kestrel CoreXY')
+    await click(p, 'Production')
+    await click(p, 'Add to queue')
+    await input('file').setInputFiles({
+      name: 'bench.gcode',
+      mimeType: 'text/plain',
+      buffer: Buffer.from(
+        '; printing object Motor mount id:0 copy 0\n; printing object belt tensioner id:1 copy 0\n; total filament used [g] = 17.2\n'
+      ),
+    })
+    await p.getByText(/1 linked/).waitFor()
+    await p.locator('dialog button[type=submit]').click()
+    await button(p, 'Send now').waitFor()
+    await click(p, 'Farm')
+    await click(p, 'Reflow')
+    await button(p, 'Keep the plan').waitFor()
+    assert.equal(await p.evaluate(() => document.activeElement.textContent), 'Keep the plan')
+    await click(p, 'Keep the plan')
+    await click(p, 'Send now')
+    await p.getByText('Upload this file?', { exact: true }).waitFor()
+    await shot(p, 'confirm')
+    await click(p, 'Cancel')
+    assert.equal(uploads, 0)
+    await click(p, 'Send now')
+    await p.getByLabel('I checked this printer and file').check()
+    await click(p, 'Upload only')
+    await button(p, 'Record outcome').waitFor()
+    assert.equal(uploads, 1)
+    await click(p, 'Record outcome')
+    await click(p, 'Record')
+    await button(p, 'Inspect').waitFor()
+    await shot(p, 'farm')
+    const b = Object.values((await state(p)).builds)[0]
+    assert.equal(b.pieces.filter((u) => u.mark === 'verified' || u.mark === 'fitted').length, 8)
+    await click(p, 'Inspect')
+    await click(p, 'Review pieces')
+    await click(p, 'Rest good')
+    await click(p, 'Save inspection')
+    await p.getByText('9 of 24 verified').waitFor()
+    assert.equal(uploads, 1)
+    console.log(
+      'PASS default upload-only, no dispatch from preview, Reflow or cancel, single simulated send and separate physical credit'
+    )
+  } finally {
+    server.closeAllConnections()
+    server.close()
+  }
+})

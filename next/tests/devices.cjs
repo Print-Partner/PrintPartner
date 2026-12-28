@@ -1,0 +1,152 @@
+'use strict'
+const http = require('node:http'),
+  { once } = require('node:events')
+const { run, state, click, button, assert } = require('./browser.cjs')
+run(async (p, { restart }) => {
+  await click(p, 'Try the example')
+  await button(p, 'Check pieces').waitFor()
+  const build = Object.keys((await state(p)).builds)[0]
+  const model = (await state(p)).builds[build].pieces[0]
+  const code = Buffer.from(
+    '; printing object Gantry corner__' +
+      model.id +
+      ' id:0 copy 0\n; total filament used [g] = 23.4\n; synthetic metadata only\n'
+  )
+  let uploads = [],
+    probes = 0
+  const printer = http.createServer(async (req, res) => {
+    const parts = []
+    for await (const chunk of req) parts.push(chunk)
+    const data = Buffer.concat(parts)
+    res.setHeader('content-type', 'application/json')
+    if (req.method === 'GET') {
+      probes++
+      res.end(
+        JSON.stringify({
+          result: { status: { print_stats: { state: 'standby' }, display_status: { progress: 0 } } },
+          printer: { state: 'IDLE' },
+        })
+      )
+    } else {
+      uploads.push({ path: req.url, method: req.method, data, start: req.headers['print-after-upload'] })
+      if (uploads.length === 1) req.socket.destroy()
+      else if (uploads.length === 2) res.end(JSON.stringify({ item: { path: 'model.gcode' } }))
+      else res.end('{}')
+    }
+  })
+  printer.listen(0, '127.0.0.1')
+  await once(printer, 'listening')
+  const endpoint = 'http://127.0.0.1:' + printer.address().port
+  async function request(path, data, status = 200) {
+    const opt = { headers: { 'x-print-partner': '1' } }
+    if (data instanceof Buffer || data?.file) opt.multipart = data
+    else if (data) opt.data = data
+    const r = await p.request.fetch(new URL('/api/' + path, p.url()).href, {
+      ...opt,
+      method: data ? 'POST' : 'GET',
+    })
+    assert.equal(r.status(), status, 'Expected ' + status + ' for ' + path + ' received ' + r.status())
+    return r.json()
+  }
+  const base = async () => (await state(p)).version
+  const command = async (command, status) =>
+    request('command', { command, base: await base(), request: crypto.randomUUID() }, status)
+  const farm = async (action, status) => command({ op: 'farm', action }, status)
+  async function add(name, driver, nozzle = 0.4) {
+    const r = await farm({
+      kind: 'printer',
+      printer: { name, model: 'Mock', driver, nozzle, width: 200, depth: 200, height: 200 },
+    })
+    await request('connect/' + r.id, { enabled: true, endpoint })
+    return r.id
+  }
+  async function queue(printer, start) {
+    const meta = { base: await base(), request: crypto.randomUUID(), printer, build, minutes: 37, start }
+    const file = { name: 'model.gcode', mimeType: 'text/plain', buffer: code }
+    const { report } = await request('toolpath/preview', { file, meta: JSON.stringify(meta) })
+    assert.deepEqual(report.units, [model.id])
+    assert.equal(report.grams, 23.4)
+    meta.binding = report.binding
+    await request(
+      'toolpath/stage',
+      { file: { ...file, buffer: Buffer.from('; changed') }, meta: JSON.stringify(meta) },
+      409
+    )
+    const rec = await request('toolpath/stage', { file, meta: JSON.stringify(meta) })
+    return rec.id
+  }
+  const send = async (job, target, start = false, status = 200) => {
+    const { devices } = await request('farm')
+    return request(
+      'dispatch',
+      { base: await base(), job, binding: devices[target].binding, confirm: true, start },
+      status
+    )
+  }
+  try {
+    await command({ op: 'settings', settings: { integrations: ['farm'] } })
+    const m = await add('Moon', 'moonraker'),
+      prusa = await add('Prusa', 'prusa_link'),
+      other = await add('Mismatch', 'moonraker', 0.6)
+    const id = await queue(m, false)
+    assert.equal(uploads.length, 0)
+    await farm({ kind: 'move', jobs: [id], printer: other }, 409)
+    let r = await farm({ kind: 'move', jobs: [id], printer: prusa })
+    assert.equal((await state(p)).farm.queue.jobs[id].printer, prusa)
+    await farm({ kind: 'undo_queue', receipt: r.id })
+    await request('connect/' + m, { enabled: false })
+    await send(id, m, false, 409)
+    assert.equal(uploads.length, 0)
+    await request('connect/' + m, { enabled: true, endpoint })
+    await send(id, m)
+    assert.equal(uploads.length, 1)
+    assert.ok(uploads[0].data.includes(code))
+    assert.equal(uploads[0].path, '/server/files/upload')
+    assert.ok(!uploads[0].data.includes(Buffer.from('\r\ntrue\r\n')))
+    const job = (await state(p)).farm.queue.jobs[id]
+    assert.equal(job.phase, 'unknown')
+    await send(id, m, false, 409)
+    p = await restart()
+    await button(p, 'Check pieces').waitFor()
+    assert.equal((await state(p)).farm.queue.jobs[id].phase, 'unknown')
+    await send(id, m, false, 409)
+    await request('reconcile', { base: await base(), job: id, attempt: 'other', sent: true }, 409)
+    assert.equal(uploads.length, 1)
+    await request('reconcile', { base: await base(), job: id, attempt: job.attempt, sent: false })
+    assert.equal(uploads.length, 1)
+    const next = await farm({ kind: 'requeue', job: id })
+    await send(next.id, m)
+    assert.equal(uploads.length, 2)
+    await send(next.id, m, false, 409)
+    const started = await queue(prusa, true)
+    await send(started, prusa, false, 409)
+    await send(started, prusa, true)
+    assert.equal(uploads.length, 3)
+    const last = uploads[2]
+    assert.equal(last.method, 'PUT')
+    assert.equal(last.path, '/api/v1/files/usb/model.gcode')
+    assert.deepEqual(last.data, code)
+    assert.equal(last.start, '?1')
+    const evidence = await farm({ kind: 'finish', job: started, failed: false })
+    assert.equal((await state(p)).builds[build].pieces[0].mark, 'open')
+    const inspect = await command({
+      op: 'check',
+      build,
+      change: { kind: 'inspect', good: [model.id], retry: [], evidence: evidence.id },
+    })
+    assert.equal((await state(p)).builds[build].pieces[0].mark, 'verified')
+    await command({ op: 'check', build, change: { kind: 'undo', burst: inspect.id } })
+    assert.equal((await state(p)).farm.evidence[evidence.id].verified, null)
+    assert.equal((await state(p)).builds[build].pieces[0].mark, 'open')
+    assert.equal(uploads.length, 3)
+    console.log(
+      'PASS simulated Moonraker drop, repeat and restart blocked, explicit reconciliation, successful upload-only, Prusa single start, evidence and undo. Uploads ' +
+        uploads.length +
+        ', status reads ' +
+        probes
+    )
+  } finally {
+    printer.closeAllConnections()
+    printer.close()
+  }
+})

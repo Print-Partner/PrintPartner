@@ -1,0 +1,21 @@
+#!/bin/bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+export PP_BINARY=${PP_BINARY:-"${CARGO_TARGET_DIR:-target}/release/printpartner-next"}
+export PP_SLICER_BINARY=${PP_SLICER_BINARY:-"${CARGO_TARGET_DIR:-target}/release/pp-slicer"}
+test -x "$PP_BINARY"
+if [[ -n ${PP_EVIDENCE:-} ]]; then mkdir -p "$PP_EVIDENCE"; fi
+for scenario in browser planning brief revisions restore making presets devices farm services matches assistant desktop screens connectivity; do
+    echo "Running $scenario"
+    node "tests/$scenario.cjs"
+done
+if [[ -n ${PP_CAD_PREFIX:-} ]]; then
+    PP_NEXT_CAD="$PP_CAD_PREFIX" node tests/cad.cjs
+else
+    echo 'SKIP STEP meshing. Set PP_CAD_PREFIX to an Open CASCADE prefix.'
+fi
+if [[ -n ${PP_PRUSA:-} ]]; then
+    PP_TEST_ADAPTER=1 node tests/slicing.cjs
+else
+    echo 'SKIP slicing. Set PP_PRUSA to a PrusaSlicer executable.'
+fi

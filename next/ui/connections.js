@@ -239,6 +239,7 @@ pages.farm = () => {
       owner()
         ? (active.some(([, j]) => j.phase === 'queued') ? btn('sendReady', 'Send ready') : '') +
             btn('recordPrint new', 'Outside print') +
+            btn('findPrinter', 'Find printers', 'outline', 'search') +
             btn('printer new', 'Add printer', 'primary', 'plus')
         : '',
       serviceOn('farm') ? 'Communication available' : 'Manual mode'
@@ -264,21 +265,33 @@ pages.farm = () => {
   </div></div></div>`
   )
 }
-function printerEditor(id) {
-  const p = S.farm.printers[id]
+function printerEditor(id, setup) {
+  const prior = S.farm.printers[id]
+  const p = prior || setup?.profile
   modal(
-    p ? 'Edit printer' : 'New printer',
-    field('name', 'Name', p?.name, 'text', 'required') +
-      field('model', 'Machine profile', p?.model, 'text', 'required') +
-      select('driver', 'Connection type', entries(driverLabel), p?.driver || 'manual', p ? 'disabled' : '') +
-      `<div class="fields">${['width', 'depth', 'height', 'nozzle'].map((k) => field(k, nice(k) + ' (mm)', p?.[k] ?? (k === 'nozzle' ? 0.4 : 250), 'number', 'required step="any"')).join('')}</div>
+    prior ? 'Edit printer' : setup ? 'Review printer' : 'New printer',
+    (setup
+      ? `<div class="small"><strong>${esc(driverLabel[p.driver])}</strong> · ${esc(setup.endpoint)}<p>Confirm the model, usable bed size and nozzle. Saving this profile leaves communication off. Choose how to save the address next.</p></div>`
+      : '') +
+      field('name', 'Name', p?.name, 'text', 'required maxlength="96"') +
+      field('model', 'Machine profile', p?.model, 'text', 'required maxlength="96"') +
+      (setup
+        ? ''
+        : select(
+            'driver',
+            'Connection type',
+            entries(driverLabel),
+            p?.driver || 'manual',
+            prior ? 'disabled' : ''
+          )) +
+      `<div class="fields">${['width', 'depth', 'height', 'nozzle'].map((k) => field(k, nice(k) + ' (mm)', p?.[k] ?? (k === 'nozzle' ? 0.4 : setup ? '' : 250), 'number', k === 'nozzle' ? 'required step="any" min="0.05" max="5"' : 'required min="10" max="5000"')).join('')}</div>
     ${tick('maintenance', 'In maintenance', p?.maintenance) + tick('offline', 'Unavailable for routing', p?.offline) + area('notes', 'Service notes', p?.notes)}
-    <p>Adding a printer saves a profile. Network access requires separate setup.</p>`,
+    ${!setup && !prior ? '<p>Adding a printer saves a profile. Network access requires separate setup.</p>' : ''}`,
     'Save printer',
-    (d) =>
-      farmAction({
+    async (d) => {
+      const receipt = await farmAction({
         kind: 'printer',
-        id: p ? id : null,
+        id: prior ? id : null,
         printer: {
           ...p,
           ...d,
@@ -290,6 +303,8 @@ function printerEditor(id) {
           offline: !!d.offline,
         },
       })
+      if (setup) await openConnection(receipt.id, setup.endpoint)
+    }
   )
 }
 
@@ -509,7 +524,7 @@ function connectionSettings() {
   )
 }
 Object.assign(actions, {
-  printer: printerEditor,
+  printer: (id) => printerEditor(id),
   stage,
   dispatch,
   reflow,
@@ -519,100 +534,7 @@ Object.assign(actions, {
     if (!active.delete(name)) active.add(name)
     return commit({ op: 'settings', settings: { ...S.settings, integrations: [...active] } })
   },
-  connect: async (id) => {
-    if (!serviceOn('farm')) {
-      modal('Communication is off', btn('go settings', 'Open Settings'))
-      return
-    }
-    const p = S.farm.printers[id]
-    const saved = await api('connect/' + id)
-    const discover = ['moonraker', 'prusa_link', 'bambu'].includes(p.driver)
-    const bambu = p.driver === 'bambu'
-    modal(
-      'Connect ' + p.name,
-      (discover
-        ? `<div class="printerSearch">
-          <div class="row"><label class="field">Local hostname${bambu ? '' : ' (optional)'}<input id="printerHost" maxlength="63" autocomplete="off" spellcheck="false" placeholder="e.g. studio-printer"></label>
-          <button type="button" class="outline" id="findPrinters">${icon('search')}${bambu ? 'Look up name' : 'Find printers'}</button></div>
-          <div id="foundPrinters" role="status" class="small">${bambu ? 'Enter a short name to look up its local IP address.' : p.driver === 'prusa_link' ? 'Leave blank to check Prusa factory names and local announcements.' : 'Leave blank for announcements or enter a name to check local DNS.'}</div></div>`
-        : '') +
-        `<div class="row printerAddress">${field(
-          'endpoint',
-          'Local address including protocol and port',
-          saved.endpoint,
-          'url',
-          'required placeholder="' +
-            (bambu
-              ? 'https://192.168.1.10:8883'
-              : 'http://192.168.1.10' + (p.driver === 'moonraker' ? ':7125' : '')) +
-            '"'
-        )}${discover && !bambu ? '<button type="button" class="outline" id="checkAddress">Check address</button>' : ''}</div>` +
-        (p.driver === 'prusa_link'
-          ? field('user', 'Digest username (leave blank for API key)', saved.user)
-          : '') +
-        (p.driver === 'home_assistant'
-          ? field(
-              'serial',
-              'Printer entity ID',
-              saved.serial,
-              'text',
-              'required placeholder="sensor.printer_state"'
-            )
-          : '') +
-        (p.driver === 'bambu'
-          ? field('serial', 'Serial', saved.serial, 'text', 'required') +
-            area('certificate', 'Trusted LAN CA certificate (PEM)', saved.certificate, 'required')
-          : '') +
-        field(
-          'secret',
-          p.driver === 'bambu'
-            ? 'LAN access code'
-            : p.driver === 'home_assistant'
-              ? 'Long-lived access token'
-              : 'API key or password',
-          '',
-          'password',
-          'autocomplete="off"'
-        ) +
-        '<p>Use only a trusted local network. HTTP transmits data without encryption. Saved credentials stay on this host. A blank key keeps the previous key at the same address.</p>' +
-        btn('disablePrinter ' + id, 'Disable communication', 'danger'),
-      'Save and enable',
-      async (d) => {
-        await api('connect/' + id, { ...d, enabled: true })
-        closeModal()
-        await refreshFarm()
-        notice('Communication enabled.')
-      }
-    )
-    if (discover) {
-      const input = $('#printerHost')
-      const box = $('#foundPrinters')
-      const find = $('#findPrinters')
-      const check = $('#checkAddress')
-      let pending
-      const reset = () => {
-        pending?.abort()
-        box.replaceChildren()
-        $('dialog #error').replaceChildren()
-      }
-      const lookup = (kind) => {
-        reset()
-        pending = new AbortController()
-        printerLookup(id, kind, pending.signal).catch(fail)
-      }
-      find.onclick = () => lookup('nearby')
-      if (check) check.onclick = () => lookup('identify')
-      dialog.addEventListener('close', () => pending?.abort(), { once: true })
-      input.oninput = reset
-      $('dialog [name=endpoint]').oninput = reset
-      input.onkeydown = (e) => {
-        if (e.key === 'Enter') {
-          e.preventDefault()
-          if (!e.repeat) find.click()
-        }
-      }
-    }
-  },
+  connect: (id) => openConnection(id),
   disablePrinter: async (id) => {
     await api('connect/' + id, { enabled: false })
     closeModal()
@@ -1122,57 +1044,4 @@ actions.camera = async (id) => {
   const img = $('dialog img.frame')
   img.onload = img.onerror = () => URL.revokeObjectURL(url)
   img.src = url
-}
-
-async function printerLookup(id, kind, signal) {
-  const box = $('#foundPrinters')
-  const input = $('#printerHost').value.trim()
-  const searching = kind === 'nearby'
-  box.textContent = searching
-    ? input
-      ? 'Looking up the local hostname…'
-      : 'Finding printers on the local network…'
-    : 'Checking the address without credentials…'
-  let reply
-  try {
-    reply = await api(
-      kind + '/' + id,
-      searching ? { hostname: input } : { endpoint: $('dialog [name=endpoint]').value },
-      false,
-      signal
-    )
-  } catch (err) {
-    if ((signal.aborted || !box.isConnected) && err.status !== 401) return
-    box.replaceChildren()
-    throw err
-  }
-  if (signal.aborted || !box.isConnected) return
-  if (!searching) {
-    box.textContent = reply.login_required
-      ? 'This address answered and requires a login. Confirm the printer before entering credentials.'
-      : 'Status received · ' + reply.endpoint + ' · ' + reply.state + '. No settings changed.'
-    return
-  }
-  const { candidates, warnings } = reply
-  box.innerHTML =
-    warnings.map((w) => `<p class="warn">${esc(w)}</p>`).join('') +
-    (candidates.length
-      ? '<p>Confirm the address before saving. DNS may list offline printers.</p>' +
-        candidates
-          .map(
-            (
-              c
-            ) => `<div class="row entry"><div class="grow"><strong>${esc(c.label)}</strong><p>${esc(c.endpoint)}</p></div>
-        ${badge(c.dns ? (c.mdns ? 'DNS + mDNS' : 'Local DNS') : 'mDNS')}
-        ${c.known ? badge('Already added · ' + c.known) : btn('chooseAddress ' + c.endpoint, 'Use address', 'outline')}</div>`
-          )
-          .join('')
-      : '<p>No matching printers found. Enter the local address below.</p>')
-}
-actions.chooseAddress = (endpoint) => {
-  const address = $('dialog [name=endpoint]')
-  if (address.value !== endpoint) $('dialog [name=secret]').value = ''
-  address.value = endpoint
-  $('#foundPrinters').textContent = 'Address selected. Choose Save and enable to connect.'
-  address.focus()
 }

@@ -127,6 +127,8 @@ pub fn router(host: Host) -> Router {
                     "\n",
                     include_str!("../ui/connections.js"),
                     "\n",
+                    include_str!("../ui/printer-setup.js"),
+                    "\n",
                     include_str!("../ui/workshop.js"),
                     "\n",
                     include_str!("../ui/recognition.js"),
@@ -225,8 +227,17 @@ pub fn router(host: Host) -> Router {
         .route("/api/targets/{job}", get(crate::devices::targets))
         .route("/api/farm", get(crate::devices::info))
         .route("/api/observations/{id}", post(crate::recognition::review))
+        .route("/api/printer-address", post(crate::devices::review_address))
         .route("/api/nearby/{printer}", post(crate::devices::nearby))
+        .route(
+            "/api/nearby/by-driver/{driver}",
+            post(crate::devices::nearby),
+        )
         .route("/api/identify/{printer}", post(crate::devices::identify))
+        .route(
+            "/api/identify/by-driver/{driver}",
+            post(crate::devices::identify),
+        )
         .route(
             "/api/connect/{printer}",
             get(crate::devices::connection_info).post(crate::devices::configure),

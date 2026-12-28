@@ -70,16 +70,27 @@ async fn access_local_only_and_private() {
         .await
         .unwrap();
     assert_eq!(state["state"]["version"], 0);
-    assert_eq!(
-        post("nearby/test")
-            .header("cookie", &tablet)
-            .json(&json!({"hostname": "studio"}))
-            .send()
-            .await
-            .unwrap()
-            .status(),
-        403
-    );
+    for (path, input) in [
+        ("nearby/test", json!({"hostname":"studio"})),
+        ("nearby/by-driver/prusa_link", json!({"hostname":"studio"})),
+        ("printer-address", json!({"endpoint":"http://127.0.0.1"})),
+        (
+            "identify/by-driver/prusa_link",
+            json!({"endpoint":"http://127.0.0.1"}),
+        ),
+    ] {
+        assert_eq!(
+            post(path)
+                .header("cookie", &tablet)
+                .json(&input)
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            403,
+            "{path}"
+        );
+    }
     let edit =
         json!({"request":"create","base":0,"command":{"op":"create","plan":{"name":"test build"}}});
     assert_eq!(

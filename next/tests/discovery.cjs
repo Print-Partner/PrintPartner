@@ -2,24 +2,18 @@
 const { run, click, button, state, assert } = require('./browser.cjs')
 const { once } = require('node:events')
 const http = require('node:http')
-const dgram = require('node:dgram')
+const printerDns = require('./printer-dns.cjs')
 const fs = require('node:fs')
 const path = require('node:path')
 
 run(async (p, { restart, root }) => {
   let releaseDns, releaseStatus
-  const dns = dgram.createSocket('udp4')
   const names = [],
     reads = []
-  dns.on('message', (query, peer) => {
-    const name = query.toString('ascii', 13, 13 + query[12]).toLowerCase()
-    names.push(name)
-    // Echo the original question, including any mixed-case resolver challenge.
-    const end = 12 + 1 + query[12] + 1 + 4
-    assert.equal(query.readUInt16BE(end - 4), 1)
-    const reply = Buffer.from(query.subarray(0, end))
-    const addresses =
-      name === 'studio'
+  const dns = printerDns(
+    (name) => {
+      names.push(name)
+      return name === 'studio'
         ? [
             [192, 168, 4, 21],
             [192, 168, 4, 30],
@@ -27,21 +21,18 @@ run(async (p, { restart, root }) => {
             [127, 0, 0, 1],
           ]
         : []
-    reply.writeUInt16BE(addresses.length ? 0x8180 : 0x8183, 2)
-    reply.writeUInt16BE(addresses.length, 6)
-    reply.writeUInt32BE(0, 8)
-    const answers = addresses.map((ip) => Buffer.from([0xc0, 0x0c, 0, 1, 0, 1, 0, 0, 0, 30, 0, 4, ...ip]))
-    const send = () => dns.send(Buffer.concat([reply, ...answers]), peer.port, peer.address)
-    if (name === 'slow') releaseDns = send
-    else send()
-  })
+    },
+    (name, send) => {
+      if (name === 'slow') releaseDns = send
+      else send()
+    }
+  )
   const httpServer = http.createServer((req, res) => {
     reads.push([req.method, req.url, Boolean(req.headers.authorization || req.headers['x-api-key'])])
     const answer = () => res.writeHead(401).end()
     if (reads.length === 1) releaseStatus = answer
     else answer()
   })
-  dns.bind(0, '127.0.0.1')
   httpServer.listen(0, '127.0.0.1')
   await Promise.all([once(httpServer, 'listening'), once(dns, 'listening')])
   try {
@@ -88,7 +79,7 @@ run(async (p, { restart, root }) => {
     const slowSearch = async () => {
       const pending = nextDns()
       await host.fill('slow')
-      await click(p, 'Find printers')
+      await click(p.getByRole('dialog'), 'Find printers')
       await pending
     }
     await slowSearch()
@@ -121,7 +112,7 @@ run(async (p, { restart, root }) => {
     assert.deepEqual(await state(p), before)
     assert.deepEqual(reads, [])
     await host.fill('missing')
-    await click(p, 'Find printers')
+    await click(p.getByRole('dialog'), 'Find printers')
     await results.getByText(/No matching printers/).waitFor()
     assert.equal(await address.inputValue(), 'http://192.168.4.21')
     await address.fill('http://127.0.0.1:' + httpServer.address().port)
@@ -148,6 +139,7 @@ run(async (p, { restart, root }) => {
         label: 'studio',
         endpoint,
         dns: true,
+        dns_name: 'studio',
         mdns: false,
         known: null,
       })

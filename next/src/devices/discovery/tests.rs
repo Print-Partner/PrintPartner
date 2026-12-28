@@ -35,6 +35,33 @@ fn private_addresses_merge_by_origin_with_a_single_limit() {
 }
 
 #[test]
+fn merged_results_keep_the_service_label_separate_from_the_model_hint() {
+    let kind = "_prusalink._tcp.local.";
+    let info = mdns_sd::ServiceInfo::new(
+        kind,
+        "Blue bench",
+        "bench.local.",
+        "192.168.4.27,203.0.113.90",
+        80,
+        None,
+    )
+    .unwrap()
+    .as_resolved_service();
+    let mut list = Candidates::default();
+    list.announcement(kind, &info);
+    let local = Ipv4Addr::new(192, 168, 4, 27);
+    list.add(local, 80, "prusa-core-one", true);
+    assert_eq!(list.0.len(), 1);
+    let endpoint = "http://192.168.4.27";
+    let merged = &list.0[endpoint];
+    assert_eq!(merged.label, "Blue bench");
+    assert_eq!(merged.dns_name.as_deref(), Some("prusa-core-one"));
+    assert!(merged.mdns && merged.dns);
+    list.add(local, 80, "prusa-xl", true);
+    assert!(list.0[endpoint].dns_name.is_none());
+}
+
+#[test]
 fn only_short_names_and_local_resolvers() {
     for name in [
         "printer.example",

@@ -51,6 +51,7 @@ pub fn local_url(endpoint: &str) -> Result<Url> {
     require(
         local
             && matches!(url.scheme(), "http" | "https")
+            && url.port() != Some(0)
             && url.username().is_empty()
             && url.password().is_none()
             && url.query().is_none()
@@ -145,9 +146,15 @@ pub async fn configure(
     let db = host.store()?;
     let state = db.read();
     let p = state.printer(&k)?;
+    let address_only = !c.enabled
+        && !c.endpoint.is_empty()
+        && c.user.is_empty()
+        && c.secret.is_empty()
+        && c.serial.is_empty()
+        && c.certificate.is_empty();
     let old = match get(&db, &k) {
         Ok(value) => value,
-        Err(_) if !c.enabled || !c.secret.is_empty() => Connection::default(),
+        Err(_) if (!c.enabled && !address_only) || !c.secret.is_empty() => Connection::default(),
         Err(e) => return Err(e),
     };
     if c.endpoint.is_empty() && !c.enabled {
@@ -168,7 +175,14 @@ pub async fn configure(
                 && c.certificate.len() <= 32768,
             "Check driver and connection details.",
         )?;
-        if p.driver == Driver::Bambu {
+        if address_only {
+            enabled(&db)?;
+            ensure(
+                old.endpoint.is_empty(),
+                "The connection changed. Reopen it before saving.",
+            )?;
+        }
+        if p.driver == Driver::Bambu && !address_only {
             key(&c.serial)?;
             require(
                 valid_ca(&c.certificate),
@@ -179,6 +193,9 @@ pub async fn configure(
         }
         if c.endpoint == old.endpoint && c.secret.is_empty() {
             c.secret = old.secret
+        }
+        if p.driver == Driver::Bambu && c.enabled {
+            require(!c.secret.is_empty(), "Enter the LAN access code.")?;
         }
         if p.driver == Driver::HomeAssistant {
             key(&c.serial)?;
@@ -947,41 +964,31 @@ pub async fn inspections(
     Ok(Json(json!({"confirmed":q.prints.len()})))
 }
 
-// Local service announcements and a single user-supplied status address are
-// independent. Neither changes a printer record or tests a send endpoint.
+// Never send credentials during discovery or address checks. Check the
+// current owner and Farm permission again after the network wait.
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Known {
-    endpoint: String,
+pub struct Lookup {
+    printer: Option<Id>,
+    driver: Option<Driver>,
 }
-pub async fn identify(
-    App(host): App<Host>,
-    h: HeaderMap,
-    Path(id): Path<Id>,
-    Json(q): Json<Known>,
-) -> Result<Json<Value>> {
-    host.owner(&h)?;
-    let p = {
-        let db = host.store()?;
-        enabled(&db)?;
-        db.read().printer(&id)?.clone()
-    };
-    require(
-        matches!(p.driver, Driver::Moonraker | Driver::PrusaLink),
-        "Choose a supported status profile.",
-    )?;
-    let c = Connection {
-        endpoint: local_url(&q.endpoint)?.origin().ascii_serialization(),
-        ..Default::default()
-    };
-    match read_status(&p, &c).await {
-        Ok(status) => Ok(Json(json!({"state":status["state"],"endpoint":c.endpoint}))),
-        Err(Error::Provider(e)) if e.status() == Some(reqwest::StatusCode::UNAUTHORIZED) => {
-            Ok(Json(json!({"login_required":true,"endpoint":c.endpoint})))
+
+impl Lookup {
+    fn driver(&self, db: &Store, headers: &HeaderMap) -> Result<Driver> {
+        if db.device(headers)?.access != crate::auth::Access::Owner {
+            return Err(Error::Forbidden);
         }
-        Err(error) => Err(error),
+        enabled(db)?;
+        match (&self.printer, self.driver) {
+            (Some(id), None) => Ok(db.read().printer(id)?.driver),
+            (None, Some(driver)) => Ok(driver),
+            _ => Err(Error::Invalid(
+                "Choose a printer or connection type.".into(),
+            )),
+        }
     }
 }
 
+mod probe;
+pub use probe::{identify, review_address};
 mod discovery;
 pub use discovery::{PrinterDns, nearby};

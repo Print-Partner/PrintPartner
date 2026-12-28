@@ -62,11 +62,15 @@ The [historical daily loop](https://github.com/Print-Partner/PrintPartner/blob/2
 
 ## What the evidence covers
 
+Next 0.3.2 on x86-64 Linux passed 44 Rust tests and 38 optimized browser and integration checks with no skips. [First-run setup](../tests/setup.cjs) starts in an empty Farm. It checks cancellation, editable geometry, a connection saved with polling off, restart and credential-free status requests against local simulators. The six suggested bed sizes matched PrusaSlicer's Prusa Research profiles (2.4.14). An unknown model left the bed dimensions blank.
+
+On the workshop LAN, a new Farm found the CORE One and XL names through local DNS. Reviewing the CORE One and canceling left the workshop unchanged. The app made no device status request. [Printer discovery](discovery.md) explains what the results mean. Disposable upgrades from 0.1.0, 0.2.1 and 0.3.1 preserved the example workshop. The Linux tray and replacement of a 0.3.1 container with its volume intact also passed. The database remains at schema 3.
+
+### Earlier verification
+
 Next 0.3.1 on x86-64 Linux passed 43 Rust tests and 37 optimized browser and integration checks. On the workshop LAN, the [discovery screen](discovery.md) returned both a CORE One and an XL from local DNS with no mDNS replies. Choosing a result left the saved connection and queue unchanged. The [simulated DNS server](../src/devices/discovery/tests.rs) also checked missing names and a timed-out lookup. An authenticated printer connection and real printer operation remain untested.
 
 The tray and upgrades from 0.1.0, 0.2.1 and 0.3.0 passed in disposable workshops. The 0.3.1 container replaced the 0.3.0 container with the private volume preserved. Both 0.3 builds use schema 3.
-
-### Earlier verification
 
 Next 0.3.0 on x86-64 Linux passed formatting, Clippy with warnings denied and 41 Rust tests. The optimized browser and integration run logged 36 passing checks with no skips. It covered [production](production.md) at 390 and 1,440 pixels, the existing screen matrix, simulated printer connections, two desktop slicer stand-ins, real PrusaSlicer output and Open CASCADE. Separate checks covered the Linux tray and replacement of a 0.2.1 container with its workshop volume intact. Disposable upgrades from 0.1.0, 0.2.0 and 0.2.1 preserved copy IDs, source files, history and plates. Keep a separate backup for rollback to an older schema.
 

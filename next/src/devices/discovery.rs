@@ -1,5 +1,5 @@
 //! Discovery suggests numeric addresses. No HTTP or printer connection is opened here.
-use super::{Driver, Host, Id, Map, enabled, get};
+use super::{Driver, Host, Lookup, Map, get};
 use crate::error::{Error, Result, ensure, require};
 use axum::{
     Json,
@@ -161,6 +161,7 @@ struct Candidate {
     endpoint: String,
     label: String,
     dns: bool,
+    dns_name: Option<String>,
     mdns: bool,
     known: Option<String>,
 }
@@ -169,6 +170,16 @@ struct Candidate {
 struct Candidates(Map<Candidate>);
 
 impl Candidates {
+    fn announcement(&mut self, kind: &str, info: &mdns_sd::ResolvedService) {
+        let label = info
+            .get_fullname()
+            .trim_end_matches(kind)
+            .trim_end_matches('.');
+        for ip in info.get_addresses_v4() {
+            self.add(ip, info.get_port(), label, false);
+        }
+    }
+
     fn add(&mut self, ip: Ipv4Addr, port: u16, name: &str, dns: bool) {
         if !ip.is_private() || port == 0 {
             return;
@@ -179,8 +190,18 @@ impl Candidates {
             _ => format!("http://{ip}:{port}"),
         };
         if let Some(row) = self.0.get_mut(&endpoint) {
-            row.dns |= dns;
-            row.mdns |= !dns;
+            if dns {
+                // A service label may differ from its factory DNS name. With
+                // conflicting names there is no reliable model suggestion.
+                if !row.dns {
+                    row.dns_name = Some(name.to_owned());
+                } else if row.dns_name.as_deref() != Some(name) {
+                    row.dns_name = None;
+                }
+                row.dns = true;
+            } else {
+                row.mdns = true;
+            }
         } else if self.0.len() < LIMIT {
             let label = name.chars().filter(|c| !c.is_control()).take(96).collect();
             self.0.insert(
@@ -189,6 +210,7 @@ impl Candidates {
                     endpoint,
                     label,
                     dns,
+                    dns_name: dns.then(|| name.to_owned()),
                     mdns: !dns,
                     known: None,
                 },
@@ -226,13 +248,7 @@ async fn announcements(kind: &'static str, end: Instant) -> Result<Candidates> {
             Err(_) => break,
             Ok(Err(_)) => return Err(problem()),
             Ok(Ok(ServiceEvent::ServiceResolved(info))) => {
-                let label = info
-                    .get_fullname()
-                    .trim_end_matches(kind)
-                    .trim_end_matches('.');
-                for ip in info.get_addresses_v4() {
-                    found.add(ip, info.get_port(), label, false);
-                }
+                found.announcement(kind, &info);
             }
             _ => {}
         }
@@ -295,6 +311,7 @@ async fn local_dns(server: Option<PrinterDns>, names: Vec<&str>, end: Instant) -
 
 #[derive(Serialize)]
 pub struct Results {
+    driver: Driver,
     candidates: Vec<Candidate>,
     warnings: Vec<&'static str>,
 }
@@ -302,15 +319,10 @@ pub struct Results {
 pub async fn nearby(
     App(host): App<Host>,
     h: HeaderMap,
-    Path(id): Path<Id>,
+    Path(target): Path<Lookup>,
     Json(search): Json<Search>,
 ) -> Result<Json<Results>> {
-    host.owner(&h)?;
-    let driver = {
-        let db = host.store()?;
-        enabled(&db)?;
-        db.read().printer(&id)?.driver
-    };
+    let driver = target.driver(&*host.store()?, &h)?;
     let name = search.hostname.trim().to_ascii_lowercase();
     let query = Query::new(driver, &name)?;
     let end = Instant::now() + Duration::from_secs(4);
@@ -331,14 +343,12 @@ pub async fn nearby(
     for (label, ip) in dns.records {
         found.add(ip, query.port, &label, true);
     }
-    host.owner(&h)?;
     let db = host.store()?;
-    enabled(&db)?;
-    let state = db.read();
     ensure(
-        state.printer(&id)?.driver == driver,
+        target.driver(&db, &h)? == driver,
         "The printer changed. Reopen its connection.",
     )?;
+    let state = db.read();
     if !found.0.is_empty() {
         let mut unavailable = false;
         for (k, p) in &state.farm.printers {
@@ -355,6 +365,7 @@ pub async fn nearby(
         }
     }
     Ok(Json(Results {
+        driver,
         candidates: found.0.into_values().collect(),
         warnings,
     }))

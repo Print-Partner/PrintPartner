@@ -110,6 +110,7 @@ run(async (p, { restart }) => {
     const settings = { enabled: false, endpoint, serial: 'mock', certificate: publicCa }
     await request(caPath, { ...settings, certificate: 'invalid' }, 400)
     await request(caPath, { ...settings, certificate: publicCa + '\n-----BEGIN PRIVATE KEY-----\n' }, 400)
+    await request(caPath, { ...settings, enabled: true }, 400)
     await request(caPath, settings)
     assert.equal((await request(caPath)).certificate, publicCa)
     await request('connect/' + m, { enabled: true, endpoint, certificate: publicCa })

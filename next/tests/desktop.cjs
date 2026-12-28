@@ -14,7 +14,10 @@ const data = path.join(base, 'desktop')
 const wrapper = path.join(base, 'browser')
 const slicer = path.join(base, 'OrcaSlicer')
 const password = crypto.randomUUID()
-const remote = process.env.PP_TEST_REMOTE
+let remote = process.env.PP_TEST_REMOTE,
+  service,
+  offline = false
+const ownRemote = !!process.env.PP_TEST_CONNECTED
 const click = (p, n) => p.getByRole('button', { name: n, exact: true }).first().click()
 fs.writeFileSync(
   wrapper,
@@ -25,7 +28,7 @@ fs.writeFileSync(slicer, '#!/bin/sh\n[ "$#" = 1 ] && [ -f "$1" ] && printf "acce
   mode: 0o700,
 })
 let child, browser
-async function launch() {
+async function launch(saved = false) {
   child = spawn(
     binary,
     [
@@ -34,10 +37,14 @@ async function launch() {
       wrapper,
       '--data',
       data,
-      ...(remote ? ['--connect', remote] : ['--slicer', slicer]),
+      ...(remote ? (saved ? [] : ['--connect', remote]) : ['--slicer', slicer]),
     ],
     {
-      env: { ...process.env, PP_CHROME: process.env.PP_CHROME || '/opt/google/chrome/chrome' },
+      env: {
+        ...process.env,
+        XDG_CONFIG_HOME: path.join(base, 'config'),
+        PP_CHROME: process.env.PP_CHROME || '/opt/google/chrome/chrome',
+      },
       stdio: ['ignore', 'ignore', 'inherit'],
     }
   )
@@ -61,7 +68,9 @@ async function launch() {
   assert.ok(browser, 'Chrome did not start')
   const ctx = browser.contexts()[0]
   for (let i = 0; i < 120; i++) {
-    const p = ctx.pages().find((p) => p.url().startsWith(remote || 'http://127.0.0.1:'))
+    const p = ctx
+      .pages()
+      .find((p) => p.url().startsWith(offline ? 'http://127.0.0.1:' : remote || 'http://127.0.0.1:'))
     if (p) {
       p.setDefaultTimeout(6000)
       return p
@@ -80,11 +89,31 @@ async function close() {
   assert.equal(c.exitCode, 0)
   child = browser = null
 }
+async function remoteHost() {
+  const file = path.join(base, 'init')
+  fs.writeFileSync(file, password, { mode: 0o600 })
+  service = spawn(
+    binary,
+    [
+      '--data',
+      path.join(base, 'server'),
+      '--password-file',
+      file,
+      ...(remote ? ['--listen', new URL(remote).host] : []),
+    ],
+    { stdio: ['ignore', 'pipe', 'inherit'] }
+  )
+  const [data] = await once(service.stdout, 'data')
+  remote = data.toString().split('\n')[0].split(' ').at(-1)
+}
 async function main() {
+  if (ownRemote) await remoteHost()
   let p = await launch()
   if (remote) {
     assert.equal(fs.existsSync(path.join(data, 'next.sqlite3')), false)
-    await p.locator('[name=password]').fill(fs.readFileSync(process.env.PP_TEST_PASSWORD_FILE, 'utf8').trim())
+    await p
+      .locator('[name=password]')
+      .fill(ownRemote ? password : fs.readFileSync(process.env.PP_TEST_PASSWORD_FILE, 'utf8').trim())
     await click(p, 'Sign in')
   } else {
     await p.locator('[name=password]').fill(password)
@@ -95,6 +124,25 @@ async function main() {
   if (process.env.PP_EVIDENCE)
     await p.screenshot({ path: path.join(process.env.PP_EVIDENCE, remote ? 'connected.png' : 'desktop.png') })
   if (!remote) {
+    const second = spawn(binary, ['--desktop', '--browser', wrapper, '--data', data])
+    assert.equal((await once(second, 'exit'))[0], 0)
+    await click(p, 'Settings')
+    await click(p, 'Network sharing')
+    assert.equal((await (await p.request.get(new URL('/api/sharing', p.url()).href)).json()).origin, null)
+    if (process.env.PP_EVIDENCE)
+      await p.screenshot({ path: path.join(process.env.PP_EVIDENCE, 'sharing-off.png') })
+    await click(p, 'Close')
+    await click(p, 'Launch options')
+    await p.getByLabel('Launch this workshop at login').check()
+    await click(p, 'Save options')
+    await p.getByText('Launch options saved.').waitFor()
+    await click(p, 'Launch options')
+    assert.equal(await p.getByLabel('Launch this workshop at login').isChecked(), true)
+    await p.getByLabel('Launch this workshop at login').uncheck()
+    await click(p, 'Save options')
+    await p.locator('dialog').waitFor({ state: 'hidden' })
+    await click(p, 'Builds')
+    await click(p, 'Kestrel CoreXY')
     await click(p, 'Production')
     await click(p, 'Arrange plates')
     await click(p, 'Arrange')
@@ -117,10 +165,32 @@ async function main() {
     assert.equal(fs.readFileSync(path.join(staging, file)).subarray(0, 2).toString(), 'PK')
   }
   await close()
-  p = await launch()
+  p = await launch(true)
   await click(p, 'Kestrel CoreXY')
   await p.getByText('8 of 24 verified').waitFor()
   await close()
+  if (ownRemote) {
+    service.kill('SIGKILL')
+    await once(service, 'exit')
+    offline = true
+    p = await launch(true)
+    await p.getByText(/Nothing answered at/).waitFor()
+    assert.equal(await p.getByLabel('Workshop address').inputValue(), remote)
+    assert.equal(fs.existsSync(path.join(data, 'next.sqlite3')), false)
+    assert.deepEqual(JSON.parse(fs.readFileSync(path.join(data, 'connected-app.json'))), {
+      version: 1,
+      address: remote,
+    })
+    if (process.env.PP_EVIDENCE)
+      await p.screenshot({ path: path.join(process.env.PP_EVIDENCE, 'remote-recovery.png') })
+    await remoteHost()
+    await click(p, 'Connect')
+    await click(p, 'Kestrel CoreXY')
+    await p.getByText('8 of 24 verified').waitFor()
+    await close()
+    assert.equal(fs.existsSync(path.join(data, 'next.sqlite3')), false)
+    console.log('PASS stopped remote, saved address, no local writer, retry returned to the original workshop')
+  }
   console.log(
     remote
       ? 'PASS connected desktop, no extra database, browser profile and reopen'
@@ -139,6 +209,10 @@ main()
     process.exitCode = 1
   })
   .finally(async () => {
+    if (service && service.exitCode == null && service.signalCode == null) {
+      service.kill('SIGKILL')
+      await once(service, 'exit')
+    }
     if (browser?.isConnected()) await (await browser.newBrowserCDPSession()).send('Browser.close').catch(() => {})
     if (child?.exitCode == null && child) {
       child.kill()

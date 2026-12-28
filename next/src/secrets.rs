@@ -2,11 +2,12 @@ use crate::{
     error::*,
     storage::{Store, hash},
 };
+#[cfg(target_os = "linux")]
+use std::process::{Command, Stdio};
 use std::{
     fs,
     io::Write,
     path::{Path, PathBuf},
-    process::{Command, Stdio},
 };
 use uuid::Uuid;
 
@@ -50,11 +51,13 @@ impl Secrets {
     }
 }
 
+#[cfg(target_os = "linux")]
 fn keychain_error() -> Error {
     Error::Conflict(
         "Unlock the desktop Secret Service and install secret-tool to use this connection.".into(),
     )
 }
+#[cfg(target_os = "linux")]
 fn keychain(operation: &str, id: &str) -> Command {
     let mut cmd = Command::new("/usr/bin/secret-tool");
     cmd.arg(operation);
@@ -65,11 +68,21 @@ fn keychain(operation: &str, id: &str) -> Command {
         .stderr(Stdio::null());
     cmd
 }
+#[cfg(any(target_os = "macos", windows))]
+fn vault_error() -> Error {
+    Error::Conflict(
+        "Unlock the system credential store and try saving this connection again.".into(),
+    )
+}
+#[cfg(any(target_os = "macos", windows))]
+fn native(id: &str) -> Result<keyring::Entry> {
+    keyring::Entry::new("com.poitee.printpartner.next", id).map_err(|_| vault_error())
+}
 impl Store {
     pub fn desktop_secrets(&mut self) -> Result<()> {
         require(
-            cfg!(target_os = "linux"),
-            "Desktop secret storage requires the Linux Secret Service on this build. Use the headless host on other systems.",
+            cfg!(any(target_os = "linux", target_os = "macos", windows)),
+            "Desktop credentials require a supported operating system.",
         )?;
         self.secrets.desktop = true;
         Ok(())
@@ -85,16 +98,21 @@ impl Store {
                 self.secrets.desktop,
                 "Open desktop connections with the desktop host.",
             )?;
-            let out = keychain("lookup", id)
-                .output()
-                .map_err(|_| keychain_error())?;
-            ensure(
-                out.status.success(),
-                "Unable to read this connection from the desktop Secret Service.",
-            )?;
-            return Ok(Some(
-                String::from_utf8(out.stdout).map_err(|_| keychain_error())?,
-            ));
+            #[cfg(any(target_os = "macos", windows))]
+            return Ok(Some(native(id)?.get_password().map_err(|_| vault_error())?));
+            #[cfg(target_os = "linux")]
+            {
+                let out = keychain("lookup", id)
+                    .output()
+                    .map_err(|_| keychain_error())?;
+                ensure(
+                    out.status.success(),
+                    "Unable to read this connection from the desktop Secret Service.",
+                )?;
+                return Ok(Some(
+                    String::from_utf8(out.stdout).map_err(|_| keychain_error())?,
+                ));
+            }
         }
         ensure(
             kind == "file" && !self.secrets.desktop,
@@ -135,18 +153,25 @@ impl Store {
         }
         .to_string();
         if self.secrets.desktop {
-            let mut child = keychain("store", &id)
-                .stdin(Stdio::piped())
-                .stdout(Stdio::null())
-                .spawn()
-                .map_err(|_| keychain_error())?;
-            let wrote = child
-                .stdin
-                .take()
-                .ok_or_else(keychain_error)?
-                .write_all(value.as_bytes());
-            if !child.wait()?.success() || wrote.is_err() {
-                return Err(keychain_error());
+            #[cfg(any(target_os = "macos", windows))]
+            native(&id)?
+                .set_password(value)
+                .map_err(|_| vault_error())?;
+            #[cfg(target_os = "linux")]
+            {
+                let mut child = keychain("store", &id)
+                    .stdin(Stdio::piped())
+                    .stdout(Stdio::null())
+                    .spawn()
+                    .map_err(|_| keychain_error())?;
+                let wrote = child
+                    .stdin
+                    .take()
+                    .ok_or_else(keychain_error)?
+                    .write_all(value.as_bytes());
+                if !child.wait()?.success() || wrote.is_err() {
+                    return Err(keychain_error());
+                }
             }
         } else {
             let root = self.secrets.directory()?;

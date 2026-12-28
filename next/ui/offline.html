@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer"><title>Print Partner | Connected workshop</title>
+<style>
+body { margin:auto; max-width:33rem; padding:10vh 1.5rem; font:16px/1.55 system-ui; color:#20362f;background:#f3f5ef }
+header {font-weight:700; color:#096957; letter-spacing:.06em}
+h1 {line-height:1.1;font-size:2.25rem}
+form {padding:1.6rem;border:1px solid #d7ded6;border-radius:16px;background:white}
+input,button{box-sizing:border-box;font:inherit;border-radius:8px;padding:.7rem 1rem}
+input{width:100%;border:1px solid #aabbb3;margin:.4rem 0 1rem}
+button{border:none;background:#126957;color:white;font-weight:600}
+small{display:block;margin-top:1.2rem;color:#455e53}
+</style>
+<header>PRINT PARTNER</header>
+<h1>Connect to your workshop</h1><p role="status">@message</p>
+<form><label>Workshop address<input type="url" required value="@address" placeholder="https://workshop.example" autofocus></label>
+<button>Connect</button><small>Only a working address will be saved. This window will never open a local copy by itself.</small></form>
+<script>
+document.querySelector('form').onsubmit=async e=>{
+ e.preventDefault()
+ const message=document.querySelector('[role=status]')
+ const button=document.querySelector('button'), address=document.querySelector('input').value.trim()
+ message.textContent='Checking the workshop…'
+ button.disabled=true
+ try{
+ const r=await fetch('/choose',{method:'POST',headers:{'content-type':'application/json','x-print-partner':'1'},body:JSON.stringify(address)})
+ if(!r.ok)throw Error(r.status===400?'Use one HTTPS or loopback origin without a path or credentials.':r.status===500?'The address could not be saved.':'Nothing answered at '+address+'. Check the host and try again.')
+ location.replace(await r.json())
+ }catch(err){message.textContent=err.message;button.disabled=false}
+}
+</script></html>

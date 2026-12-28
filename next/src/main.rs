@@ -1,3 +1,5 @@
+mod connected;
+mod window;
 use clap::Parser;
 use printpartner_next::{
     storage::Store,
@@ -55,6 +57,17 @@ struct Options {
     desktop: bool,
     #[arg(long,requires="desktop",conflicts_with_all=["share","public_origin","password_file","restore","slicer","cad"])]
     connect: Option<String>,
+    /// Open the address chooser for a connected desktop
+    #[arg(long,requires="desktop",conflicts_with_all=["local","connect"])]
+    choose: bool,
+    /// Use a local workshop instead of the saved connected desktop
+    #[arg(long, requires = "desktop", conflicts_with = "connect")]
+    local: bool,
+    /// PEM certificate chain and key for optional desktop LAN sharing
+    #[arg(long,requires_all=["desktop","lan_key"],conflicts_with="connect")]
+    lan_cert: Option<PathBuf>,
+    #[arg(long, requires = "lan_cert")]
+    lan_key: Option<PathBuf>,
     /// Browser executable for the dedicated window
     #[arg(long, env = "PP_NEXT_BROWSER", requires = "desktop")]
     browser: Option<PathBuf>,
@@ -82,11 +95,25 @@ fn page(dir: &Path, origin: &str, token: Option<&str>) -> Done<PathBuf> {
 }
 fn browser(dir: &Path, url: &Url, path: Option<PathBuf>) -> Done<std::process::Child> {
     let paths = path.map(|p| vec![p]).unwrap_or_else(|| {
+        #[cfg(windows)]
+        {
+            let mut paths = vec![];
+            for env in ["ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"] {
+                if let Some(dir) = std::env::var_os(env) {
+                    let root = PathBuf::from(dir);
+                    paths.push(root.join("Microsoft/Edge/Application/msedge.exe"));
+                    paths.push(root.join("Google/Chrome/Application/chrome.exe"));
+                }
+            }
+            paths
+        }
+        #[cfg(not(windows))]
         vec![
             "google-chrome".into(),
             "chromium".into(),
             "chromium-browser".into(),
-            "msedge.exe".into(),
+            "/Applications/Chromium.app/Contents/MacOS/Chromium".into(),
+            "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge".into(),
             "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome".into(),
         ]
     });
@@ -156,22 +183,25 @@ async fn run(opts: Options) -> Done<()> {
     }
     d.create(&base)?;
     let dir = base.canonicalize()?;
-    if let Some(remote) = opts.connect {
-        let url = Url::parse(&remote)?;
-        let loopback = matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"));
-        if !(url.scheme() == "https" || url.scheme() == "http" && loopback)
-            || remote.trim_end_matches('/') != url.origin().ascii_serialization()
-        {
-            return Err("Choose one HTTPS origin or a loopback HTTP origin.".into());
-        }
-        let profile = dir.join("connected").join(printpartner_next::storage::hash(
-            url.origin().ascii_serialization().as_bytes(),
-        ));
-        fs::create_dir_all(&profile)?;
-        let mut window = browser(&profile, &url, opts.browser)?;
-        if !window.wait()?.success() {
-            return Err("The connected window stopped unexpectedly.".into());
-        }
+    let _desktop_lock = if opts.desktop {
+        let Some(lock) = window::acquire(&dir)? else {
+            println!("Print Partner is already open in this profile.");
+            return Ok(());
+        };
+        Some(lock)
+    } else {
+        None
+    };
+    if opts.desktop
+        && connected::launch(
+            &dir,
+            opts.connect.as_deref(),
+            opts.local,
+            opts.choose,
+            opts.browser.clone(),
+        )
+        .await?
+    {
         return Ok(());
     }
     let mut db = Store::open(&dir)?;
@@ -238,6 +268,20 @@ async fn run(opts: Options) -> Done<()> {
             printpartner_next::slicing::Native::open(&path, &dir)?,
         ));
     }
+    if opts.desktop {
+        if !local || opts.share || !opts.listen.ip().is_loopback() {
+            return Err("Use the desktop Sharing controls for a LAN listener.".into());
+        }
+        let tls = opts.lan_cert.as_deref().zip(opts.lan_key.as_deref());
+        let mut settings = printpartner_next::sharing::Desktop::new(tls)?;
+        settings.root = dir.clone();
+        settings.background_preference(&host)?;
+        let desktop = std::sync::Arc::new(settings);
+        host.desktop = Some(desktop.clone());
+        if let Err(e) = desktop.resume(&host).await {
+            eprintln!("Network sharing is off. {e}")
+        }
+    }
     let source_state = host.store()?.read();
     host.folders = printpartner_next::folders::Folders::open(&opts.watch, &dir, &source_state)?;
     drop(source_state);
@@ -246,10 +290,15 @@ async fn run(opts: Options) -> Done<()> {
     tokio::spawn(printpartner_next::sources::monitor(host.clone()));
     tokio::spawn(printpartner_next::services::worker(host.clone()));
     tokio::spawn(printpartner_next::devices::poll(host.clone()));
-    let window = if opts.desktop {
+    let window = if let Some(desktop) = host.desktop.clone() {
         let url = Url::from_file_path(&link).map_err(|_| "Choose an absolute path.")?;
-        let mut child = browser(&dir, &url, opts.browser)?;
-        Some(tokio::task::spawn_blocking(move || child.wait()))
+        let child = browser(&dir, &url, opts.browser.clone())?;
+        Some(tokio::spawn(window::manage(
+            desktop,
+            url,
+            opts.browser,
+            child,
+        )))
     } else {
         None
     };
@@ -257,14 +306,18 @@ async fn run(opts: Options) -> Done<()> {
     if setup.is_some() {
         println!("First run. Open {} to set a password.", link.display())
     }
+    let controls = host.desktop.clone();
     axum::serve(tcp, router(host))
         .with_graceful_shutdown(async move {
             if let Some(task) = window {
-                if !matches!(task.await,Ok(Ok(status)) if status.success()) {
+                if task.await.is_err() {
                     eprintln!("The desktop window closed unexpectedly.")
                 }
             } else {
                 let _ = tokio::signal::ctrl_c().await;
+            }
+            if let Some(desktop) = controls {
+                desktop.shutdown().await
             }
         })
         .await?;

@@ -26,6 +26,7 @@ pub struct Host {
     changes: watch::Sender<u64>,
     pub origin: String,
     pub(crate) instance: uuid::Uuid,
+    pub desktop: Option<Arc<crate::sharing::Desktop>>,
     pub folders: crate::folders::Folders,
     pub cad: Option<std::path::PathBuf>,
     pub rendering: Arc<tokio::sync::Semaphore>,
@@ -41,6 +42,7 @@ impl Host {
             changes,
             origin,
             cad: None,
+            desktop: None,
             folders: Default::default(),
             rendering: Arc::new(tokio::sync::Semaphore::new(1)),
             native: None,
@@ -138,6 +140,18 @@ pub fn router(host: Host) -> Router {
         .route("/health", get(|| async { "Print Partner ready" }))
         .route("/api/login", post(login))
         .route("/api/session", get(session))
+        .route(
+            "/api/sharing",
+            get(crate::sharing::status).post(crate::sharing::change),
+        )
+        .route(
+            "/api/desktop",
+            get(crate::launcher::info).post(crate::launcher::update),
+        )
+        .route("/api/window", get(window_events))
+        .route("/api/browser", post(crate::launcher::open))
+        .route("/api/redeem", post(redeem))
+        .route("/api/sharing/check", post(crate::sharing::check))
         .route("/api/logout", post(logout))
         .route("/api/password", post(change_password))
         .route("/api/devices", get(devices))
@@ -188,6 +202,8 @@ pub fn router(host: Host) -> Router {
         .route("/api/photo/{printer}", post(crate::monitor::photo))
         .route("/api/targets/{job}", get(crate::devices::targets))
         .route("/api/farm", get(crate::devices::info))
+        .route("/api/nearby/{printer}", post(crate::devices::nearby))
+        .route("/api/identify/{printer}", post(crate::devices::identify))
         .route("/api/connect/{printer}", post(crate::devices::configure))
         .route("/api/status/{printer}", post(crate::devices::status))
         .route("/api/bed/{printer}", post(crate::devices::bed))
@@ -296,6 +312,29 @@ async fn login(App(host): App<Host>, Json(input): Json<SignIn>) -> Result<Respon
     )
         .into_response())
 }
+async fn redeem(App(host): App<Host>, Json(ticket): Json<String>) -> Result<Response> {
+    let secret = crate::launcher::redeem(&host, &ticket)?;
+    Ok((
+        [(header::SET_COOKIE, session_cookie(&secret, false))],
+        Json(json!({"ok":true})),
+    )
+        .into_response())
+}
+async fn window_events(App(host): App<Host>, h: HeaderMap) -> Result<Response> {
+    host.owner(&h)?;
+    let rx = host
+        .desktop
+        .as_ref()
+        .ok_or(Error::Forbidden)?
+        .window
+        .subscribe();
+    let stream = WatchStream::from_changes(rx)
+        .take_while(move |_| host.reader(&h).is_ok())
+        .map(|v| Ok::<_, Infallible>(Notice::default().data(v)));
+    Ok(Sse::new(stream)
+        .keep_alive(KeepAlive::default())
+        .into_response())
+}
 async fn session(App(host): App<Host>, h: HeaderMap) -> Result<Json<Value>> {
     let setup = host.store()?.private("password")?.is_none();
     let device = match host.reader(&h) {
@@ -303,7 +342,9 @@ async fn session(App(host): App<Host>, h: HeaderMap) -> Result<Json<Value>> {
         Err(Error::Unauthorized) => None,
         Err(e) => return Err(e),
     };
-    Ok(Json(json!({"setup":setup,"device":device})))
+    Ok(Json(
+        json!({"setup":setup,"device":device,"desktop":host.desktop.is_some(),"version":env!("CARGO_PKG_VERSION")}),
+    ))
 }
 async fn change_password(
     App(host): App<Host>,
@@ -353,7 +394,10 @@ async fn pair(
     Json(p): Json<Permission>,
 ) -> Result<Json<Value>> {
     host.owner(&h)?;
-    Ok(Json(json!({"code":host.store()?.pair_code(p.write)?})))
+    let origin = crate::sharing::pairing_origin(&host).await;
+    Ok(Json(
+        json!({"code":host.store()?.pair_code(p.write)?,"origin":origin,"qr":crate::sharing::qr(&origin)?}),
+    ))
 }
 async fn assistant_key(App(host): App<Host>, h: HeaderMap) -> Result<Json<Value>> {
     host.owner(&h)?;

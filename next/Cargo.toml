@@ -39,13 +39,18 @@ tar = {version="0.4.46",default-features=false}
 tokio-rustls = "0.26"
 rustls-pemfile = "2"
 hyper-util = { version="0.1", features=["server-auto","service","tokio"] }
-rcgen = "0.14"
 qrcode = { version = "0.14", default-features=false, features=["svg"] }
 mdns-sd = { version = "0.17", default-features = false, features=["async"] }
 if-addrs = "0.15"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 ksni = "0.3"
+
+[target.'cfg(any(target_os = "macos",windows))'.dependencies]
+keyring = {version="3.6",default-features=false,features=["apple-native","windows-native"]}
+
+[dev-dependencies]
+rcgen = "0.14"
 
 [profile.release]
 strip=true

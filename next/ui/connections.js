@@ -487,6 +487,9 @@ Object.assign(actions, {
         'url',
         'required placeholder="http://192.168.1.10:7125"'
       ) +
+        (['moonraker', 'prusa_link'].includes(p.driver)
+          ? `<div class="row">${btn('identify ' + id, 'Check address') + btn('nearby ' + id, 'Find advertised printers')}</div><div role="status" id="foundPrinters">No credentials are used for these checks. Choose Save and enable to connect.</div>`
+          : '') +
         (p.driver === 'prusa_link' ? field('user', 'Digest username (leave blank for API key)') : '') +
         (p.driver === 'home_assistant'
           ? field('serial', 'Printer entity ID', '', 'text', 'required placeholder="sensor.printer_state"')
@@ -999,4 +1002,30 @@ actions.camera = async (id) => {
   const img = $('dialog img.frame')
   img.onload = img.onerror = () => URL.revokeObjectURL(url)
   img.src = url
+}
+
+actions.identify = async (id) => {
+  const box = $('#foundPrinters'),
+    address = $('dialog [name=endpoint]')
+  const input = address.value
+  const r = await api('identify/' + id, { endpoint: input })
+  if (box.isConnected && address.value === input)
+    box.textContent = 'Status received · ' + r.endpoint + ' · ' + r.state + '. No settings changed.'
+}
+actions.nearby = async (id) => {
+  const box = $('#foundPrinters')
+  box.textContent = 'Listening for printer announcements for four seconds…'
+  const { candidates } = await api('nearby/' + id, {})
+  if (!box.isConnected) return
+  box.innerHTML =
+    candidates
+      .map(
+        (c, i) =>
+          `<div class="row entry"><div class="grow">${esc(c.label)}<p>${esc(c.endpoint)}</p></div>${c.known ? badge('Already added · ' + c.known) : btn('chooseAddress ' + i, 'Use address')}</div>`
+      )
+      .join('') || empty('No matching service announcements. You can enter a known address.')
+  actions.chooseAddress = (n) => {
+    $('dialog [name=endpoint]').value = candidates[n].endpoint
+    box.textContent = 'Check the selected address. You still need to save to enable the connection.'
+  }
 }

@@ -104,7 +104,9 @@ let S,
   toastTimer,
   epoch = 0,
   setup = new URLSearchParams(location.hash.slice(1)).get('setup')
-if (setup) history.replaceState(null, '', '/')
+let browserTicket = new URLSearchParams(location.hash.slice(1)).get('open'),
+  desktopEvents
+if (setup || browserTicket) history.replaceState(null, '', '/')
 function notice(message, extra = '', bad = false) {
   clearTimeout(toastTimer)
   $('#notice').innerHTML = message
@@ -318,6 +320,7 @@ document.addEventListener('submit', (e) => {
   else if (f.id === 'signin') act(f, () => signIn(formValues(f)))
 })
 function clearSession() {
+  desktopEvents?.close()
   stream?.close()
   stream = null
   disconnected(false)
@@ -333,12 +336,40 @@ function clearSession() {
   sessionStorage.clear()
 }
 async function start() {
+  if (browserTicket) {
+    const token = browserTicket
+    browserTicket = null
+    try {
+      await api('redeem', token)
+    } catch (e) {
+      if (e.status !== 401) throw e
+      notice('Browser link expired. Sign in to continue.')
+    }
+  }
   const result = await api('session')
   me = result.device
+  local.desktop = !!result.desktop
+  local.release = result.version
   local.notify = localStorage.getItem('bedAlerts') === 'yes'
   if (!me) {
     login(result.setup)
     return
+  }
+  if (local.desktop && owner()) {
+    desktopEvents?.close()
+    desktopEvents = new EventSource('/api/window')
+    desktopEvents.onmessage = (e) => {
+      if (e.data === 'hide' || e.data === 'quit') {
+        if (!busy && !dialog.open && !local.edits) window.close()
+        else notice('Finish the current edit before closing.')
+        return
+      }
+      window.focus()
+      if (dialog.open || busy) return
+      if (e.data === 'sharing') actions.sharing().catch(fail)
+      if (e.data === 'browser') actions.browserLink().catch(fail)
+      if (e.data === 'startup') actions.startup().catch(fail)
+    }
   }
   await snapshot()
   const [name, k, t] = location.hash.slice(1).split('/')

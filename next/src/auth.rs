@@ -184,7 +184,7 @@ impl Store {
             "UPDATE private SET value=? WHERE key='password'",
             [new_digest],
         )?;
-        tx.execute("DELETE FROM private WHERE key LIKE 'session/%' OR key IN ('attempts','pending_pair','start')", [])?;
+        tx.execute("DELETE FROM private WHERE key LIKE 'session/%' OR key IN ('attempts','pending_pair','start','browser_open')", [])?;
         tx.commit()?;
         Ok(())
     }

@@ -1,6 +1,7 @@
 pages.settings = () =>
   title('Settings', btn('logout', 'Sign out')) +
   `<div class="split"><div class="flow">${block('Workshop', `<p>${esc(me.name)} · ${nice(me.access)}</p>${owner() ? btn('preferences', 'Preferences', 'primary', 'sliders') + btn('devices', 'Paired devices', 'outline', 'grid') + btn('changePassword', 'Change password', 'link') : ''}`)}
+  ${owner() && local.desktop ? block('This desktop', `<p>Network access is off until you enable sharing here. The same workshop serves each device.</p><div class="row">${btn('sharing', 'Network sharing') + btn('browserLink', 'Open in browser') + btn('startup', 'Launch options')}</div>`) : ''}
   ${owner() ? block('Backup and transfer', `<p>Full backups include your private build history and files. Light transfers require matching source files on the other workshop. Sign-in credentials stay on this device.</p><div class="row"><a class="button outline" href="/api/backup/full" download>Full backup</a><a class="button outline" href="/api/backup/light" download>Light transfer</a>${btn('restore', 'Inspect backup') + btn('sync', 'Sync copies') + btn('legacy', 'Import previous workshop')}</div>`) : ''}
   ${owner() && typeof connectionSettings === 'function' ? connectionSettings() : ''}</div>
   <div class="flow">${block('Using the workshop', `<p>Each revision keeps a record of what was accepted. A new draft stays separate until you review it.</p>${btn('help', 'Workflow and keys', 'link', 'help') + (owner() ? btn('demo', 'Add example build', 'link', 'cube') : '')}`)}
@@ -78,10 +79,10 @@ Object.assign(actions, {
         '<p>Pairing is read-only by default. Use a code once within five minutes.</p>',
       'Create pairing code',
       async (d) => {
-        const { code } = await api('pair', { write: !!d.write })
+        const { code, origin, qr } = await api('pair', { write: !!d.write })
         modal(
           'Pair a device',
-          `<p>On the other device open ${esc(location.origin)} and choose Use a pairing code.</p><h2>${esc(code)}</h2><p>${d.write ? 'Owner' : 'Read only'} · expires in five minutes</p>`
+          `<p>On the other device open ${esc(origin)} and choose Use a pairing code.</p>${origin.includes('127.0.0.1') || origin.includes('localhost') ? '<p>This address is local. Enable network sharing to use another device.</p>' : `<img alt="Workshop address" width="180" height="180" src="data:image/svg+xml,${encodeURIComponent(qr)}">`}<h2>${esc(code)}</h2><p>${d.write ? 'Owner' : 'Read only'} · expires in five minutes</p>`
         )
       }
     )
@@ -249,3 +250,89 @@ actions.sync = () =>
       )
     }
   )
+
+actions.sharing = async () => {
+  const state = await api('sharing')
+  if (state.origin) {
+    const port = new URL(state.origin).port || (state.tls ? '443' : '80')
+    modal(
+      'Network sharing',
+      `<h3>${esc(state.origin)}</h3>
+    <p>${state.tls ? 'HTTPS' : 'Unencrypted HTTP'} · ${state.config.advertise ? 'Advertising on the local network' : 'No service announcement'}</p>
+    ${+port !== state.config.port ? `<p>Port ${state.config.port} was unavailable. Use ${port} instead.</p>` : ''}
+    <p>Check this computer first, then open the same address on a device on your private network. Allow the app through the firewall only for this network. On macOS, check Local Network access.</p>
+    <div class="row">${btn('testShare', 'Check address') + btn('devices', 'Paired devices')}</div>
+    <p id="selfTest" role="status"></p><p>Stopping closes the shared connections. Paired devices stay registered until revoked.</p>`,
+      'Stop sharing',
+      async () => {
+        await api('sharing', { enabled: false })
+        closeModal()
+        notice('Network sharing stopped.')
+      }
+    )
+    return
+  }
+  const body = `<p>Sharing is off. Only use a trusted private network. Everyone must sign in or pair. The host will remember your choice when you reopen the desktop.</p>`
+  if (!state.addresses.length)
+    return modal(
+      'Network sharing',
+      body +
+        '<p>No private IPv4 interface is available. Connect to your home network and check again.</p>' +
+        btn('sharing', 'Check again')
+    )
+  modal(
+    'Share on your home network?',
+    body +
+      select('address', 'This computer', state.addresses) +
+      field('port', 'Preferred port', 8080, 'number', 'min=1 max=65535 required') +
+      tick('advertise', 'Announce this workshop on this network') +
+      (state.tls
+        ? '<p>Using the configured TLS certificate. Each device must trust it.</p>'
+        : tick(
+            'approved',
+            'I understand that HTTP exposes my password, files and activity to anyone who can read this traffic.',
+            false,
+            'required'
+          )),
+    'Start sharing',
+    async (d) => {
+      await api('sharing', {
+        enabled: true,
+        address: d.address,
+        port: +d.port,
+        advertise: !!d.advertise,
+        https: state.tls,
+        plain_http_approved: !!d.approved,
+      })
+      await actions.sharing()
+    }
+  )
+}
+actions.testShare = async () => {
+  const node = $('#selfTest')
+  const report = await api('sharing/check', {})
+  node.textContent =
+    'This computer reached ' + report.origin + '. Check from the other device to confirm network access.'
+}
+
+actions.browserLink = async () => {
+  await api('browser', {})
+  notice('Opening in your browser. The one-use link expires in 45 seconds.')
+}
+actions.startup = async () => {
+  const info = await api('desktop')
+  modal(
+    'Launch options',
+    tick('login', 'Launch this workshop at login', info.login) +
+      (info.tray
+        ? tick('background', 'Keep monitoring after closing the window', info.background)
+        : '<p>No system tray detected. Closing this window stops the desktop host.</p>') +
+      '<p>Background monitoring never sends queued files. Quit from the tray to stop the host. To connect to a different workshop, close this one and launch with <code>--desktop --choose</code>.</p>',
+    'Save options',
+    async (d) => {
+      await api('desktop', { login: !!d.login, background: !!d.background })
+      closeModal()
+      notice('Launch options saved.')
+    }
+  )
+}

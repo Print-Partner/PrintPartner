@@ -9,6 +9,7 @@ for scenario in browser planning brief revisions restore legacy folders making p
     echo "Running $scenario"
     node "tests/$scenario.cjs"
 done
+PP_TEST_CONNECTED=1 node tests/desktop.cjs
 if [[ -n ${PP_CAD_PREFIX:-} ]]; then
     PP_NEXT_CAD="$PP_CAD_PREFIX" node tests/cad.cjs
 else

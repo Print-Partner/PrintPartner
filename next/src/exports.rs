@@ -29,7 +29,7 @@ fn xml(s: &str) -> String {
         .replace('"', "&quot;")
         .replace('\'', "&apos;")
 }
-fn slug(s: &str) -> String {
+pub(crate) fn slug(s: &str) -> String {
     let pattern: String = s
         .chars()
         .map(|c| {
@@ -276,6 +276,7 @@ pub struct Options {
     pub units: Vec<Id>,
     pub remaining: bool,
     pub group: String,
+    pub filename: Option<crate::grouping::Filter>,
     pub plate: Option<Id>,
 }
 pub struct Output {
@@ -329,7 +330,7 @@ fn checklist(p: &Plan, records: &[(&Part, &Piece)], files: &Blobs) -> Result<Vec
     page.push_str("</html>");
     Ok(page.into_bytes())
 }
-fn subset<'a>(b: &'a Build, opt: &Options) -> Result<Vec<(&'a Part, &'a Piece)>> {
+pub(crate) fn subset<'a>(b: &'a Build, opt: &Options) -> Result<Vec<(&'a Part, &'a Piece)>> {
     let set: BTreeSet<_> = opt.units.iter().collect();
     require(set.len() == opt.units.len(), "A copy was requested twice.")?;
     let parts: Map<_> = b
@@ -351,6 +352,21 @@ fn subset<'a>(b: &'a Build, opt: &Options) -> Result<Vec<(&'a Part, &'a Piece)>>
         "Choose current copies within this export scope.",
     )?;
     Ok(result)
+}
+type Selection<'a> = (Vec<(&'a Part, &'a Piece)>, Map<String>);
+fn select_export<'a>(b: &'a Build, opt: &Options, kind: &str) -> Result<Selection<'a>> {
+    let mut records = subset(b, opt)?;
+    let mut folders = Map::new();
+    if let Some(f) = &opt.filename {
+        require(
+            matches!(kind, "stl" | "manifest"),
+            "Filename rules apply to STL files and manifests.",
+        )?;
+        let keys = records.iter().map(|(p, _)| p.key.as_str()).collect();
+        folders = f.folders(b.accepted()?, &keys)?;
+        records.retain(|(part, _)| folders.contains_key(&part.key));
+    }
+    Ok((records, folders))
 }
 fn selected_plate<'a>(b: &'a Build, opt: &Options) -> Result<&'a Plate> {
     b.production
@@ -381,7 +397,7 @@ pub fn collect(db: &Store, k: &str, opt: &Options, kind: &str) -> Result<Blobs> 
         } else {
             None
         };
-        for (part, piece) in subset(b, opt)? {
+        for (part, piece) in select_export(b, opt, kind)?.0 {
             if chosen
                 .as_ref()
                 .is_some_and(|ids| !ids.contains(piece.id.as_str()))
@@ -401,7 +417,7 @@ pub fn collect(db: &Store, k: &str, opt: &Options, kind: &str) -> Result<Blobs> 
 pub fn generate(b: &Build, opt: &Options, kind: &str, files: &Blobs) -> Result<Output> {
     let p = b.accepted()?;
     let rev = &b.revisions.last().ok_or(Error::Interrupted)?.id;
-    let records = subset(b, opt)?;
+    let (records, folders) = select_export(b, opt, kind)?;
     let out = |file, mime, bytes| Ok(Output { file, mime, bytes });
     let zip = "application/zip";
     match kind {
@@ -526,13 +542,17 @@ pub fn generate(b: &Build, opt: &Options, kind: &str, files: &Blobs) -> Result<O
             let mut units = Vec::<Value>::new();
             let mut size = 0;
             for (i, (part, u)) in records.into_iter().enumerate() {
-                let folder = match opt.group.as_str() {
-                    "source" => slug(&part.source),
-                    "part" => slug(&part.name),
-                    "material" => slug(&part.material),
-                    "color" => slug(&part.color),
-                    "flat" => "Models".into(),
-                    _ => slug(&part.role),
+                let folder = if let Some(folder) = folders.get(&part.key) {
+                    folder.clone()
+                } else {
+                    match opt.group.as_str() {
+                        "source" => slug(&part.source),
+                        "part" => slug(&part.name),
+                        "material" => slug(&part.material),
+                        "color" => slug(&part.color),
+                        "flat" => "Models".into(),
+                        _ => slug(&part.role),
+                    }
                 };
                 let path = format!("{folder}/{:05}_{}__{}.stl", i + 1, slug(&part.name), u.id);
                 units.push(json!({"path":path,"unit":u.id,"part":part.key,"copy":u.number,"sha256":part.hash}));

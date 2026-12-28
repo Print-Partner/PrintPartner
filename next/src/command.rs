@@ -160,6 +160,10 @@ pub enum Command {
         build: Id,
         change: Move,
     },
+    FilenameGroups {
+        build: Id,
+        definition: Option<crate::grouping::Definition>,
+    },
     Layout {
         build: Id,
         change: crate::production::Layout,
@@ -206,6 +210,7 @@ impl Command {
             | Note { build, .. }
             | EditNote { build, .. }
             | Check { build, .. }
+            | FilenameGroups { build, .. }
             | Layout { build, .. } => Some(build.clone()),
             Farm { action } => action.build_id(),
             Stock {
@@ -640,6 +645,19 @@ impl State {
             Inventory { provider, spools } => self.inventory(provider, spools)?,
             Stock { change } => self.record_stock(change, id)?,
             Bom { build, lines } => self.import_bom(build, lines, id)?,
+            FilenameGroups { build, definition } => {
+                let b = self.active(build)?;
+                let p = b.accepted()?;
+                if let Some(d) = definition {
+                    d.validate(p)?;
+                }
+                b.filename_groups = definition.clone();
+                if definition.is_some() {
+                    "Saved filename groups".into()
+                } else {
+                    "Cleared filename groups".into()
+                }
+            }
             Layout { build, change } => self.layout(build, change, id)?,
             Farm { action } => {
                 use crate::farm::Action as A;
@@ -688,6 +706,7 @@ impl State {
             | ResolveNeed { build, .. }
             | Note { build, .. }
             | EditNote { build, .. }
+            | FilenameGroups { build, .. }
             | Layout { build, .. } => Some((build.clone(), false)),
             _ => None,
         };

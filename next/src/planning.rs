@@ -330,6 +330,23 @@ impl State {
         for s in &mut b.steps {
             s.parts.retain(|k| keys.contains(k))
         }
+        if let Some(groups) = &mut b.filename_groups {
+            let previous = &b.revisions.last().ok_or(Error::Interrupted)?.plan;
+            groups.exceptions.retain(|key, _| {
+                previous
+                    .parts
+                    .iter()
+                    .find(|p| &p.key == key)
+                    .is_some_and(|old| {
+                        draft.parts.iter().any(|new| {
+                            new.key == old.key
+                                && new.hash == old.hash
+                                && new.path == old.path
+                                && new.source == old.source
+                        })
+                    })
+            });
+        }
         b.production.retire(&diff.plates, seed, &ids);
         b.pieces = diff.units;
         b.apply_layout_hint(&draft, seed)?;

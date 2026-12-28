@@ -1,6 +1,6 @@
 [package]
 name = "printpartner-next"
-version = "0.2.1"
+version = "0.3.0"
 edition = "2024"
 publish = false
 default-run = "printpartner-next"

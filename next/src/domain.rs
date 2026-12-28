@@ -221,6 +221,8 @@ pub struct Build {
     pub notes: Vec<Note>,
     pub checklist: Vec<crate::brief::Task>,
     pub production: Production,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub filename_groups: Option<crate::grouping::Definition>,
     pub suggested: Option<LayoutHint>,
     pub layout_notes: Vec<String>,
 }

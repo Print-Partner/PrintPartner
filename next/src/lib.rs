@@ -11,6 +11,7 @@ pub mod exports;
 pub mod farm;
 pub mod files;
 pub mod folders;
+pub mod grouping;
 pub mod kit;
 pub mod launcher;
 pub mod legacy;

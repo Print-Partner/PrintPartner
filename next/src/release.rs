@@ -1,6 +1,6 @@
 use serde_json::{Value, json};
 
-pub const SCHEMA: u32 = 2;
+pub const SCHEMA: u32 = 3;
 fn metadata(version: &str, channel: &str) -> Value {
     let (track, tag) = match channel {
         "stable" => ("stable", format!("desktop-v{version}")),

@@ -119,6 +119,8 @@ pub fn router(host: Host) -> Router {
                     "\n",
                     include_str!("../ui/production.js"),
                     "\n",
+                    include_str!("../ui/filename.js"),
+                    "\n",
                     include_str!("../ui/connections.js"),
                     "\n",
                     include_str!("../ui/workshop.js"),
@@ -241,6 +243,10 @@ pub fn router(host: Host) -> Router {
         .route(
             "/api/export/{build}/{kind}",
             post(crate::exports::export).layer(DefaultBodyLimit::max(8 * 1024 * 1024)),
+        )
+        .route(
+            "/api/export-preview/{build}",
+            post(crate::grouping::preview).layer(DefaultBodyLimit::max(8 * 1024 * 1024)),
         )
         .route("/api/bom", post(bom))
         .route("/api/preset-preview", post(preset_preview))

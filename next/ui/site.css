@@ -832,6 +832,11 @@ body:has(dialog[open]) {
 .text {
   white-space: pre-wrap;
 }
+.ruleEditor, #rules { gap: 6px; }
+.ruleRow { display: grid; gap: 8px; grid-template-columns: minmax(0,1fr) minmax(0,2fr) 68px; align-items:center; }
+.ruleRow .field { min-width: 0; }
+.ruleRow button { padding-inline: 0; }
+#groupMatches .field { max-width: 52%; min-width: 110px; }
 .work-grid {
   display: grid;
   grid-template-columns: minmax(0, 2.1fr) minmax(300px, 1fr);

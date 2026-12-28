@@ -30,7 +30,7 @@ run(async (p, { restart, stop, root }) => {
   assert.deepEqual(after.sources, before.sources)
   const info = JSON.parse(execFileSync(next, ['--identity']))
   assert.deepEqual(await (await p.request.get(new URL('/health/version', p.url()).href)).json(), info)
-  assert.equal(info.schema, 2)
+  assert.equal(info.schema, 3)
   await button(p, 'Import previous workshop').waitFor()
   const assets = await p.request.get(new URL('/app.js', p.url()).href)
   assert.ok(assets.ok())
@@ -65,7 +65,7 @@ run(async (p, { restart, stop, root }) => {
     execFileSync(next, ['--data', path.join(rehearsal, 'restore'), '--restore', archive])
     if (prior.schema < info.schema) {
       const downgrade = spawnSync(previous, ['--data', root], { timeout: 4000 })
-      assert.equal(downgrade.status, 1)
+      assert.equal(downgrade.status, legacy ? 1 : 78)
     }
     const future = path.join(rehearsal, 'restore', 'next.sqlite3')
     execFileSync('python3', [
@@ -76,7 +76,7 @@ run(async (p, { restart, stop, root }) => {
     const newer = digest(future)
     for (const program of [previous, next]) {
       const refusal = spawnSync(program, ['--data', path.dirname(future)], { timeout: 4000 })
-      assert.equal(refusal.status, program === next || prior.schema === info.schema ? 78 : 1)
+      assert.equal(refusal.status, program === next || !legacy ? 78 : 1)
       assert.equal(digest(future), newer)
     }
   } finally {

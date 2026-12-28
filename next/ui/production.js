@@ -1,6 +1,7 @@
 async function downloadFile(path, body) {
   const response = await api(path, body, true)
-  const name = response.headers.get('content-disposition')?.match(/filename="([^"]+)"/)?.[1] || 'PrintPartner.zip'
+  const name =
+    response.headers.get('content-disposition')?.match(/filename="([^"]+)"/)?.[1] || 'PrintPartner.zip'
   const uri = URL.createObjectURL(await response.blob()),
     a = document.createElement('a')
   a.href = uri
@@ -12,6 +13,17 @@ async function downloadFile(path, body) {
 }
 const exportFile = (k, kind, options = {}) =>
   downloadFile('export/' + k + '/' + kind, { version: S.version, ...options })
+function exportScope(b, selection, scope) {
+  return {
+    units:
+      scope === 'selection'
+        ? selection
+        : scope.startsWith('batch.')
+          ? b.batches.find((g) => g.id === scope.slice(6)).ids
+          : [],
+    remaining: scope === 'remaining',
+  }
+}
 function exportsDialog(k) {
   const b = S.builds[k],
     selection = view === 'build' && key === k && tab === 'bench' ? local.bench.ids : []
@@ -36,16 +48,12 @@ function exportsDialog(k) {
       ]) +
       select('group', 'STL folders', ['role', 'part', 'material', 'color', 'source', 'flat'])
     }
+    ${btn('filenameGroups ' + k, 'Group by filename', 'outline', 'list')}
+    ${b.filename_groups ? '<p class="small">Saved rules · ' + esc(b.filename_groups.name) + '</p>' : ''}
     ${b.production.plates.length ? btn('platePack ' + k, 'All saved plates · 3MF ZIP', 'outline', 'download') : ''}`,
     'Download',
     async (d) => {
-      const units =
-        d.scope === 'selection'
-          ? selection
-          : d.scope.startsWith('batch.')
-            ? b.batches.find((g) => g.id === d.scope.slice(6)).ids
-            : []
-      await exportFile(k, d.format, { units, remaining: d.scope === 'remaining', group: d.group })
+      await exportFile(k, d.format, { ...exportScope(b, selection, d.scope), group: d.group })
       closeModal()
       notice('Download prepared. Check pieces after printing.')
     }

@@ -26,6 +26,7 @@ pub struct Host {
     changes: watch::Sender<u64>,
     pub origin: String,
     pub(crate) instance: uuid::Uuid,
+    pub folders: crate::folders::Folders,
     pub cad: Option<std::path::PathBuf>,
     pub rendering: Arc<tokio::sync::Semaphore>,
     pub native: Option<Arc<crate::slicing::Native>>,
@@ -40,6 +41,7 @@ impl Host {
             changes,
             origin,
             cad: None,
+            folders: Default::default(),
             rendering: Arc::new(tokio::sync::Semaphore::new(1)),
             native: None,
             sending: Default::default(),
@@ -124,7 +126,15 @@ pub fn router(host: Host) -> Router {
                 ))
             }),
         )
-        .route("/api/legacy/{action}", post(crate::legacy::import))
+        .route("/api/folders", get(crate::folders::list))
+        .route(
+            "/api/folders/{id}",
+            get(crate::folders::inspect).post(crate::folders::accept),
+        )
+        .route(
+            "/api/legacy/{action}",
+            post(crate::legacy::import).layer(DefaultBodyLimit::max(1024 * 1024 * 1024)),
+        )
         .route("/health", get(|| async { "Print Partner ready" }))
         .route("/api/login", post(login))
         .route("/api/session", get(session))
@@ -170,6 +180,13 @@ pub fn router(host: Host) -> Router {
             post(crate::services::answer),
         )
         .route("/api/spoolman", post(crate::services::refresh))
+        .route(
+            "/api/watch/{printer}",
+            get(crate::monitor::review).post(crate::monitor::save),
+        )
+        .route("/api/watch/{printer}/{alert}", post(crate::monitor::seen))
+        .route("/api/photo/{printer}", post(crate::monitor::photo))
+        .route("/api/targets/{job}", get(crate::devices::targets))
         .route("/api/farm", get(crate::devices::info))
         .route("/api/connect/{printer}", post(crate::devices::configure))
         .route("/api/status/{printer}", post(crate::devices::status))
@@ -586,6 +603,19 @@ async fn read_doc(
             .flat_map(|v| &v.files)
             .find(|f| f.hash == id)
             .ok_or_else(|| Error::Missing("Document missing.".into()))?;
+        if file.path.to_ascii_lowercase().ends_with(".pdf") {
+            let cache = format!("pdf/v2/{id}");
+            let pages: Vec<String> = if let Some(saved) = host.store()?.private(&cache)? {
+                serde_json::from_str(&saved)?
+            } else {
+                let data = host.store()?.file(&id)?;
+                let pages = pdf_pages(&data)?;
+                host.store()?
+                    .set_private(&cache, &serde_json::to_string(&pages)?)?;
+                pages
+            };
+            return Ok(Json(json!({"pages":pages})));
+        }
         let cache = format!("document/v1/{}/{}", file.kind, id);
         if let Some(text) = host.store()?.private(&cache)? {
             return Ok(Json(json!({"text":text})));

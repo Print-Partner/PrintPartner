@@ -136,7 +136,7 @@ pages.library = () =>
       ),
     ]) +
     tick('archived', 'Archived')
-  }</div><div id="watchUpdates"></div><div id="libraryList">${libraryRows()}</div></div>
+  }</div><div id="folderUpdates"></div><div id="watchUpdates"></div><div id="libraryList">${libraryRows()}</div></div>
 <div class="flow">${block(
     'Saved kits',
     entries(S.presets)
@@ -167,7 +167,42 @@ Object.assign(actions, {
   revisionFiles: (k) => upload(k),
   document: async (id) => {
     const d = await api('document/' + id)
-    modal('Source document', `<div class="text">${esc(d.text)}</div>`, '', null, true)
+    if (!d.pages) return modal('Source document', `<div class="text">${esc(d.text)}</div>`, '', null, true)
+    modal(
+      'Source document',
+      select(
+        'page',
+        'Page',
+        d.pages.map((_, i) => [i, String(i + 1)])
+      ) +
+        field('find', 'Search pages', '', 'search') +
+        '<div id="pdfText" class="text"></div>',
+      '',
+      null,
+      true
+    )
+    const page = $('dialog [name=page]'),
+      q = $('dialog [name=find]'),
+      body = $('#pdfText')
+    function draw() {
+      const term = q.value.trim().toLowerCase()
+      const match = d.pages
+        .map((s, i) => ({ s, i }))
+        .filter(({ s, i }) => (term ? s.toLowerCase().includes(term) : i === +page.value))
+      body.innerHTML =
+        match
+          .map(
+            ({ s, i }) =>
+              `<h3>Page ${i + 1} of ${d.pages.length}</h3>${esc(s || 'No readable text. Download the original to view this page.')}`
+          )
+          .join('') || empty('No matching pages.')
+    }
+    page.onchange = () => {
+      q.value = ''
+      draw()
+    }
+    q.oninput = draw
+    draw()
   },
   documents: () => modal('Kit documents', fileRows(docs(working(S.builds[key])))),
   sourceInfo: (k) => {
@@ -176,6 +211,9 @@ Object.assign(actions, {
       'Source details',
       field('name', 'Name', s.name, 'text', 'required') +
         field('category', 'Category', s.category) +
+        (s.repository
+          ? ''
+          : `<p class="small">For local monitoring, start the host with <code>--watch ${esc(k)}=/absolute/folder</code>. Only you can publish a change.</p>`) +
         (s.repository
           ? field('pin', 'Branch, tag or commit', s.pin) +
             tick('watch', 'Include this repository in scheduled monitoring', s.watch)
@@ -217,6 +255,17 @@ async function syncSource(k, d) {
   }
 }
 async function monitorReport() {
+  const folders = $('#folderUpdates')
+  if (owner() && folders) {
+    const report = await api('folders')
+    if (!folders.isConnected) return
+    folders.innerHTML = entries(report)
+      .map(
+        ([id, r]) =>
+          `<div class="entry row"><div class="grow"><strong>${esc(S.sources[id]?.name)} · Watched folder</strong><p>${r.error ? esc(r.error) : r.at ? plural(r.added.length + r.removed.length + r.changed.length, 'change') + ' · ' + date(r.at * 1000) : 'Checking files…'}</p></div>${btn('folderReview ' + id, 'Check folder')}</div>`
+      )
+      .join('')
+  }
   const node = $('#watchUpdates'),
     { versions, hours } = await api('monitor')
   if (!node?.isConnected || !+hours) return
@@ -308,30 +357,68 @@ Object.assign(actions, {
   tree: async (hash) => {
     modal('Part tree', '<p>Reading product structure…</p>')
     const marker = $('#dialogTitle')
-    const rows = await api('machine/' + hash)
+    let rows
+    try {
+      rows = await api('machine/' + hash)
+    } catch (err) {
+      if (dialog.open && marker === $('#dialogTitle'))
+        modal(
+          'Cannot read part tree',
+          `<p>${esc(err.message)}</p><p>The source is unchanged.</p>${btn('tree ' + hash, 'Try again')}`
+        )
+      return
+    }
     if (!dialog.open || marker !== $('#dialogTitle')) return
     modal(
       'Part tree',
       field('find', 'Search names, IDs and instances', '', 'search') +
-        `<p>${rows.length} occurrences · ${esc(hash.slice(0, 12))}</p><div class="scroll" id="tree"></div>`,
+        `<p>${rows.length} occurrences · ${esc(hash.slice(0, 12))}</p><div id="selectedPart" role="status"></div><div class="scroll" id="tree"></div><div id="treePages" class="row"></div>`,
       '',
       null,
       true
     )
-    const input = $('dialog input')
-    input.oninput = () => {
-      const q = input.value.toLowerCase()
-      $('#tree').innerHTML =
-        rows
-          .filter((r) => [r.name, r.product_id, r.instance].join(' ').toLowerCase().includes(q))
-          .slice(0, 800)
+    const input = $('dialog input'),
+      tree = $('#tree')
+    let offset = 0
+    const draw = () => {
+      const q = input.value.toLowerCase(),
+        list = rows
+          .map((r, i) => [r, i])
+          .filter(([r]) => [r.name, r.product_id, r.instance].join(' ').toLowerCase().includes(q))
+      tree.innerHTML =
+        list
+          .slice(offset, offset + 200)
           .map(
-            (r) =>
-              `<p style="padding-left:${Math.min(r.depth, 15) * 15}px">${r.depth ? '↳ ' : ''}<strong>${esc(r.name)}</strong> ${esc(r.instance)} · ${esc(r.product_id)}</p>`
+            ([r, i]) =>
+              `<div style="padding-left:${Math.min(r.depth, 12) * 12}px">${btn('occurrence ' + i, (r.depth ? '↳ ' : '') + r.name + ' · ' + (r.instance || r.product_id), 'link')}</div>`
           )
           .join('') || empty('No matching components.')
+      $('#treePages').innerHTML =
+        (offset ? btn('treePage -200', 'Previous') : '') +
+        badge(list.length + ' matches') +
+        (offset + 200 < list.length ? btn('treePage 200', 'Next') : '')
+      tree.scrollTop = 0
     }
-    input.oninput()
+    actions.treePage = (n) => {
+      offset += Number(n)
+      draw()
+    }
+    actions.occurrence = (n) => {
+      const r = rows[n],
+        parents = [r.name]
+      for (let i = +n - 1, depth = r.depth; i >= 0 && depth; i--)
+        if (rows[i].depth < depth) {
+          parents.unshift(rows[i].name)
+          depth = rows[i].depth
+        }
+      $('#selectedPart').innerHTML =
+        `<strong>${esc(parents.join(' / '))}</strong><p>Product ${esc(r.product_id)} · Instance ${esc(r.instance || 'root')} · ${rows.filter((x) => x.product_id === r.product_id).length} in assembly</p>`
+    }
+    input.oninput = () => {
+      offset = 0
+      draw()
+    }
+    draw()
   },
   fromManifest: () => planModal(() => chooseKit('plan')),
   importSteps: () => chooseKit('steps'),
@@ -445,7 +532,7 @@ actions.refs = async () => {
     repo = $('dialog [name=repository]').value
   const result = await api('github/refs', { repository: repo })
   if (!box.isConnected) return
-  box.innerHTML = select('ref', 'First 100 of each kind', [
+  box.innerHTML = select('ref', 'Branches and tags (up to 1,000 each)', [
     ['', 'Choose'],
     ...entries(result).flatMap(([kind, items]) => items.map((n) => [n, n + ' · ' + kind])),
   ])
@@ -454,3 +541,27 @@ actions.refs = async () => {
   }
 }
 actions.knowledge = (source, version) => downloadFile('knowledge/' + source + '/' + version)
+
+actions.folderReview = async (id) => {
+  const base = S.version
+  const r = await api('folders/' + id)
+  const sections = ['added', 'changed', 'removed'].filter((k) => r[k].length)
+  modal(
+    'Folder changes · ' + S.sources[id].name,
+    '<p>Save a new source revision. Existing plans stay on their current versions until you compare and accept changes.</p>' +
+      (sections
+        .map(
+          (k) =>
+            `<h3>${nice(k)} · ${r[k].length}</h3><div class="scroll">${r[k].map((name) => `<p>${esc(name)}</p>`).join('')}</div>`
+        )
+        .join('') || empty('No changes found.')),
+    sections.length ? 'Save revision' : '',
+    async () => {
+      await api('folders/' + id, { base, digest: r.digest, request: uid() })
+      await snapshot()
+      closeModal()
+      render()
+      notice('Saved a new revision. Compare it from Plan.')
+    }
+  )
+}

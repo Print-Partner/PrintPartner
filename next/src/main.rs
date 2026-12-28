@@ -47,6 +47,9 @@ struct Options {
     /// Enable isolated STEP mesh previews with this Open CASCADE prefix (Linux)
     #[arg(long, env = "PP_NEXT_CAD")]
     cad: Option<PathBuf>,
+    /// Watch source-id=/absolute/folder for changes. Publication requires owner review.
+    #[arg(long,conflicts_with_all=["connect","import_legacy","restore"])]
+    watch: Vec<String>,
     /// Launch a dedicated Chromium window alongside the local host
     #[arg(long)]
     desktop: bool,
@@ -235,6 +238,10 @@ async fn run(opts: Options) -> Done<()> {
             printpartner_next::slicing::Native::open(&path, &dir)?,
         ));
     }
+    let source_state = host.store()?.read();
+    host.folders = printpartner_next::folders::Folders::open(&opts.watch, &dir, &source_state)?;
+    drop(source_state);
+    tokio::spawn(printpartner_next::folders::Folders::monitor(host.clone()));
     tokio::spawn(printpartner_next::sources::worker(host.clone()));
     tokio::spawn(printpartner_next::sources::monitor(host.clone()));
     tokio::spawn(printpartner_next::services::worker(host.clone()));

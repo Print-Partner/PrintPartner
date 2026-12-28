@@ -14,8 +14,8 @@ const password = require('node:crypto').randomUUID()
 const dir = process.env.PP_EVIDENCE
 const errors = []
 let service, url
-async function start() {
-  service = spawn(binary, ['--data', root], { stdio: ['ignore', 'pipe', 'inherit'] })
+async function start(args = []) {
+  service = spawn(binary, ['--data', root, ...args], { stdio: ['ignore', 'pipe', 'inherit'] })
   await Promise.race([
     once(service.stdout, 'data').then(([b]) => {
       url = b.toString().split('\n')[0].split(' ').at(-1)
@@ -77,11 +77,11 @@ async function run(test) {
     const context = await browser.newContext({ viewport: { width: 1440, height: 960 } })
     page = await open(context, true)
     await test(page, {
-      restart: async () => {
+      restart: async (args = []) => {
         const hash = new URL(page.url()).hash
         await page.close()
         await stop()
-        await start()
+        await start(args)
         page = await open(await browser.newContext(), false)
         await page.goto(url + '/' + hash)
         await page.reload()

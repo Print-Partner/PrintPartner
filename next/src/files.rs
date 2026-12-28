@@ -199,77 +199,6 @@ impl Mesh {
     }
 }
 
-fn from_3mf(name: &str, data: &[u8]) -> Result<Blobs> {
-    let inner = unpack(data, FILE_LIMIT)?;
-    let mut out = Map::new();
-    for (idx, (_, bytes)) in inner
-        .iter()
-        .filter(|(path, _)| path.to_lowercase().ends_with(".model"))
-        .enumerate()
-    {
-        let bad = || Error::Invalid(format!("The 3MF mesh in {name} could not be read."));
-        let xml = std::str::from_utf8(bytes).map_err(|_| bad())?;
-        let doc = roxmltree::Document::parse(xml).map_err(|_| bad())?;
-        let scale = match doc.root_element().attribute("unit").unwrap_or("millimeter") {
-            "millimeter" => 1.0,
-            "micron" => 0.001,
-            "centimeter" => 10.0,
-            "inch" => 25.4,
-            "foot" => 304.8,
-            "meter" => 1000.0,
-            _ => return Err(bad()),
-        };
-        for (n, mesh) in doc
-            .descendants()
-            .filter(|n| n.tag_name().name() == "mesh")
-            .enumerate()
-        {
-            let mut vertices = vec![];
-            for v in mesh
-                .descendants()
-                .filter(|v| v.tag_name().name() == "vertex")
-            {
-                let coord = |axis| -> Result<f32> {
-                    Ok(v.attribute(axis)
-                        .ok_or_else(bad)?
-                        .parse::<f32>()
-                        .map_err(|_| bad())?
-                        * scale)
-                };
-                vertices.push([coord("x")?, coord("y")?, coord("z")?]);
-            }
-            let mut binary = vec![0; 84];
-            for tri in mesh
-                .descendants()
-                .filter(|v| v.tag_name().name() == "triangle")
-            {
-                binary.extend([0; 12]);
-                for field in ["v1", "v2", "v3"] {
-                    let j = tri
-                        .attribute(field)
-                        .ok_or_else(bad)?
-                        .parse::<usize>()
-                        .map_err(|_| bad())?;
-                    for c in vertices.get(j).ok_or_else(bad)? {
-                        binary.extend(c.to_le_bytes())
-                    }
-                }
-                binary.extend([0; 2]);
-                require(
-                    binary.len() <= FILE_LIMIT as usize,
-                    "The 3MF model is too large.",
-                )?
-            }
-            let count = ((binary.len() - 84) / 50) as u32;
-            binary[80..84].copy_from_slice(&count.to_le_bytes());
-            out.insert(
-                format!("{name}.parts/mesh-{}-{}.stl", idx + 1, n + 1),
-                binary,
-            );
-        }
-    }
-    Ok(out)
-}
 pub fn inspect(path: &str, bytes: &[u8]) -> Result<Asset> {
     path_ok(path)?;
     require(
@@ -373,7 +302,7 @@ pub fn catalog(input: Blobs) -> Result<(Vec<Asset>, Blobs)> {
     };
     for (path, data) in input {
         if path.to_lowercase().ends_with(".3mf") {
-            for (n, d) in from_3mf(&path, &data)? {
+            for (n, d) in crate::three_mf::parts(&path, &data)? {
                 add(&n, d)?
             }
         }
@@ -384,22 +313,7 @@ pub fn catalog(input: Blobs) -> Result<(Vec<Asset>, Blobs)> {
 }
 pub fn document(file: &Asset, data: &[u8]) -> Result<String> {
     if file.path.to_lowercase().ends_with(".pdf") {
-        require(
-            data.len() <= 32 * 1024 * 1024,
-            "For text extraction choose a PDF of at most 32 MiB.",
-        )?;
-        let pdf = lopdf::Document::load_mem(data)
-            .map_err(|_| Error::Invalid("This PDF could not be read.".into()))?;
-        require(!pdf.is_encrypted(), "Choose an unencrypted PDF.")?;
-        let pages: Vec<_> = pdf.get_pages().into_keys().collect();
-        require(
-            (1..=300).contains(&pages.len()),
-            "Choose a PDF with 1 to 300 pages.",
-        )?;
-        return pdf
-            .extract_text_with_limit(&pages, 16 * 1024 * 1024)
-            .map(|t| t.chars().take(1_000_000).collect())
-            .map_err(|_| Error::Invalid("No readable PDF text was found.".into()));
+        return Ok(pdf_pages(data)?.join("\n"));
     }
     require(
         matches!(file.kind.as_str(), "document" | "manifest"),
@@ -409,4 +323,38 @@ pub fn document(file: &Asset, data: &[u8]) -> Result<String> {
         .chars()
         .take(1_000_000)
         .collect())
+}
+
+pub fn pdf_pages(data: &[u8]) -> Result<Vec<String>> {
+    require(
+        data.len() <= 32 * 1024 * 1024,
+        "For text extraction choose a PDF of at most 32 MiB.",
+    )?;
+    let pdf = lopdf::Document::load_mem(data)
+        .map_err(|_| Error::Invalid("This PDF could not be read.".into()))?;
+    require(!pdf.is_encrypted(), "Choose an unencrypted PDF.")?;
+    let pages = pdf.get_pages();
+    require(
+        (1..=300).contains(&pages.len()),
+        "Choose a PDF with 1 to 300 pages.",
+    )?;
+    let mut left = 1_000_000usize;
+    pages
+        .into_keys()
+        .map(|n| {
+            let t = pdf
+                .extract_text_with_limit(&[n], 16 * 1024 * 1024)
+                .map_err(|_| {
+                    Error::Invalid(format!(
+                        "Could not extract text on page {n}. Download the original."
+                    ))
+                })?;
+            left = left.checked_sub(t.chars().count()).ok_or_else(|| {
+                Error::Invalid(
+                    "This PDF exceeds the text preview limit. Download the original.".into(),
+                )
+            })?;
+            Ok(t.trim().to_owned())
+        })
+        .collect()
 }

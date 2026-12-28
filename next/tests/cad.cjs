@@ -45,6 +45,11 @@ run(async (p, { restart }) => {
     await shot(p, 'mesh')
     await click(p, 'Part tree')
     await p.getByText(/1 occurrences/).waitFor()
+    await p.locator('#tree button').first().click()
+    await p
+      .locator('#selectedPart')
+      .getByText(/1 in assembly/)
+      .waitFor()
     const key = Object.values((await state(p)).sources)[0].versions[0].files[0].hash
     delete process.env.PP_NEXT_CAD
     p = await restart()

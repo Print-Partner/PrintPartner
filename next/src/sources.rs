@@ -330,20 +330,27 @@ pub async fn refs(
     let repo = repository(&body.repository)?;
     let mut result = Map::new();
     for kind in ["branches", "tags"] {
-        let r = github_get(
-            &host,
-            format!("https://api.github.com/repos/{repo}/{kind}?per_page=100"),
-            18,
-        )?;
-        let response: Vec<Value> =
-            serde_json::from_slice(&limited(r.send().await?, 2 * 1024 * 1024).await?)?;
-        let names: Vec<_> = response
-            .iter()
-            .filter_map(|v| v["name"].as_str())
-            .filter(|name| validate_ref(name).is_ok())
-            .map(str::to_owned)
-            .collect();
-        result.insert(kind.into(), names);
+        let mut items = vec![];
+        for page in 1..=10 {
+            let r = github_get(
+                &host,
+                format!("https://api.github.com/repos/{repo}/{kind}?per_page=100&page={page}"),
+                18,
+            )?;
+            let response: Vec<Value> =
+                serde_json::from_slice(&limited(r.send().await?, 2 * 1024 * 1024).await?)?;
+            let names: Vec<_> = response
+                .iter()
+                .filter_map(|v| v["name"].as_str())
+                .filter(|name| validate_ref(name).is_ok())
+                .map(str::to_owned)
+                .collect();
+            items.extend(names);
+            if response.len() < 100 {
+                break;
+            }
+        }
+        result.insert(kind.into(), items);
     }
     Ok(Json(json!(result)))
 }

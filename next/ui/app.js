@@ -65,7 +65,14 @@ const opts = (rows, value) =>
     .join('')
 const select = (name, label, rows, value, attr = '') =>
   `<label class="field">${esc(label)}<select name="${esc(name)}" ${attr}>${opts(rows, value)}</select></label>`
-const plural = (n, word) => n + ' ' + word + (n === 1 ? '' : 's'),
+// Journal replay checks the original receipt text, including older count labels.
+function receiptLabel({ message }) {
+  const layout = /^Published (\d+) plates$/.exec(message)
+  if (layout)
+    return Number(layout[1]) === 0 ? 'Plate layout cleared' : 'Saved ' + plural(Number(layout[1]), 'plate')
+  return message.replace(/^Assigned 1 copies to /, 'Assigned 1 copy to ')
+}
+const plural = (n, word, many = word + 's') => n + ' ' + (n === 1 ? word : many),
   nice = (s) => s.charAt(0).toUpperCase() + s.slice(1).replaceAll('_', ' ')
 const badge = (s, c = '') => `<span class="tag ${c}">${esc(s)}</span>`
 const title = (name, actions = '', kicker = '') =>
@@ -241,7 +248,7 @@ async function commit(command, after, base = S.version) {
   closeModal()
   if (after) await after(r)
   else render()
-  notice(r.message)
+  notice(receiptLabel(r))
   return r
 }
 function modal(name, content, save = '', fn = null, wide = false) {

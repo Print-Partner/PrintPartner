@@ -58,7 +58,7 @@ run(async (p) => {
     fs.renameSync(folder, path.join(tmp, 'moved'))
     const r = restore(full)
     assert.equal(r.status, 0, r.stderr)
-    assert.match(r.stdout, /Restored 1 builds and [1-9]/)
+    assert.match(r.stdout, /Restored 1 build and [1-9]/)
     const again = restore(full)
     assert.equal(again.status, 1)
     assert.match(again.stderr, /empty data directory/)

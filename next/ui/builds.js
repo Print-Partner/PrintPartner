@@ -411,7 +411,7 @@ function eventRows(events, count = 200) {
               e.build === e.id &&
               S.history.every((h) => h.id !== r.id || h.build !== e.build))
         )
-        return `<article class="entry row" tabindex="-1"><div class="grow"><strong>${esc(e.message)}</strong><p class="small">${date(e.at)} · ${esc(e.actor)}${burst?.undone ? ' · Reversed' : ''}</p></div>
+        return `<article class="entry row" tabindex="-1"><div class="grow"><strong>${esc(receiptLabel(e))}</strong><p class="small">${date(e.at)} · ${esc(e.actor)}${burst?.undone ? ' · Reversed' : ''}</p></div>
       ${b && view !== 'build' ? btn('go build ' + e.build + ' history', working(b).name, 'link') : ''}
       ${burst && !burst.undone && editable(b) ? btn('undo ' + e.id + ' ' + e.build, 'Undo', 'outline', 'undo') : ''}
       ${prior?.map((r, i) => btn('revision ' + e.build + ' ' + r.id, prior.length === 1 ? 'View plan' : 'Plan ' + (i + 1), 'outline', 'file')).join('') || ''}</article>`
@@ -430,7 +430,7 @@ function filterHistory(count) {
         (r) =>
           (view !== 'build' || r.build === key) &&
           (actor === 'All' || r.actor === actor) &&
-          r.message.toLowerCase().includes(q)
+          receiptLabel(r).toLowerCase().includes(q)
       ),
     count
   )

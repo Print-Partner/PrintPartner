@@ -17,7 +17,7 @@ function exportsDialog(k) {
     selection = view === 'build' && key === k && tab === 'bench' ? local.bench.ids : []
   const left = b.pieces.filter((u) => !verified(u))
   const scopes = [
-    ['all', 'All ' + b.pieces.length + ' copies'],
+    ['all', 'All ' + plural(b.pieces.length, 'copy', 'copies')],
     ['remaining', 'Remaining ' + left.length],
     ...(selection.length ? [['selection', 'Selected ' + selection.length]] : []),
     ...b.batches.map((g) => ['batch.' + g.id, g.name + ' · ' + g.ids.length]),
@@ -146,7 +146,7 @@ function platePanel(b, p, g, c) {
   return block(
     g.name,
     `<p>${esc(bed.name)} · ${bed.width} × ${bed.depth} mm · ${bed.margin} mm edge</p>${plateCanvas(g, c, p)}
-    <details><summary>${g.items.length} copies · ${left.length} outstanding</summary>${rows.join('')}</details>
+    <details><summary>${plural(g.items.length, 'copy', 'copies')} · ${left.length} outstanding</summary>${rows.join('')}</details>
     <div class="row">${g.items.length ? btn('plateDownload ' + g.id, '3MF', 'outline', 'download') : ''}${editable(b) && left.length ? btn('plateCheck ' + g.id, 'Check plate', 'primary', 'checked') : ''}${g.items.length && editable(b) && enabled('slicing', true) ? slicerActions(g) : ''}</div>`,
     g.items.length ? btn('plateView ' + g.id, '3D view', 'link', 'cube') : ''
   )
@@ -353,7 +353,7 @@ actions.plateView = async (id) => {
     plate = b.production.plates.find((p) => p.id === id)
   modal(
     plate.name + ' · 3D view',
-    `<p>${esc(plate.bed.name)} · ${plate.bed.width} × ${plate.bed.depth} mm · ${plate.items.length + ' ' + (plate.items.length === 1 ? 'copy' : 'copies')}</p>
+    `<p>${esc(plate.bed.name)} · ${plate.bed.width} × ${plate.bed.depth} mm · ${plural(plate.items.length, 'copy', 'copies')}</p>
   <canvas class="plateView" width="1100" height="650" aria-label="3D view of ${esc(plate.name)}"></canvas>
   <div id="angleTools" class="row"><p class="grow" role="status">Preparing the 3MF geometry…</p></div>`,
     '',

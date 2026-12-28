@@ -81,7 +81,7 @@ sections.overview = (b, p) => {
     n = b.pieces.filter((u) => u.mark === 'fitted').length
   return `<div class="split"><div class="flow">${block(
     'Build overview',
-    `<p>Revision ${b.revisions.length} · ${p.parts.length} parts · ${n} of ${b.pieces.length} fitted</p>${p.brief ? `<p class="text">${esc(p.brief)}</p>` : ''}${S.settings.orders && p.order.request ? `<h3>Customer request</h3><p class="text">${esc(p.order.request)}</p>` : ''}
+    `<p>Revision ${b.revisions.length} · ${plural(p.parts.length, 'part')} · ${n} of ${b.pieces.length} fitted</p>${p.brief ? `<p class="text">${esc(p.brief)}</p>` : ''}${S.settings.orders && p.order.request ? `<h3>Customer request</h3><p class="text">${esc(p.order.request)}</p>` : ''}
     ${p.pending.map((t) => badge(t, 'warn')).join(' ')}<div class="row">${btn('go build ' + key + ' bench', 'Open bench', 'primary', 'cube') + btn('documents', 'Kit documents', 'outline', 'file')}</div>`
   )}
     ${enabled('quotes', e.grams > 0 || e.minutes > 0) ? block('Remaining cost estimate', `<p>${grams(e.grams)} · ${e.minutes} minutes recorded</p><strong>${e.quote == null ? 'Incomplete estimate' : esc(S.settings.currency || 'USD') + ' ' + e.quote.toFixed(2)}</strong><p>${e.unknown_times} times unknown · ${e.unknown_weights} weights unknown</p><p>Machine time ${S.settings.machine_hour}/h · material ${S.settings.kg_cost}/kg</p>`) : ''}

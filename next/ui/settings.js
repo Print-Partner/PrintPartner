@@ -115,7 +115,7 @@ Object.assign(actions, {
           'Review previous workshop',
           `<p>Schema ${r.schema} · ${plural(r.sources, 'source')} · ${plural(r.files, 'file')}</p>
       <h3>${plural(r.builds, 'build')} · ${plural(r.revisions, 'accepted plan')} · ${plural(r.drafts, 'draft')}</h3>
-      <p>${r.copies === 1 ? '1 copy' : r.copies + ' copies'} · ${r.verified} verified · ${r.fitted} fitted · ${plural(r.plates, 'plate')}</p>
+      <p>${plural(r.copies, 'copy', 'copies')} · ${r.verified} verified · ${r.fitted} fitted · ${plural(r.plates, 'plate')}</p>
       <p>${plural(r.history, 'record')} · ${plural(r.printers, 'offline printer profile')}</p>
       ${r.warnings.map((s) => `<p class="small">${esc(s)}</p>`).join('')}
       ${S.version ? '<strong>Choose an empty workshop before importing.</strong>' : ''}`,
@@ -139,7 +139,7 @@ Object.assign(actions, {
         const r = await api('preflight', d.file)
         modal(
           'Backup contents',
-          `<p>${r.builds} builds · ${r.events} changes · ${r.files} files · ${bytes(r.bytes)}</p><p>${r.complete ? 'Full backup' : 'Light transfer · ' + r.missing.length + ' files missing'}</p>${S.version ? '<p>Start Print Partner with a new data directory to restore. You can also use Sync copies for a related workshop.</p>' : ''}`,
+          `<p>${plural(r.builds, 'build')} · ${plural(r.events, 'change')} · ${plural(r.files, 'file')} · ${bytes(r.bytes)}</p><p>${r.complete ? 'Full backup' : 'Light transfer · ' + r.missing.length + ' files missing'}</p>${S.version ? '<p>Start Print Partner with a new data directory to restore. You can also use Sync copies for a related workshop.</p>' : ''}`,
           !S.version && r.complete ? 'Restore into empty workshop' : '',
           async () => {
             await api('restore/' + r.digest, d.file)
@@ -221,7 +221,7 @@ actions.sync = () =>
             ['keep', 'Keep local and retain their change in history'],
           ]
           if (!v.reason) choices.push(['take', 'Apply incoming change'])
-          return `<article class="entry flow"><div class="row"><strong class="grow">${esc(v.message)}</strong>${v.conflict ? badge('Review', 'warn') : badge('Independent', 'ok')}</div>
+          return `<article class="entry flow"><div class="row"><strong class="grow">${esc(receiptLabel(v))}</strong>${v.conflict ? badge('Review', 'warn') : badge('Independent', 'ok')}</div>
         ${v.reason ? `<p class="warn">${esc(v.reason)}</p>` : ''}
         <details ${v.conflict ? 'open' : ''}><summary>Compare changes</summary><div class="fields"><div>Here<pre class="text">${esc(JSON.stringify(v.local, null, 2))}</pre></div><div>Incoming<pre class="text">${esc(JSON.stringify(v.command, null, 2))}</pre></div></div></details>
         ${select('d' + i, 'Decision', choices, v.conflict ? '' : 'take', 'required')}</article>`

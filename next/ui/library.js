@@ -101,7 +101,7 @@ function libraryRows(q = '', category = '', archived = false) {
         const files = v.files.filter((f) => [f.path, ...f.labels].join(' ').toLowerCase().includes(q))
         if (q && !s.name.toLowerCase().includes(q) && !files.length) return ''
         const f = files.find((x) => x.dimensions) || v.files.find((x) => x.dimensions)
-        return `<article class="entry row">${f ? model({ ...f, name: s.name, color: '#6074aa' }) : icon('shelves')}<div class="grow"><button type="button" class="name" data-act="source ${k}">${esc(s.name)}</button><p class="small">${esc(s.category)} · v${s.versions.length} · ${v.files.length} files ${s.watch ? '· watching' : ''}</p>${
+        return `<article class="entry row">${f ? model({ ...f, name: s.name, color: '#6074aa' }) : icon('shelves')}<div class="grow"><button type="button" class="name" data-act="source ${k}">${esc(s.name)}</button><p class="small">${esc(s.category)} · v${s.versions.length} · ${plural(v.files.length, 'file')} ${s.watch ? '· watching' : ''}</p>${
           q
             ? `<p>${esc(
                 files

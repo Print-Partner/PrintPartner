@@ -60,8 +60,12 @@ run(async (p, { restart }) => {
       .sort(),
     [initial[3], next.pieces[4].id].sort()
   )
+  await p.locator('#notice').getByText('Saved 1 plate', { exact: true }).waitFor()
+  await click(p.locator('#notice'), 'Dismiss')
   await shot(p, 'quantity')
   p = await restart()
   assert.deepEqual(await build(), next)
+  await click(p.locator('header'), 'History')
+  await p.locator('#entries').getByText('Saved 1 plate', { exact: true }).first().waitFor()
   console.log('PASS quantity growth carries three verified IDs and arranges only the two outstanding copies')
 })

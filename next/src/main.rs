@@ -242,8 +242,11 @@ async fn run(opts: Options) -> Done<()> {
         let report = db.preflight(&data)?;
         db.restore(&data, &report.digest)?;
         println!(
-            "Restored {} builds and {} files. Start Print Partner to sign in.",
-            report.builds, report.files
+            "Restored {} build{} and {} file{}. Start Print Partner to sign in.",
+            report.builds,
+            if report.builds == 1 { "" } else { "s" },
+            report.files,
+            if report.files == 1 { "" } else { "s" }
         );
         return Ok(());
     }

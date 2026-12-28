@@ -16,13 +16,28 @@ run(async (p) => {
   await click(p, 'Rest good')
   await click(p, 'Save inspection')
   await p.getByText('11 of 24 verified').waitFor()
-  const expected = await state(p)
-  const files = Object.values(expected.sources).flatMap((s) => s.versions.flatMap((v) => v.files))
-  assert.ok(files.length)
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'pp-restore-'))
-  await click(p, 'Settings')
   let child
   try {
+    const folder = path.join(tmp, 'original')
+    fs.mkdirSync(folder)
+    const documents = Array.from({ length: 260 }, (_, i) => {
+      const name = path.join(folder, 'Bracket-' + String(i).padStart(3, '0') + '.md')
+      fs.writeFileSync(name, 'Check bracket ' + i)
+      return name
+    })
+    await click(p, 'Library')
+    await click(p, 'Add files')
+    await p.locator('dialog [name=name]').fill('Bracket instructions')
+    await p.locator('dialog [name=files]').setInputFiles(documents)
+    await click(p, 'Save source')
+    await p.getByText('260 files', { exact: true }).waitFor()
+    await click(p, 'Close')
+    const expected = await state(p)
+    const files = Object.values(expected.sources).flatMap((s) => s.versions.flatMap((v) => v.files))
+    const [source, entry] = Object.entries(expected.sources).find(([, s]) => s.name === 'Bracket instructions')
+    assert.equal(entry.versions[0].files.length, 260)
+    await click(p, 'Settings')
     const target = path.join(tmp, 'recovered')
     const transfer = async (label) => {
       const [file] = await Promise.all([p.waitForEvent('download'), p.getByRole('link', { name: label }).click()])
@@ -40,27 +55,68 @@ run(async (p) => {
     await click(p, 'Inspect')
     await p.getByRole('heading', { name: 'Backup contents' }).waitFor()
     assert.equal(await button(p, 'Restore into empty workshop').count(), 0)
+    fs.renameSync(folder, path.join(tmp, 'moved'))
     const r = restore(full)
     assert.equal(r.status, 0, r.stderr)
     assert.match(r.stdout, /Restored 1 builds and [1-9]/)
     const again = restore(full)
     assert.equal(again.status, 1)
     assert.match(again.stderr, /empty data directory/)
-    child = spawn(binary, ['--data', target], { stdio: ['ignore', 'pipe', 'inherit'] })
-    await Promise.race([
-      once(child.stdout, 'data'),
-      once(child, 'exit').then(() => {
-        throw Error('Recovered host stopped')
-      }),
-    ])
-    const ctx = await p.context().browser().newContext()
-    const q = await ctx.newPage()
-    q.setDefaultTimeout(5000)
-    await q.goto(pathToFileURL(path.join(target, 'Open.html')).href)
-    await q.locator('[name=password]').fill(crypto.randomUUID())
-    await click(q, 'Create workshop')
-    await button(q, 'Builds').waitFor()
-    assert.deepEqual(await state(q), expected)
+    const password = crypto.randomUUID()
+    async function open(first) {
+      child = spawn(binary, ['--data', target], { stdio: ['ignore', 'pipe', 'inherit'] })
+      await Promise.race([
+        once(child.stdout, 'data'),
+        once(child, 'exit').then(() => {
+          throw Error('Recovered host stopped')
+        }),
+      ])
+      const ctx = await p.context().browser().newContext()
+      const page = await ctx.newPage()
+      page.setDefaultTimeout(5000)
+      await page.goto(pathToFileURL(path.join(target, 'Open.html')).href)
+      await page.locator('[name=password]').fill(password)
+      await click(page, first ? 'Create workshop' : 'Sign in')
+      await button(page, 'Builds').waitFor()
+      assert.deepEqual(await state(page), expected)
+      return page
+    }
+    const first = await open(true)
+    await click(first, 'Settings')
+    await click(first, 'Issue assistant key')
+    const token = await first.locator('dialog input[name=key]').inputValue()
+    await first.context().close()
+    child.kill('SIGKILL')
+    await once(child, 'exit')
+    fs.mkdirSync(folder)
+    fs.writeFileSync(documents[259], 'Different workshop')
+    const q = await open(false)
+    const ctx = q.context()
+    await click(q, 'Library')
+    const fileName = 'Bracket-259.md'
+    await q.getByLabel('Find sources and parts').fill(fileName)
+    await q.locator('#libraryList').getByText(fileName, { exact: true }).waitFor()
+    await click(q, 'Bracket instructions')
+    await q.getByText('260 files', { exact: true }).waitFor()
+    await q.getByLabel('Search files').fill(fileName)
+    assert.deepEqual(await q.locator('#sourceFiles strong').allTextContents(), [fileName])
+    await click(q, 'Close')
+    const tool = async (name, args) => {
+      const reply = await ctx.request.post(new URL('/mcp', q.url()).href, {
+        headers: { authorization: 'Bearer ' + token },
+        data: { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } },
+      })
+      assert.equal(reply.status(), 200)
+      const { result } = await reply.json()
+      assert.equal(result.isError, false)
+      return result.structuredContent.result
+    }
+    assert.deepEqual((await tool('list_sources', {})).sources, expected.sources)
+    assert.deepEqual(await tool('get_source_files', { source }), entry.versions)
+    assert.deepEqual(await tool('get_document', { source, version: entry.versions[0].id, path: fileName }), {
+      text: 'Check bracket 259',
+    })
+    await click(q, 'Builds')
     for (const file of files) {
       const data = await ctx.request.get(new URL('/api/file/' + file.hash, q.url()).href)
       assert.equal(data.status(), 200)
@@ -71,6 +127,9 @@ run(async (p) => {
         file.hash
       )
     }
+    console.log(
+      'PASS Library search, assistant inventory, 260 restored documents, IDs and hashes with original path absent then reused after restart'
+    )
     await click(q, 'Kestrel CoreXY')
     await q.getByText('Reprint Gantry corner #2', { exact: true }).waitFor()
     await click(q, 'Undo')

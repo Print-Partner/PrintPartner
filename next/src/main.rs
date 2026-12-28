@@ -53,7 +53,10 @@ struct Options {
     confirm_import: Option<String>,
     /// Optional absolute desktop slicer executable for opening a reviewed 3MF
     #[arg(long, requires = "desktop", conflicts_with = "share")]
-    slicer: Option<PathBuf>,
+    slicer: Vec<PathBuf>,
+    /// Watch a slicer configuration root. Repeat prusa=DIR, orca=DIR or bambu=DIR.
+    #[arg(long,conflicts_with_all=["connect","choose"])]
+    slicer_profiles: Vec<String>,
     /// Enable isolated STEP mesh previews with this Open CASCADE prefix (Linux)
     #[arg(long, env = "PP_NEXT_CAD")]
     cad: Option<PathBuf>,
@@ -348,11 +351,15 @@ async fn run(opts: Options) -> Done<()> {
         }
         host.cad = Some(root)
     }
-    if let Some(path) = &opts.slicer {
-        host.native = Some(std::sync::Arc::new(
-            printpartner_next::slicing::Native::open(path, &dir)?,
-        ));
+    if !opts.slicer.is_empty() {
+        let mut apps = Vec::new();
+        for path in &opts.slicer {
+            apps.push(printpartner_next::slicing::Native::open(path, &dir)?);
+        }
+        host.native = Some(std::sync::Arc::new(apps));
     }
+    host.profiles =
+        printpartner_next::profiles::Library::open(&opts.slicer_profiles, opts.desktop)?;
     if opts.desktop {
         if !local || opts.share || !opts.listen.ip().is_loopback() {
             return Err("Use the desktop Sharing controls for a LAN listener.".into());
@@ -362,7 +369,6 @@ async fn run(opts: Options) -> Done<()> {
         settings.root = dir.clone();
         for (flag, value) in [
             ("--cad", &opts.cad),
-            ("--slicer", &opts.slicer),
             ("--browser", &opts.browser),
             ("--lan-cert", &opts.lan_cert),
             ("--lan-key", &opts.lan_key),
@@ -371,6 +377,14 @@ async fn run(opts: Options) -> Done<()> {
                 settings.launch_args.push(flag.into());
                 settings.launch_args.push(path.clone());
             }
+        }
+        for value in &opts.slicer {
+            settings.launch_args.push("--slicer".into());
+            settings.launch_args.push(value.clone());
+        }
+        for value in &opts.slicer_profiles {
+            settings.launch_args.push("--slicer-profiles".into());
+            settings.launch_args.push(value.into());
         }
         for value in &opts.watch {
             settings.launch_args.push("--watch".into());
@@ -391,6 +405,7 @@ async fn run(opts: Options) -> Done<()> {
     tokio::spawn(printpartner_next::sources::monitor(host.clone()));
     tokio::spawn(printpartner_next::services::worker(host.clone()));
     tokio::spawn(printpartner_next::devices::poll(host.clone()));
+    tokio::spawn(host.profiles.clone().monitor(host.clone()));
     let window = if let Some(desktop) = host.desktop.clone() {
         let url = Url::from_file_path(&link).map_err(|_| "Choose an absolute path.")?;
         let hidden = opts.login_launch

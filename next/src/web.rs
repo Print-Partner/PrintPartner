@@ -31,7 +31,8 @@ pub struct Host {
     pub folders: crate::folders::Folders,
     pub cad: Option<std::path::PathBuf>,
     pub rendering: Arc<tokio::sync::Semaphore>,
-    pub native: Option<Arc<crate::slicing::Native>>,
+    pub native: Option<Arc<Vec<crate::slicing::Native>>>,
+    pub profiles: crate::profiles::Library,
     pub sending: Arc<Mutex<std::collections::BTreeSet<Id>>>,
 }
 impl Host {
@@ -48,6 +49,7 @@ impl Host {
             folders: Default::default(),
             rendering: Arc::new(tokio::sync::Semaphore::new(1)),
             native: None,
+            profiles: Default::default(),
             sending: Default::default(),
         }
     }
@@ -131,6 +133,8 @@ pub fn router(host: Host) -> Router {
                     "\n",
                     include_str!("../ui/integrations.js"),
                     "\n",
+                    include_str!("../ui/profiles.js"),
+                    "\n",
                     include_str!("../ui/brief.js"),
                     "\nstart().catch(fail);"
                 ))
@@ -194,6 +198,10 @@ pub fn router(host: Host) -> Router {
         .route(
             "/api/slicer",
             get(crate::slicing::list).post(crate::slicing::configure),
+        )
+        .route(
+            "/api/profiles",
+            get(crate::profiles::list).post(crate::profiles::edit),
         )
         .route("/api/slicer/start", post(crate::slicing::start))
         .route("/api/slicer/handoff", post(crate::slicing::handoff))

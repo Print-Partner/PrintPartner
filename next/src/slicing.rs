@@ -4,6 +4,7 @@ use crate::{
     domain::*,
     error::*,
     exports::{Options, collect, generate},
+    profiles::{Choice, Process},
     sources::{client, limited},
     storage::{Store, hash},
     web::{Host, download},
@@ -86,7 +87,20 @@ impl Native {
             staging,
         })
     }
-    fn send(&self, id: &str, bytes: &[u8]) -> Result<()> {
+    fn id(&self) -> Id {
+        hash(self.path.as_os_str().as_encoded_bytes())
+    }
+    fn label(&self) -> String {
+        self.path
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned()
+    }
+    fn accepts_process(&self) -> bool {
+        self.label().to_ascii_lowercase().starts_with("prusa")
+    }
+    fn send(&self, id: &str, bytes: &[u8], process: Option<&Process>) -> Result<()> {
         let file = self.staging.join(format!("plate-{id}-{}.3mf", hash(bytes)));
         let mut opts = fs::OpenOptions::new();
         opts.write(true).create_new(true);
@@ -105,6 +119,22 @@ impl Native {
             "Slicer or staged plate changed before opening.",
         )?;
         let mut cmd = std::process::Command::new(&self.path);
+        if let Some(process) = process {
+            require(
+                self.accepts_process(),
+                "Choose the settings in the native slicer.",
+            )?;
+            let ini = process.ini()?;
+            let settings = self.staging.join(format!("print-{id}.ini"));
+            let mut f = opts.open(&settings)?;
+            f.write_all(ini.as_bytes())?;
+            f.sync_all()?;
+            ensure(
+                settings.canonicalize()? == settings && fs::read_to_string(&settings)? == ini,
+                "Print settings changed before handoff.",
+            )?;
+            cmd.arg("--load").arg(settings);
+        }
         cmd.arg(file).env_clear();
         for name in [
             "HOME",
@@ -142,6 +172,8 @@ pub struct Start {
     build: Id,
     plate: Id,
     id: Id,
+    app: Option<Id>,
+    profile: Option<Choice>,
 }
 #[derive(Serialize, Deserialize, Clone)]
 struct Slice {
@@ -152,6 +184,14 @@ struct Slice {
     layout: Id,
     input: String,
     endpoint_id: String,
+    #[serde(default)]
+    app: Option<Id>,
+    #[serde(default)]
+    profile: Option<Choice>,
+    #[serde(default)]
+    profile_name: Option<String>,
+    #[serde(default)]
+    process: Option<Process>,
     at: i64,
     state: String,
     artifact: Option<String>,
@@ -220,8 +260,14 @@ pub async fn list(App(host): App<Host>, h: HeaderMap) -> Result<Json<Value>> {
     for raw in stmt.query_map([], |r| r.get::<_, String>(0))? {
         jobs.push(serde_json::from_str::<Slice>(&raw?)?)
     }
+    let apps: Vec<_> = host
+        .native
+        .iter()
+        .flat_map(|v| v.iter())
+        .map(|app| json!({"id":app.id(),"label":app.label(),"process":app.accepts_process()}))
+        .collect();
     Ok(Json(
-        json!({"jobs":jobs,"native":host.native.is_some(),"external":config(&db).is_ok()}),
+        json!({"jobs":jobs,"apps":apps,"native":host.native.is_some(),"external":config(&db).is_ok()}),
     ))
 }
 async fn reserve(
@@ -232,6 +278,16 @@ async fn reserve(
 ) -> Result<(Slice, Option<Vec<u8>>)> {
     require(Uuid::parse_str(&s.id).is_ok(), "Use a unique slicing ID.")?;
     tokio::task::spawn_blocking(move || {
+        require(
+            native || s.app.is_none(),
+            "Choose a desktop slicer only for handoff.",
+        )?;
+        let (profile_name, process) = s
+            .profile
+            .as_ref()
+            .map(|choice| choice.resolve(&host))
+            .transpose()?
+            .unzip();
         let options = Options {
             version: s.base,
             plate: Some(s.plate.clone()),
@@ -269,6 +325,10 @@ async fn reserve(
             layout: b.production.revision.clone(),
             input: hash(&bytes),
             endpoint_id,
+            app: s.app,
+            profile: s.profile,
+            profile_name,
+            process,
             at: now(),
             state: "unknown".into(),
             artifact: None,
@@ -277,7 +337,14 @@ async fn reserve(
         if db.private(&format!("slice/{}", j.id))?.is_some() {
             let old = job(&db, &j.id)?;
             ensure(
-                old.input == j.input && old.build == j.build && old.endpoint_id == j.endpoint_id,
+                old.input == j.input
+                    && old.build == j.build
+                    && old.endpoint_id == j.endpoint_id
+                    && old.app == j.app
+                    && old.profile == j.profile
+                    && old.plate == j.plate
+                    && old.plan == j.plan
+                    && old.layout == j.layout,
                 "This slicing ID was already used.",
             )?;
             return Ok((old, None));
@@ -291,16 +358,30 @@ async fn reserve(
 pub async fn handoff(
     App(host): App<Host>,
     h: HeaderMap,
-    Json(s): Json<Start>,
+    Json(mut s): Json<Start>,
 ) -> Result<Json<Value>> {
     host.owner(&h)?;
     let native = host.native.clone().ok_or_else(|| {
         Error::Conflict("Start this desktop host with --slicer to enable native handoff.".into())
     })?;
+    let index = native
+        .iter()
+        .position(|app| {
+            s.app
+                .as_ref()
+                .map_or(native.len() == 1, |id| *id == app.id())
+        })
+        .ok_or_else(|| Error::Conflict("Choose an available desktop slicer.".into()))?;
+    require(
+        s.profile.is_none() || native[index].accepts_process(),
+        "Choose print settings in this desktop application.",
+    )?;
+    s.app = Some(native[index].id());
     let (mut j, bytes) = reserve(host.clone(), h, s, true).await?;
     if let Some(input) = bytes {
         let id = j.id.clone();
-        tokio::task::spawn_blocking(move || native.send(&id, &input))
+        let process = j.process.clone();
+        tokio::task::spawn_blocking(move || native[index].send(&id, &input, process.as_ref()))
             .await
             .map_err(|_| Error::Interrupted)??;
         j.state = "launched".into();
@@ -312,7 +393,7 @@ pub async fn handoff(
 async fn update(host: Host, mut j: Slice, request: reqwest::RequestBuilder) -> Result<Json<Value>> {
     let data: Value = serde_json::from_slice(&limited(request.send().await?, 32768).await?)?;
     ensure(
-        data["id"] == j.id && data["input"] == j.input,
+        data["id"] == j.id && data["input"] == j.input && data["process"] == json!(j.process),
         "Slicer returned an unrelated result.",
     )?;
     let db = host.store()?;
@@ -372,10 +453,16 @@ pub async fn start(
         let db = host.store()?;
         config(&db)?
     };
-    let req = client(60)?
-        .post(endpoint(&c, &j)?)
-        .bearer_auth(c.token)
-        .body(bytes);
+    let url = endpoint(&c, &j)?;
+    let client = client(60)?;
+    let req = if let Some(process) = &j.process {
+        client
+            .post(format!("{url}/process"))
+            .header("x-print-process", serde_json::to_string(process)?)
+    } else {
+        client.post(url)
+    };
+    let req = req.bearer_auth(c.token).body(bytes);
     update(host, j, req).await
 }
 pub async fn control(

@@ -100,6 +100,14 @@ run(async (p, { restart }) => {
         ' plate bytes.'
     )
     if (process.env.PP_TEST_ADAPTER) {
+      const printDir = path.join(dir, 'prusa', 'print')
+      fs.mkdirSync(printDir, { recursive: true })
+      const settingsFile = path.join(printDir, 'Shells.ini')
+      fs.writeFileSync(
+        settingsFile,
+        'layer_height = 0.22\nfill_density = 14%\nperimeters = 4\npost_process = must-not-load'
+      )
+      p = await restart(['--slicer-profiles', 'prusa=' + path.dirname(printDir)])
       const k = Object.keys((await state(p)).builds)[0]
       const post = async (name, obj, code = 200) => {
         const reply = await p.request.post(new URL('/api/' + name, p.url()).href, {
@@ -115,14 +123,56 @@ run(async (p, { restart }) => {
       await p.locator('dialog [name=token]').fill(secret)
       await click(p, 'Connect service')
       await p.locator('dialog').waitFor({ state: 'hidden' })
+      await post('command', {
+        request: crypto.randomUUID(),
+        base: (await state(p)).version,
+        command: {
+          op: 'farm',
+          action: {
+            kind: 'printer',
+            printer: {
+              name: 'Test bench',
+              model: 'Core',
+              driver: 'manual',
+              width: 250,
+              depth: 250,
+              height: 250,
+              nozzle: 0.4,
+            },
+          },
+        },
+      })
+      await p.reload()
       const S = await state(p),
         q = { build: k, base: S.version, plate: S.builds[k].production.plates[0].id, id: crypto.randomUUID() }
       await button(p, 'Slice').first().click()
+      const profiles = await (await p.request.get(new URL('/api/profiles', p.url()).href)).json()
+      const profile = profiles.profiles.find((x) => x.name === 'Shells')
+      const choice = { id: profile.id, version: profile.version }
+      await p.locator('dialog [name=processId]').selectOption(profile.id)
+      fs.appendFileSync(settingsFile, '\ntop_solid_layers = 5')
+      await post('slicer/start', { ...q, profile: choice }, 409)
+      fs.writeFileSync(
+        settingsFile,
+        'layer_height = 0.22\nfill_density = 14%\nperimeters = 4\npost_process = must-not-load'
+      )
       await click(p, 'Slice with service')
       await p.getByText('Running', { exact: true }).waitFor()
       const jobs = await p.request.get(new URL('/api/slicer', p.url()).href)
       q.id = (await jobs.json()).jobs[0].id
-      assert.equal((await wait(q.id)).state, 'complete')
+      const finished = await wait(q.id)
+      assert.equal(finished.state, 'complete')
+      assert.equal(finished.process.perimeters, 4)
+      assert.equal((await req(q.id, 'POST', plate)).status, 409)
+      const ini = fs.readFileSync(path.join(dir, 'jobs', q.id, 'process.ini'), 'utf8')
+      assert.doesNotMatch(ini, /must-not-load|post_process/)
+      const generated = fs.readFileSync(path.join(dir, 'jobs', q.id, 'part.gcode'), 'utf8')
+      assert.match(generated, /; layer_height = 0\.22\b/)
+      assert.match(generated, /; perimeters = 4\b/)
+      assert.match(generated, /; fill_density = 14%/)
+      console.log(
+        'PASS selected profile applied in G-code, stale profile refused and custom scripts excluded'
+      )
       p = await restart()
       await button(p, 'Production').waitFor()
       await button(p, 'Slice').first().click()
@@ -136,6 +186,19 @@ run(async (p, { restart }) => {
       const alternate = await post('slicer/start', { ...q, id: crypto.randomUUID() })
       await post('slicer/cancel/' + alternate.id, {})
       assert.equal((await wait(alternate.id)).state, 'cancelled')
+      await click(p, 'Queue G-code')
+      await p
+        .locator('#preview')
+        .getByText(/linked ·/)
+        .waitFor()
+      await p.locator('dialog button[type=submit]').click()
+      await p.locator('[data-job]').waitFor()
+      const queued = Object.values((await state(p)).farm.queue.jobs)
+      assert.equal(queued.length, 1)
+      assert.equal(queued[0].phase, 'queued')
+      assert.equal(queued[0].start, false)
+      assert.equal(queued[0].file.hash, status.artifact)
+      console.log('PASS verified G-code moved directly to queue with no dispatch')
       const command = {
         op: 'layout',
         build: k,
@@ -144,7 +207,9 @@ run(async (p, { restart }) => {
       await post('command', { request: crypto.randomUUID(), base: (await state(p)).version, command })
       const stale = await p.request.get(new URL('/api/slicer/result/' + q.id, p.url()).href)
       assert.equal(stale.status(), 409)
-      console.log('PASS product adapter, authenticated result after restart, cancellation, stale plate refusal')
+      console.log(
+        'PASS product adapter, authenticated result after restart, cancellation, stale plate refusal'
+      )
     }
   } finally {
     await stop()

@@ -544,6 +544,7 @@ function render() {
   if (view === 'build' && tab === 'plan') bindPlan()
   if (view === 'builds') bindBuilds()
   if (view === 'all_production') bindWork()
+  if (view === 'profiles') bindProfiles()
   if (!offline && view === 'library') monitorReport().catch(fail)
   if (!offline && (view === 'farm' || view === 'all_production' || view === 'today' || (view === 'build' && tab === 'production')))
     refreshFarm().catch(fail)

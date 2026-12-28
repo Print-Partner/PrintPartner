@@ -13,6 +13,18 @@ const base = fs.mkdtempSync(path.join(os.tmpdir(), 'pp-window-'))
 let data = path.join(base, 'desktop')
 const wrapper = path.join(base, 'browser')
 const slicer = path.join(base, 'OrcaSlicer')
+const prusa = path.join(base, 'PrusaSlicer')
+const profiles = path.join(base, 'profiles')
+fs.mkdirSync(path.join(profiles, 'print'), { recursive: true })
+fs.writeFileSync(
+  path.join(profiles, 'print', 'Trial.ini'),
+  'layer_height = 0.21\nfill_density = 16%\npost_process = excluded'
+)
+fs.writeFileSync(
+  prusa,
+  '#!/bin/sh\n[ "$#" = 3 ] && [ "$1" = "--load" ] && [ -f "$3" ] && cat "$2" > "$3.profile"\n',
+  { mode: 0o700 }
+)
 const password = crypto.randomUUID()
 let remote = process.env.PP_TEST_REMOTE,
   service,
@@ -47,7 +59,13 @@ async function launch(saved = false, choose = false) {
       wrapper,
       '--data',
       data,
-      ...(choose ? ['--choose'] : remote ? (saved ? [] : ['--connect', remote]) : ['--slicer', slicer]),
+      ...(choose
+        ? ['--choose']
+        : remote
+          ? saved
+            ? []
+            : ['--connect', remote]
+          : ['--slicer', slicer, '--slicer', prusa, '--slicer-profiles', 'prusa=' + profiles]),
     ],
     {
       env: {
@@ -303,6 +321,16 @@ async function main() {
     const file = entries.find((n) => n.endsWith('.3mf'))
     assert.equal(fs.readFileSync(path.join(staging, file + '.seen'), 'utf8'), 'accepted\n')
     assert.equal(fs.readFileSync(path.join(staging, file)).subarray(0, 2).toString(), 'PK')
+    await p.locator('dialog [name=desktopApp]').selectOption({ index: 1 })
+    await p.locator('dialog [name=processId]').selectOption({ index: 1 })
+    await click(p, 'Open in desktop slicer')
+    await p.getByText('Launched', { exact: true }).nth(1).waitFor()
+    const overlay = fs.readdirSync(staging).find((n) => n.endsWith('.profile'))
+    assert.equal(
+      fs.readFileSync(path.join(staging, overlay), 'utf8'),
+      'fill_density = 16.0%\nlayer_height = 0.21\n'
+    )
+    assert.equal(fs.readdirSync(staging).filter((n) => n.endsWith('.seen')).length, 1)
   }
   if (process.env.PP_TEST_TRAY) {
     const tray = (label) =>
@@ -362,6 +390,8 @@ async function main() {
       args.includes('--login-launch') &&
         args.includes(wrapper) &&
         args.includes(slicer) &&
+        args.includes(prusa) &&
+        args.includes('prusa=' + profiles) &&
         args.includes(data)
     )
     const previous = fs.readFileSync(process.env.PP_TEST_TRAY, 'utf8')
@@ -465,7 +495,7 @@ async function main() {
   console.log(
     remote
       ? 'PASS connected desktop, no extra database, browser profile and reopen'
-      : 'PASS standalone desktop lifecycle, authenticated reopen and one native slicer handoff'
+      : 'PASS standalone desktop lifecycle, authenticated reopen and two selected native slicer handoffs'
   )
 }
 main()

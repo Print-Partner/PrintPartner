@@ -1,11 +1,11 @@
 function optionalServices() {
-  return `<div class="row">${btn('sliceSettings', 'Slicing') + btn('slices all', 'Slicing jobs', 'link', 'clock')}</div><div class="row">${btn('services', 'Inventory and notifications') + btn('deliveries', 'Delivery log', 'link', 'clock')}</div>`
+  return `<div class="row">${btn('sliceSettings', 'Slicing') + btn('go profiles', 'Slicer profiles') + btn('slices all', 'Slicing jobs', 'link', 'clock')}</div><div class="row">${btn('services', 'Inventory and notifications') + btn('deliveries', 'Delivery log', 'link', 'clock')}</div>`
 }
 function slicerActions(g) {
   return btn('slices ' + g.id, 'Slice', 'outline', 'cube')
 }
 async function slices(plate) {
-  const x = await api('slicer'),
+  const [x, catalog] = await Promise.all([api('slicer'), api('profiles')]),
     all = plate === 'all',
     b = S.builds[key]
   const g = all ? null : b.production.plates.find((v) => v.id === plate)
@@ -22,7 +22,8 @@ async function slices(plate) {
       const controls =
         remote && x.external
           ? j.state === 'complete' && current
-            ? btn('result ' + j.id, 'Download G-code', 'primary', 'download')
+            ? btn('result ' + j.id, 'Download G-code', 'primary', 'download') +
+              (printers().length ? btn('queueSlice ' + j.id + ' ' + j.build, 'Queue G-code') : '')
             : ['unknown', 'running', 'cancelling', 'cancel_pending'].includes(j.state)
               ? btn('control status ' + j.id + ' ' + plate, 'Refresh') +
                 (['running', 'unknown'].includes(j.state)
@@ -31,21 +32,22 @@ async function slices(plate) {
               : ''
           : ''
       return `<article class="entry"><div class="row"><strong class="grow">${esc(accept(build)?.name || 'Previous build')}</strong>${badge(nice(j.state))}</div>
-      <p>${date(j.at * 1000)} · ${remote ? 'Slicing service' : 'Desktop'}${j.size ? ' · ' + bytes(j.size) : ''} · ${esc(j.id.slice(0, 8))}</p>
+      <p>${date(j.at * 1000)} · ${remote ? 'Slicing service' : 'Desktop'}${j.size ? ' · ' + bytes(j.size) : ''} · ${esc(j.id.slice(0, 8))}${j.profile_name ? ' · ' + esc(j.profile_name) : ''}</p>
       ${current ? '' : '<p class="warn">An older plan or layout. Slice the current plate.</p>'}
       ${j.state === 'unknown' ? '<p>Check the slicer before starting another job.</p>' : ''}
       <div class="row">${controls}</div></article>`
     })
     .join('')
   const controls = g
-    ? `<div class="row">${x.native ? btn('slice handoff ' + plate, 'Open in desktop slicer') : ''}
+    ? `${plateProfiles(x, catalog)}<div class="row">${x.native ? btn('slice handoff ' + plate, 'Open in desktop slicer') : ''}
     ${x.external ? btn('slice start ' + plate, 'Slice with service', 'primary') : ''}${!x.external ? btn('sliceSettings', 'Set up slicing') : ''}
     ${btn('plateDownload ' + plate, 'Save 3MF', 'link', 'download')}</div>`
-    : ''
+    : btn('go profiles', 'Manage slicer profiles', 'link', 'sliders')
   modal(
     g ? 'Slice ' + g.name : 'Slicing jobs',
     `<p>Check bed, material and profile in the slicer before use. Slicing never starts a printer.</p>${controls}${items || empty('No slicing jobs yet.')}`
   )
+  if (g) local.sliceAction = bindPlateProfiles(catalog, x)
 }
 Object.assign(actions, {
   slices,
@@ -55,7 +57,13 @@ Object.assign(actions, {
       'Slicing',
       `<p>${x.native ? 'A desktop slicer is available.' : 'Start the host with --slicer and a trusted executable to open plates on this computer.'}</p>
       <p>Service ${x.external ? 'enabled' : 'off'}. The optional pp-slicer service uses the PrusaSlicer profile set on its host. Credentials stay here.</p>` +
-        field('endpoint', 'Local service address', '', 'url', 'required placeholder="http://127.0.0.1:8092"') +
+        field(
+          'endpoint',
+          'Local service address',
+          '',
+          'url',
+          'required placeholder="http://127.0.0.1:8092"'
+        ) +
         field('token', 'Service token', '', 'password', 'autocomplete="off" minlength="32" required') +
         (x.external ? btn('disableSlice', 'Disconnect service', 'danger') : ''),
       'Connect service',
@@ -71,9 +79,17 @@ Object.assign(actions, {
     closeModal()
     notice('Slicing service disconnected.')
   },
-  slice: async (mode, plate) => {
-    await api('slicer/' + mode, { base: S.version, build: key, plate, id: uid() })
-    await slices(plate)
+  slice: (mode, plate) => local.sliceAction(mode, plate),
+  queueSlice: async (id, build) => {
+    const result = await api('slicer/result/' + id, undefined, true)
+    const transfer = new DataTransfer()
+    transfer.items.add(
+      new File([await result.blob()], 'plate-' + id + '.gcode', { type: 'application/octet-stream' })
+    )
+    stage(build)
+    const input = $('dialog [name=file]')
+    input.files = transfer.files
+    await input.onchange()
   },
   control: async (mode, id, plate) => {
     await api('slicer/' + mode + '/' + id, {})
@@ -154,7 +170,10 @@ actions.readSpools = async () => {
   closeModal()
   await go('stock')
   notice(
-    count + ' spools updated. ' + skipped + ' without a usable color or material. Refresh after posting usage.'
+    count +
+      ' spools updated. ' +
+      skipped +
+      ' without a usable color or material. Refresh after posting usage.'
   )
 }
 actions.deliveries = async (build) => {

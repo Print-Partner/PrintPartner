@@ -9,7 +9,7 @@ use axum::{
     routing::get,
 };
 use clap::Parser;
-use printpartner_next::{files::unpack, storage::hash};
+use printpartner_next::{files::unpack, profiles::Process, storage::hash};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::HashMap,
@@ -45,6 +45,8 @@ struct Job {
     input: String,
     state: String,
     artifact: Option<String>,
+    #[serde(default)]
+    process: Option<Process>,
     size: u64,
 }
 type Jobs = Arc<Mutex<HashMap<String, (Job, Option<oneshot::Sender<()>>)>>>;
@@ -120,7 +122,7 @@ async fn guard(State(service): State<Service>, r: Request, next: Next) -> Respon
     }
     next.run(r).await
 }
-async fn execute(s: Service, id: String, mut abort: oneshot::Receiver<()>) {
+async fn execute(s: Service, id: String, mut abort: oneshot::Receiver<()>, has_process: bool) {
     let dir = s.cfg.data.join(&id);
     let result = dir.join("part.gcode");
     let mut cmd = tokio::process::Command::new(&s.cfg.executable);
@@ -136,6 +138,9 @@ async fn execute(s: Service, id: String, mut abort: oneshot::Receiver<()>) {
     cmd.arg("--datadir").arg(&dir);
     if let Some(f) = &s.cfg.profile {
         cmd.arg("--load").arg(f);
+    }
+    if has_process {
+        cmd.arg("--load").arg(dir.join("process.ini"));
     }
     cmd.args(["--export-gcode", "--dont-arrange", "--output"])
         .arg(&result)
@@ -184,6 +189,30 @@ async fn start(
     Path(id): Path<String>,
     body: Bytes,
 ) -> Result<Json<Job>, Fail> {
+    enqueue(s, id, body, None)
+}
+async fn with_process(
+    State(s): State<Service>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Json<Job>, Fail> {
+    let process: Process =
+        serde_json::from_slice(headers.get("x-print-process").ok_or(INVALID)?.as_bytes())
+            .map_err(|_| INVALID)?;
+    enqueue(s, id, body, Some(process))
+}
+fn enqueue(
+    s: Service,
+    id: String,
+    body: Bytes,
+    process: Option<Process>,
+) -> Result<Json<Job>, Fail> {
+    let ini = process
+        .as_ref()
+        .map(Process::ini)
+        .transpose()
+        .map_err(|_| INVALID)?;
     if Uuid::parse_str(&id).is_err() || body.len() as u64 > MAX {
         return Err(INVALID);
     }
@@ -195,12 +224,13 @@ async fn start(
         input,
         state: "running".into(),
         artifact: None,
+        process,
         size: 0,
     };
     {
         let mut jobs = s.jobs.lock().map_err(|_| IO)?;
         if let Some((old, _)) = jobs.get(&id) {
-            return if old.input == item.input {
+            return if old.input == item.input && old.process == item.process {
                 Ok(Json(old.clone()))
             } else {
                 Err(StatusCode::CONFLICT)
@@ -212,10 +242,13 @@ async fn start(
         let dir = s.cfg.data.join(&id);
         fs::create_dir(&dir).map_err(|_| IO)?;
         persist(&dir.join("input.3mf"), &body)?;
+        if let Some(data) = &ini {
+            persist(&dir.join("process.ini"), data.as_bytes())?;
+        }
         save(&s.cfg, &item)?;
         jobs.insert(id.clone(), (item.clone(), Some(cancel)));
     }
-    tokio::spawn(execute(s, id, rx));
+    tokio::spawn(execute(s, id, rx, ini.is_some()));
     Ok(Json(item))
 }
 async fn status(State(s): State<Service>, Path(id): Path<String>) -> Result<Json<Job>, Fail> {
@@ -312,6 +345,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
     let app = Router::new()
         .route("/jobs/{id}", get(status).post(start).delete(cancel))
+        .route("/jobs/{id}/process", axum::routing::post(with_process))
         .route("/jobs/{id}/result", get(artifact))
         .layer(DefaultBodyLimit::max(MAX as usize))
         .layer(middleware::from_fn_with_state(state.clone(), guard))

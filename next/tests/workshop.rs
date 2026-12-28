@@ -586,6 +586,19 @@ fn plate_placement_is_atomic_and_all_exports_agree() {
             .count(),
         5
     );
+    let pack = unpack(&output(&s, "stl"), 1_000_000).unwrap();
+    assert_eq!(pack.len(), 5);
+    assert_eq!(pack["manifest.json"], output(&s, "manifest"));
+    let manifest: Value = serde_json::from_slice(&pack["manifest.json"]).unwrap();
+    let units = manifest["units"].as_array().unwrap();
+    assert_eq!(units.len(), 4);
+    for (i, row) in units.iter().enumerate() {
+        let expected_id = format!("first.u{}", i + 1);
+        assert_eq!(row["unit"], expected_id);
+        let path = row["path"].as_str().unwrap();
+        assert!(path.ends_with(&format!("__{expected_id}.stl")));
+        assert_eq!(pack[path], blobs[row["sha256"].as_str().unwrap()]);
+    }
     let html = String::from_utf8(output(&s, "checklist")).unwrap();
     assert_eq!(html.matches("type=\"checkbox\"").count(), 4);
     assert!(html.contains("data:image/png;base64,"));

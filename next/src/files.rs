@@ -58,16 +58,38 @@ pub fn unpack(input: &[u8], limit: u64) -> Result<Blobs> {
     }
     Ok(out)
 }
+fn write_entry(zip: &mut ZipWriter<Cursor<Vec<u8>>>, name: &str, data: &[u8]) -> Result<()> {
+    path_ok(name)?;
+    zip.start_file(
+        name,
+        SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated),
+    )?;
+    zip.write_all(data)?;
+    Ok(())
+}
 pub fn archive(files: Blobs) -> Result<Vec<u8>> {
     let mut zip = ZipWriter::new(Cursor::new(vec![]));
     for (name, data) in files {
-        path_ok(&name)?;
-        zip.start_file(
-            name,
-            SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated),
-        )?;
-        zip.write_all(&data)?;
+        write_entry(&mut zip, &name, &data)?;
     }
+    Ok(zip.finish()?.into_inner())
+}
+
+pub(crate) fn model_pack(paths: Map<&str>, files: &Blobs, manifest: &[u8]) -> Result<Vec<u8>> {
+    let mut zip = ZipWriter::new(Cursor::new(vec![]));
+    let mut first = std::collections::BTreeMap::<&str, String>::new();
+    for (path, digest) in paths {
+        if let Some(original) = first.get(digest) {
+            // Give every copy a matching local ZIP header and reuse the compressed mesh.
+            path_ok(&path)?;
+            zip.deep_copy_file(original, &path)?;
+        } else {
+            let model = files.get(digest).ok_or(Error::Interrupted)?;
+            write_entry(&mut zip, &path, model)?;
+            first.insert(digest, path);
+        }
+    }
+    write_entry(&mut zip, "manifest.json", manifest)?;
     Ok(zip.finish()?.into_inner())
 }
 

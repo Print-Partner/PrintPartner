@@ -1,7 +1,7 @@
 use crate::{
     domain::*,
     error::*,
-    files::{Mesh, archive},
+    files::{Mesh, archive, model_pack},
     production::{Placement, Plate},
     storage::{Blobs, Store, hash},
     web::{Host, download},
@@ -522,7 +522,7 @@ pub fn generate(b: &Build, opt: &Options, kind: &str, files: &Blobs) -> Result<O
             out("kit.zip", zip, archive(data)?)
         }
         "stl" | "manifest" => {
-            let mut data = Blobs::new();
+            let mut paths = Map::new();
             let mut units = Vec::<Value>::new();
             let mut size = 0;
             for (i, (part, u)) in records.into_iter().enumerate() {
@@ -543,7 +543,7 @@ pub fn generate(b: &Build, opt: &Options, kind: &str, files: &Blobs) -> Result<O
                         size <= LIMIT && i < 9999,
                         "Select fewer copies for this ZIP.",
                     )?;
-                    data.insert(path, bytes.clone());
+                    paths.insert(path, part.hash.as_str());
                 }
             }
             let manifest = serde_json::to_vec_pretty(
@@ -552,8 +552,7 @@ pub fn generate(b: &Build, opt: &Options, kind: &str, files: &Blobs) -> Result<O
             if kind == "manifest" {
                 return out("manifest.json", "application/json", manifest);
             }
-            data.insert("manifest.json".into(), manifest);
-            out("models.zip", zip, archive(data)?)
+            out("models.zip", zip, model_pack(paths, files, &manifest)?)
         }
         _ => Err(Error::Invalid("Choose a supported export format.".into())),
     }

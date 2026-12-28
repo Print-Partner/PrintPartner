@@ -471,6 +471,7 @@ Object.assign(actions, {
 const nav = {
   builds: 'grid',
   today: 'today',
+  all_production: 'cube',
   library: 'shelves',
   stock: 'stock',
   farm: 'farm',
@@ -542,8 +543,9 @@ function render() {
   main.innerHTML = pages[view]()
   if (view === 'build' && tab === 'plan') bindPlan()
   if (view === 'builds') bindBuilds()
+  if (view === 'all_production') bindWork()
   if (!offline && view === 'library') monitorReport().catch(fail)
-  if (!offline && (view === 'farm' || view === 'today' || (view === 'build' && tab === 'production')))
+  if (!offline && (view === 'farm' || view === 'all_production' || view === 'today' || (view === 'build' && tab === 'production')))
     refreshFarm().catch(fail)
   if (matchMedia('(max-width: 1040px)').matches)
     for (const n of $$('nav .on')) n.scrollIntoView({ block: 'nearest', inline: 'nearest' })

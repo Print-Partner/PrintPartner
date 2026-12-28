@@ -121,6 +121,8 @@ pub fn router(host: Host) -> Router {
                     "\n",
                     include_str!("../ui/connections.js"),
                     "\n",
+                    include_str!("../ui/workshop.js"),
+                    "\n",
                     include_str!("../ui/settings.js"),
                     "\n",
                     include_str!("../ui/integrations.js"),

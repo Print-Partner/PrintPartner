@@ -832,7 +832,33 @@ body:has(dialog[open]) {
 .text {
   white-space: pre-wrap;
 }
-@media (max-width: 1150px) {
+.work-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 2.1fr) minmax(300px, 1fr);
+  gap: 26px;
+  align-items: start;
+}
+.work-grid > * { min-width: 0; overflow-wrap: anywhere; }
+.work-filter { gap: 10px; }
+.work-filter .chips { gap: 4px; }
+.work-filter button { padding-inline: 10px; }
+.workcard .meter { width: 31%; min-width: 175px; }
+.workcard > .row > .grow { flex-basis: 135px; }
+.work-grid .jump { display: none; }
+.workcard canvas { border-radius: 10px; background: var(--soft); }
+.workmachine { gap: 10px; }
+.workmachine > .link { align-self: flex-start; }
+#recognition:empty { display: none; }
+@media (max-width: 920px) {
+  .work-grid { grid-template-columns: minmax(0, 1fr); }
+  .work-grid .jump { display: inline-flex; }
+}
+@media (max-width: 600px) {
+  .workcard .meter { width: 100%; }
+  .workcard .row { gap: 8px; }
+  .work-filter button { padding-inline: 6px; font-size: 13px; }
+}
+@media (max-width: 1270px) {
   .bar {
     flex-wrap: wrap;
     padding: 12px 0 8px;

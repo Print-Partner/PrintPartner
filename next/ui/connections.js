@@ -36,7 +36,8 @@ async function refreshFarm() {
     if (node) node.innerHTML = printerStatus(data, k)
   }
   const pane = $('#schedule')
-  if (pane) pane.innerHTML = schedule(report.suggestions)
+  if (pane && report.base === S.version) pane.innerHTML = schedule(report.suggestions)
+  if (view === 'all_production') updateWorkReport(report)
 }
 function printerStatus(d, id) {
   if (d?.unavailable) return badge('Unlock or replace the saved connection', 'warn')
@@ -723,7 +724,7 @@ Object.assign(actions, {
   undoDismiss: (receipt) => farmAction({ kind: 'undo_dismiss', receipt }),
 })
 setInterval(() => {
-  if (me && (view === 'farm' || view === 'today' || local.notify) && !dialog.open && !busy)
+  if (me && (view === 'farm' || view === 'all_production' || view === 'today' || local.notify) && !dialog.open && !busy)
     refreshFarm().catch(fail)
 }, 30000)
 

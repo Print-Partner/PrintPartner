@@ -102,6 +102,7 @@ Open [the local workshop](http://127.0.0.1:8181). The host requires its configur
 
 ## Optional tools
 
+- To [find printers on your network](docs/discovery.md), open **Farm → Connection → Find printers**. PrusaLink checks local DNS and mDNS together. You can also look up a short hostname for a PrusaLink, Moonraker or Bambu printer. Review the address before saving.
 - Use **Farm** for manual printer profiles first. Enable communication separately under **Settings**. Review the destination, mode and file before every send. Upload only is the default. **Upload and start print** can move a real machine. A timeout means the outcome is unknown. Check the printer and its history, then reconcile. Never resend to test a connection.
 - **Inventory and notifications** supports Spoolman consumption review and optional destinations. **Delivery log** records unknown outcomes. Home Assistant and Bambu LAN connections read status. The latter requires one public printer CA certificate in PEM format, a serial and an access code. The certificate must support verification at the printer IP.
 - **Issue assistant key** creates a bearer key for `/mcp`. An authenticated assistant can stage proposals. Inspect them under **Review proposals** and authorize only the intended change. A draft still needs plan acceptance. Give the key only to a client you trust to confirm changes. A browser session alone cannot call MCP.

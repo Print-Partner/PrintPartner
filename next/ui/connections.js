@@ -588,7 +588,6 @@ Object.assign(actions, {
       const input = $('#printerHost')
       const box = $('#foundPrinters')
       const reset = () => {
-        delete box.dataset.pending
         box.replaceChildren()
         $('dialog #error').replaceChildren()
       }
@@ -1117,14 +1116,15 @@ async function printerLookup(id, kind) {
   const box = $('#foundPrinters')
   const input = $('#printerHost').value.trim()
   const searching = kind === 'nearby'
-  const pending = (box.dataset.pending = uid())
   $('dialog #error').replaceChildren()
-  box.textContent = searching
-    ? input
-      ? 'Looking up the local hostname…'
-      : 'Finding printers on the local network…'
-    : 'Checking the address without credentials…'
-  const current = () => box.isConnected && box.dataset.pending === pending
+  const pending = document.createTextNode(
+    searching
+      ? input
+        ? 'Looking up the local hostname…'
+        : 'Finding printers on the local network…'
+      : 'Checking the address without credentials…'
+  )
+  box.replaceChildren(pending)
   let reply
   try {
     reply = await api(
@@ -1132,11 +1132,11 @@ async function printerLookup(id, kind) {
       searching ? { hostname: input } : { endpoint: $('dialog [name=endpoint]').value }
     )
   } catch (err) {
-    if (!current() && err.status !== 401) return
+    if (!pending.isConnected && err.status !== 401) return
     box.replaceChildren()
     throw err
   }
-  if (!current()) return
+  if (!pending.isConnected) return
   if (!searching) {
     box.textContent = reply.login_required
       ? 'This address answered and requires a login. Confirm the printer before entering credentials.'

@@ -1,5 +1,5 @@
 'use strict'
-const { run, click, button, state, shot, assert } = require('./browser.cjs')
+const { run, click, button, state, assert } = require('./browser.cjs')
 const { once } = require('node:events')
 const http = require('node:http')
 const dgram = require('node:dgram')
@@ -68,7 +68,7 @@ run(async (p, { restart }) => {
     await api(find, { hostname: 'https://studio.example' }, 400)
     assert.match(await api(find, { hostname: 'studio', server: '127.0.0.1' }, 422), /unknown field .server./)
     assert.deepEqual(names, [])
-    const old = await add('Already here', 'prusa_link')
+    const old = await add('Iris', 'prusa_link')
     await api('connect/' + old, { enabled: false, endpoint: 'http://192.168.4.30:80' })
     const before = await state(p)
     const original = await api('connect/' + id)
@@ -78,18 +78,44 @@ run(async (p, { restart }) => {
     const host = p.locator('#printerHost'),
       address = p.locator('dialog [name=endpoint]'),
       results = p.locator('#foundPrinters')
-    await host.fill('StUdIo')
+    // Delay only delivery of an actual lookup response until the input changes.
+    const gate = Promise.withResolvers()
+    const active = Promise.withResolvers()
+    await p.route(
+      '**/api/' + find,
+      async (route) => {
+        const response = await route.fetch()
+        active.resolve()
+        await gate.promise
+        await route.fulfill({ response })
+      },
+      { times: 1 }
+    )
+    await host.fill('studio')
+    await click(p, 'Find printers')
+    await active.promise
+    await host.fill('orchid')
+    gate.resolve()
+    await p.waitForFunction(() => !document.querySelector('[data-act^="nearby "]').dataset.busy)
+    assert.equal(await results.textContent(), '')
+    assert.equal(await address.inputValue(), '')
+    await host.fill('Studio')
     await host.press('Enter')
     await button(p, 'Use address').waitFor()
-    assert.deepEqual(names, ['studio'])
+    assert.deepEqual(names, ['studio', 'studio'])
     assert.equal(await results.locator('.entry').count(), 2)
     assert.equal(await results.getByText('Local DNS', { exact: true }).count(), 2)
-    await results.getByText('Already added · Already here').waitFor()
+    await results.getByText('Already added · Iris').waitFor()
     assert.equal(await address.inputValue(), '')
-    await shot(p, 'printer-dns')
+    const capture = async (which) => {
+      if (process.env.PP_EVIDENCE)
+        await p.screenshot({ path: process.env.PP_EVIDENCE + '/' + which + '.png', animations: 'disabled' })
+    }
+    await p.setViewportSize({ width: 1440, height: 960 })
+    await capture('printer-dns')
     await p.setViewportSize({ width: 390, height: 844 })
     assert.equal(await p.locator('dialog').evaluate((el) => el.scrollWidth === el.clientWidth), true)
-    await shot(p, 'printer-dns-mobile')
+    await capture('printer-dns-mobile')
     await click(p, 'Use address')
     assert.equal(await address.inputValue(), 'http://192.168.4.21')
     assert.deepEqual(await api('connect/' + id), original)
@@ -122,7 +148,7 @@ run(async (p, { restart }) => {
         known: null,
       })
     }
-    assert.deepEqual(names, ['studio', 'missing', 'studio', 'studio'])
+    assert.deepEqual(names, ['studio', 'studio', 'missing', 'studio', 'studio'])
     console.log(
       'PASS local DNS, private results, saved printer detection, three drivers, login challenge, no connection or queue changes'
     )

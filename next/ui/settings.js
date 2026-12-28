@@ -1,0 +1,225 @@
+pages.settings = () =>
+  title('Settings', btn('logout', 'Sign out')) +
+  `<div class="split"><div class="flow">${block('Workshop', `<p>${esc(me.name)} · ${nice(me.access)}</p>${owner() ? btn('preferences', 'Preferences', 'primary', 'sliders') + btn('devices', 'Paired devices', 'outline', 'grid') + btn('changePassword', 'Change password', 'link') : ''}`)}
+  ${owner() ? block('Backup and transfer', `<p>Full backups include your private build history and files. Light transfers require matching source files on the other workshop. Sign-in credentials stay on this device.</p><div class="row"><a class="button outline" href="/api/backup/full" download>Full backup</a><a class="button outline" href="/api/backup/light" download>Light transfer</a>${btn('restore', 'Inspect backup') + btn('sync', 'Sync copies')}</div>`) : ''}
+  ${owner() && typeof connectionSettings === 'function' ? connectionSettings() : ''}</div>
+  <div class="flow">${block('Using the workshop', `<p>Each revision keeps a record of what was accepted. A new draft stays separate until you review it.</p>${btn('help', 'Workflow and keys', 'link', 'help') + (owner() ? btn('demo', 'Add example build', 'link', 'cube') : '')}`)}
+  ${owner() ? block('Assistant access', `<p>Generate an access key for an authenticated assistant on this host. Review proposed edits before applying them. Revoke the key in Paired devices.</p>${btn('assistant', 'Issue assistant key') + btn('proposals', 'Review proposals')}`) : ''}</div></div>`
+const toolsShown = ['hardware', 'machine', 'quotes', 'slicing', 'schedule']
+Object.assign(actions, {
+  preferences: () => {
+    const s = S.settings
+    modal(
+      'Preferences',
+      tick('orders', 'Enable Orders', s.orders) +
+        `<div class="fields">${select('theme', 'Theme', ['system', 'light', 'dark'], s.theme) + select('home', 'Start page', Object.keys(nav), s.home)}</div>
+    <h3>Planning tools</h3><p>Auto shows a tool when a build has relevant data. Showing a tool never connects a device.</p><div class="fields">${toolsShown.map((n) => select(n, nice(n), ['Auto', 'Show', 'Hide'], s.modules[n] === undefined ? 'Auto' : s.modules[n] ? 'Show' : 'Hide')).join('')}</div>
+    <h3>Cost estimate</h3><div class="fields">${field('currency', 'Currency', s.currency || 'USD') + field('kg_cost', 'Per kg', s.kg_cost, 'number', 'min="0" step=".01"') + field('machine_hour', 'Per hour', s.machine_hour, 'number', 'min="0" step=".01"')}</div>`,
+      'Save settings',
+      (d) => {
+        const modules = Object.fromEntries(
+          toolsShown.filter((n) => d[n] !== 'Auto').map((n) => [n, d[n] === 'Show'])
+        )
+        local.filters = {}
+        return commit({
+          op: 'settings',
+          settings: {
+            ...s,
+            modules,
+            orders: !!d.orders,
+            currency: d.currency,
+            kg_cost: +d.kg_cost,
+            machine_hour: +d.machine_hour,
+            theme: d.theme,
+            home: d.home,
+          },
+        })
+      }
+    )
+  },
+  changePassword: () =>
+    modal(
+      'Change password',
+      field('current', 'Current password', '', 'password', 'required autocomplete="current-password"') +
+        field(
+          'replacement',
+          'New password',
+          '',
+          'password',
+          'required autocomplete="new-password" minlength="12"'
+        ) +
+        field(
+          'repeat',
+          'Repeat new password',
+          '',
+          'password',
+          'required autocomplete="new-password" minlength="12"'
+        ) +
+        '<p>Choose at least 12 characters. This signs out all devices and revokes pairing codes and assistant keys. Sign in again with the new password.</p>',
+      'Change and sign out',
+      async ({ current, replacement, repeat }) => {
+        if (replacement !== repeat) throw Error('New passwords must match.')
+        await api('password', { current, replacement })
+        clearSession()
+        await start()
+      }
+    ),
+  devices: async () => {
+    const devices = await api('devices')
+    modal(
+      'Paired devices',
+      devices
+        .map(
+          (d) =>
+            `<div class="row entry"><div class="grow"><strong>${esc(d.name)}</strong><p>${nice(d.access)} · expires ${date(d.expires * 1000)}</p></div>${d.id === me.id ? badge('This device') : btn('revoke ' + d.id, 'Revoke', 'danger')}</div>`
+        )
+        .join('') +
+        tick('write', 'Grant full owner access, including backups and connections') +
+        '<p>Pairing is read-only by default. Use a code once within five minutes.</p>',
+      'Create pairing code',
+      async (d) => {
+        const { code } = await api('pair', { write: !!d.write })
+        modal(
+          'Pair a device',
+          `<p>On the other device open ${esc(location.origin)} and choose Use a pairing code.</p><h2>${esc(code)}</h2><p>${d.write ? 'Owner' : 'Read only'} · expires in five minutes</p>`
+        )
+      }
+    )
+  },
+  revoke: async (k) => {
+    await api('revoke/' + k, {})
+    await actions.devices()
+  },
+  assistant: async () => {
+    const { key } = await api('assistant-key', {})
+    modal(
+      'Assistant credentials',
+      `<p>Use ${esc(location.origin)}/mcp with a Bearer token. Store the key privately. It is shown once and expires in 14 days.</p>${field('key', 'Assistant key', key, 'password', 'readonly autocomplete="off"') + btn('copyKey', 'Copy key')}`
+    )
+  },
+  copyKey: async () => {
+    await navigator.clipboard.writeText($('[name=key]').value)
+    closeModal()
+    notice('Copied. Keep the key private.')
+  },
+  restore: () =>
+    modal(
+      'Inspect a backup',
+      field('file', 'Full backup or transfer', '', 'file', 'required') +
+        '<p>Restoring needs an empty workshop. Inspection leaves your data intact.</p>',
+      'Inspect',
+      async (d) => {
+        const r = await api('preflight', d.file)
+        modal(
+          'Backup contents',
+          `<p>${r.builds} builds · ${r.events} changes · ${r.files} files · ${bytes(r.bytes)}</p><p>${r.complete ? 'Full backup' : 'Light transfer · ' + r.missing.length + ' files missing'}</p>${S.version ? '<p>Start Print Partner with a new data directory to restore. You can also use Sync copies for a related workshop.</p>' : ''}`,
+          !S.version && r.complete ? 'Restore into empty workshop' : '',
+          async () => {
+            await api('restore/' + r.digest, d.file)
+            await snapshot()
+            await go('builds')
+            notice('Workshop restored.')
+          }
+        )
+      }
+    ),
+})
+
+actions.proposals = async () => {
+  const items = await api('proposals')
+  local.proposals = items
+  modal(
+    'Assistant proposals',
+    items
+      .map((p) => {
+        const id = p.request.request,
+          stale = p.request.base !== S.version
+        const cmd = p.request.command
+        const title =
+          cmd.op === 'header'
+            ? 'Rename ' + (accept(S.builds[cmd.build])?.name || 'build') + ' to ' + cmd.name
+            : p.summary
+        return `<article class="entry"><strong>${esc(title)}</strong><p>${date(p.at)} · ${esc(nice(p.request.command.op))}</p>
+    ${stale ? '<p class="warn">The workshop changed. Ask for a new proposal.</p>' : ''}
+    <details><summary>Exact changes</summary><pre class="text">${esc(JSON.stringify(p.request.command, null, 2))}</pre></details>
+    <div class="row">${stale ? '' : btn('decide ' + id + ' apply', 'Review and apply', 'primary')}${btn('decide ' + id + ' dismiss', 'Dismiss', 'plain')}</div></article>`
+      })
+      .join('') || empty('No pending proposals.'),
+    '',
+    null,
+    true
+  )
+}
+actions.decide = (id, choice) => {
+  const request = local.proposals.find((p) => p.request.request === id).request
+  const rename = request.command.op === 'header'
+  const apply = async () => {
+    const result = await api('proposals/' + id + '/' + choice, {})
+    await snapshot()
+    closeModal()
+    if (result.applied && rename && S.version === request.base + 1) {
+      await go('build', request.command.build, 'plan')
+      await reviewPlan()
+      return
+    }
+    render()
+    notice(result.applied ? result.applied.message : 'Dismissed proposal.')
+  }
+  if (choice === 'apply')
+    ask(
+      'Apply this proposal?',
+      rename
+        ? 'Save the proposed name in a draft and review the plan before accepting it.'
+        : 'Only this reviewed proposal will be applied. A stale proposal is refused.',
+      'Apply proposal',
+      apply
+    )
+  else return apply()
+}
+
+actions.sync = () =>
+  modal(
+    'Sync offline copies',
+    field('file', 'Transfer from the other copy', '', 'file', 'required') +
+      '<p>Start both copies from one full backup. Import a recent transfer from the other workshop, review it and export a fresh copy back. Use a full transfer for new files. Sign-ins, network destinations and printer requests stay local.</p>',
+    'Compare',
+    async (d) => {
+      const form = new FormData()
+      form.append('file', d.file)
+      const r = await api('sync', form)
+      const rows = r.incoming
+        .map((v, i) => {
+          const choices = [
+            ['', 'Choose'],
+            ['keep', 'Keep local and retain their change in history'],
+          ]
+          if (!v.reason) choices.push(['take', 'Apply incoming change'])
+          return `<article class="entry flow"><div class="row"><strong class="grow">${esc(v.message)}</strong>${v.conflict ? badge('Review', 'warn') : badge('Independent', 'ok')}</div>
+        ${v.reason ? `<p class="warn">${esc(v.reason)}</p>` : ''}
+        <details ${v.conflict ? 'open' : ''}><summary>Compare changes</summary><div class="fields"><div>Here<pre class="text">${esc(JSON.stringify(v.local, null, 2))}</pre></div><div>Incoming<pre class="text">${esc(JSON.stringify(v.command, null, 2))}</pre></div></div></details>
+        ${select('d' + i, 'Decision', choices, v.conflict ? '' : 'take', 'required')}</article>`
+        })
+        .join('')
+      modal(
+        'Compare offline changes',
+        `<p>${r.common} shared records · ${r.local} local changes to return · ${r.incoming.length} incoming</p>
+      ${rows || empty(r.local ? 'Export this workshop back to complete the exchange.' : 'The two copies have the same records.')}`,
+        r.incoming.length ? 'Apply reviewed changes' : '',
+        async (picks) => {
+          const take = Object.fromEntries(r.incoming.map((v, i) => [v.id, picks['d' + i] === 'take']))
+          form.set('choices', JSON.stringify({ base: r.base, digest: r.digest, take }))
+          const result = await api('sync', form)
+          await snapshot()
+          closeModal()
+          render()
+          notice(
+            result.applied +
+              ' applied · ' +
+              result.kept +
+              ' kept locally. Send the updated transfer back to the other installation.'
+          )
+        },
+        true
+      )
+    }
+  )

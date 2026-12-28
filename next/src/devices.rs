@@ -1,0 +1,786 @@
+use crate::{
+    auth::now,
+    command::{Command, Request},
+    domain::*,
+    error::*,
+    farm::{Action, Driver, Phase, Printer},
+    files::inspect,
+    sources::{client, limited},
+    storage::{Blobs, Store, hash},
+    toolpath::preview,
+    web::Host,
+};
+use axum::{
+    Json,
+    extract::{Multipart, Path, State as App},
+    http::HeaderMap,
+};
+use reqwest::{
+    RequestBuilder, Url,
+    multipart::{Form, Part},
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::{net::IpAddr, time::Duration};
+
+#[derive(Serialize, Deserialize, Default, Clone)]
+#[serde(default, deny_unknown_fields)]
+pub struct Connection {
+    enabled: bool,
+    endpoint: String,
+    user: String,
+    secret: String,
+    serial: String,
+    certificate: String,
+}
+pub fn local_url(endpoint: &str) -> Result<Url> {
+    let url = Url::parse(endpoint).map_err(|_| {
+        Error::Invalid("Enter an HTTP or HTTPS address with a local IP and port.".into())
+    })?;
+    let address = url
+        .host_str()
+        .unwrap_or("")
+        .trim_matches(['[', ']'])
+        .parse::<IpAddr>();
+    let local = match address {
+        Ok(IpAddr::V4(v)) => v.is_private() || v.is_loopback(),
+        Ok(IpAddr::V6(v)) => v.is_unique_local() || v.is_loopback(),
+        Err(_) => false,
+    };
+    require(
+        local
+            && matches!(url.scheme(), "http" | "https")
+            && url.username().is_empty()
+            && url.password().is_none()
+            && url.query().is_none()
+            && url.fragment().is_none()
+            && url.path() == "/",
+        "Use a private LAN or loopback IP with no path or credentials.",
+    )?;
+    Ok(url)
+}
+fn enabled(db: &Store) -> Result<()> {
+    ensure(
+        db.read().settings.integrations.contains("farm"),
+        "Enable Farm communication in Settings first.",
+    )
+}
+fn get(db: &Store, k: &str) -> Result<Connection> {
+    let value = db.local_secret(&format!("printer/{k}"))?;
+    Ok(value
+        .map(|v| serde_json::from_str(&v))
+        .transpose()?
+        .unwrap_or_default())
+}
+fn binding(k: &str, c: &Connection, driver: Driver) -> Result<String> {
+    Ok(hash(&serde_json::to_vec(&(
+        k,
+        &c.endpoint,
+        &c.serial,
+        driver,
+    ))?))
+}
+fn live(db: &Store, k: &str) -> Result<(Printer, Connection)> {
+    enabled(db)?;
+    let printer = db.read().printer(k)?.clone();
+    let c = get(db, k)?;
+    ensure(
+        c.enabled && printer.driver != Driver::Manual,
+        "Enable the printer connection first.",
+    )?;
+    local_url(&c.endpoint)?;
+    Ok((printer, c))
+}
+pub async fn configure(
+    App(host): App<Host>,
+    h: HeaderMap,
+    Path(k): Path<Id>,
+    Json(mut c): Json<Connection>,
+) -> Result<Json<Value>> {
+    host.owner(&h)?;
+    let db = host.store()?;
+    let state = db.read();
+    let p = state.printer(&k)?;
+    let old = get(&db, &k)?;
+    if c.endpoint.is_empty() && !c.enabled {
+        c = Connection {
+            enabled: false,
+            ..old
+        }
+    } else {
+        if c.enabled {
+            enabled(&db)?
+        }
+        let url = local_url(&c.endpoint)?;
+        c.endpoint = url.origin().ascii_serialization();
+        require(
+            p.driver != Driver::Manual
+                && c.user.len() <= 128
+                && c.secret.len() <= 1024
+                && c.certificate.len() <= 32768,
+            "Check driver and connection details.",
+        )?;
+        if p.driver == Driver::Bambu {
+            key(&c.serial)?;
+            require(
+                !c.certificate.is_empty(),
+                "Provide the LAN printer CA certificate.",
+            )?
+        }
+        if c.endpoint == old.endpoint && c.secret.is_empty() {
+            c.secret = old.secret
+        }
+        if p.driver == Driver::HomeAssistant {
+            key(&c.serial)?;
+            require(
+                c.serial.contains('.') && !c.secret.is_empty(),
+                "Enter a Home Assistant entity and access token.",
+            )?
+        }
+        ensure(
+            !state
+                .farm
+                .queue
+                .jobs
+                .values()
+                .any(|j| j.printer == k && j.phase == Phase::Unknown),
+            "Reconcile outstanding sends before changing the destination.",
+        )?;
+    }
+    db.set_local_secret(&format!("printer/{k}"), &serde_json::to_string(&c)?)?;
+    db.set_private(&format!("status/{k}"), "null")?;
+    Ok(Json(json!({"enabled":c.enabled})))
+}
+pub async fn info(App(host): App<Host>, h: HeaderMap) -> Result<Json<Value>> {
+    host.reader(&h)?;
+    let db = host.store()?;
+    let state = db.read();
+    let mut devices = Map::new();
+    for (k, p) in &state.farm.printers {
+        let c = get(&db, k)?;
+        let status = cached_status(&db, &host, k)?;
+        devices.insert(k.clone(),json!({"enabled":c.enabled&&enabled(&db).is_ok(),"binding":binding(k,&c,p.driver)?,"configured":!c.endpoint.is_empty(),"status":status}));
+    }
+    Ok(Json(
+        json!({"devices":devices,"base":state.version,"suggestions":state.suggestions()}),
+    ))
+}
+
+fn auth(builder: RequestBuilder, c: &Connection) -> RequestBuilder {
+    if c.secret.is_empty() {
+        builder
+    } else {
+        builder.header("x-api-key", &c.secret)
+    }
+}
+async fn prusa(
+    builder: RequestBuilder,
+    c: &Connection,
+    route: &str,
+    body: Option<&[u8]>,
+) -> Result<RequestBuilder> {
+    if c.user.is_empty() {
+        return Ok(auth(builder, c));
+    }
+    let answer = client(5)?
+        .get(format!("{}/api/v1/status", c.endpoint))
+        .send()
+        .await?;
+    if answer.status().is_success() {
+        return Ok(builder);
+    }
+    let error = || Error::Invalid("Check the PrusaLink digest challenge and user.".into());
+    let raw = answer
+        .headers()
+        .get("www-authenticate")
+        .and_then(|v| v.to_str().ok())
+        .ok_or_else(error)?;
+    let mut prompt = digest_auth::parse(raw).map_err(|_| error())?;
+    let method = if body.is_some() {
+        digest_auth::HttpMethod::PUT
+    } else {
+        digest_auth::HttpMethod::GET
+    };
+    let context = digest_auth::AuthContext::new_with_method(
+        c.user.as_str(),
+        c.secret.as_str(),
+        route,
+        body,
+        method,
+    );
+    let value = prompt.respond(&context).map_err(|_| error())?.to_string();
+    Ok(builder.header("authorization", value))
+}
+async fn bambu(c: &Connection) -> Result<Value> {
+    use rumqttc::{AsyncClient, Event, MqttOptions, Packet, QoS, Transport};
+    let url = local_url(&c.endpoint)?;
+    let mut options = MqttOptions::new(
+        format!("pp-{}", uuid::Uuid::new_v4().simple()),
+        url.host_str().ok_or(Error::Interrupted)?,
+        url.port().unwrap_or(8883),
+    );
+    options.set_transport(Transport::tls(
+        c.certificate.as_bytes().to_vec(),
+        None,
+        None,
+    ));
+    options.set_credentials("bblp", &c.secret);
+    let (client, mut events) = AsyncClient::new(options, 8);
+    let bad = || {
+        Error::Conflict(
+            "Bambu LAN status unavailable. Check the reported serial, CA and access code.".into(),
+        )
+    };
+    client
+        .subscribe(format!("device/{}/report", c.serial), QoS::AtMostOnce)
+        .await
+        .map_err(|_| bad())?;
+    tokio::time::timeout(Duration::from_secs(12),async{
+        loop{
+            if let Event::Incoming(Packet::Publish(message))=events.poll().await.map_err(|_|bad())?{
+                let data:Value=serde_json::from_slice(&message.payload)?;
+                let p=&data["print"];
+                if let Some(state)=p["gcode_state"].as_str(){
+                    let mut slots=Vec::new();
+                    if let Some(ams)=p["ams"]["ams"].as_array(){
+                        for a in ams.iter().take(16){
+                            for s in a["tray"].as_array().into_iter().flatten().take(8){
+                                slots.push(json!({"module":a["id"],"slot":s["id"],"material":s["tray_type"],"color":s["tray_color"]}))
+                            }
+                        }
+                    }
+                    return Ok(json!({"state":state,"percent":p["mc_percent"],"file":p["subtask_name"],"slots":slots}))
+                }
+            }
+        }
+    }).await.map_err(|_|bad())?
+}
+async fn read_status(p: &Printer, c: &Connection) -> Result<Value> {
+    if p.driver == Driver::Bambu {
+        return bambu(c).await;
+    }
+    if p.driver == Driver::HomeAssistant {
+        let query = client(8)?
+            .get(format!("{}/api/states/{}", c.endpoint, c.serial))
+            .bearer_auth(&c.secret);
+        let v: Value = serde_json::from_slice(&limited(query.send().await?, 1024 * 1024).await?)?;
+        require(
+            v["entity_id"] == c.serial && v["state"].is_string(),
+            "Check the configured Home Assistant entity.",
+        )?;
+        let a = &v["attributes"];
+        let pct = a
+            .get("progress")
+            .or_else(|| a.get("percent"))
+            .and_then(|v| {
+                v.as_f64()
+                    .or_else(|| v.as_str()?.trim_end_matches('%').parse().ok())
+            })
+            .filter(|v| (0.0..=100.0).contains(v));
+        return Ok(
+            json!({"state":v["state"],"percent":pct,"file":a["filename"].as_str().or(a["file"].as_str())}),
+        );
+    }
+    let moon = p.driver == Driver::Moonraker;
+    let path = if moon {
+        "/printer/objects/query?print_stats&display_status&extruder&heater_bed"
+    } else {
+        "/api/v1/status"
+    };
+    let query = client(8)?.get(format!("{}{path}", c.endpoint));
+    let query = if moon {
+        auth(query, c)
+    } else {
+        prusa(query, c, path, None).await?
+    };
+    let raw: Value = serde_json::from_slice(&limited(query.send().await?, 2 * 1024 * 1024).await?)?;
+    let value = if moon {
+        let v = &raw["result"]["status"];
+        json!({"state":v["print_stats"]["state"],"file":v["print_stats"]["filename"],"percent":v["display_status"]["progress"].as_f64().map(|v|v*100.),"nozzle":v["extruder"]["temperature"],"bed":v["heater_bed"]["temperature"]})
+    } else {
+        json!({"state":raw["printer"]["state"],"percent":raw["job"]["progress"],"nozzle":raw["printer"]["temp_nozzle"],"bed":raw["printer"]["temp_bed"]})
+    };
+    require(
+        value["state"].is_string(),
+        "The printer returned an unrecognized state.",
+    )?;
+    Ok(value)
+}
+fn cached_status(db: &Store, host: &Host, k: &str) -> Result<Option<Value>> {
+    let status = db
+        .private(&format!("status/{k}"))?
+        .map(|raw| serde_json::from_str::<Value>(&raw))
+        .transpose()?;
+    Ok(status.filter(|s| {
+        s["instance"] == host.instance.to_string()
+            && s["at"]
+                .as_i64()
+                .is_some_and(|at| (0..90).contains(&(now() - at)))
+    }))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BedReview {
+    observed: uuid::Uuid,
+    clear: bool,
+}
+
+pub async fn bed(
+    App(host): App<Host>,
+    h: HeaderMap,
+    Path(k): Path<Id>,
+    Json(review): Json<BedReview>,
+) -> Result<Json<Value>> {
+    let db = host.store()?;
+    if db.device(&h)?.access != crate::auth::Access::Owner {
+        return Err(Error::Forbidden);
+    }
+    live(&db, &k)?;
+    let changed =
+        || Error::Conflict("Printer status changed. Refresh and check the bed again.".into());
+    let mut status = cached_status(&db, &host, &k)?.ok_or_else(changed)?;
+    if !idle(&status) || status["observed"] != review.observed.to_string() {
+        return Err(changed());
+    }
+    status["clear"] = json!(review.clear);
+    status["observed"] = json!(uuid::Uuid::new_v4());
+    db.set_private(&format!("status/{k}"), &serde_json::to_string(&status)?)?;
+    Ok(Json(status))
+}
+async fn refresh(host: &Host, k: &str) -> Result<Value> {
+    let (p, c) = {
+        let db = host.store()?;
+        live(&db, k)?
+    };
+    let result = read_status(&p, &c).await;
+    let db = host.store()?;
+    let (_, current) = live(&db, k)?;
+    ensure(
+        binding(k, &c, p.driver)? == binding(k, &current, p.driver)?,
+        "Printer settings changed.",
+    )?;
+    let mut status = result
+        .as_ref()
+        .cloned()
+        .unwrap_or_else(|_| json!({"state":"unreachable"}));
+    let previous = cached_status(&db, host, k)?;
+    // A different job, a failed read or an interruption invalidates physical confirmation.
+    let same = previous.filter(|prev| {
+        idle(&status) && prev["state"] == status["state"] && prev["file"] == status["file"]
+    });
+    status["clear"] = json!(same.as_ref().is_some_and(|prev| prev["clear"] == true));
+    status["can_check"] = json!(idle(&status));
+    status["instance"] = json!(host.instance);
+    status["observed"] = same
+        .map(|prev| prev["observed"].clone())
+        .unwrap_or_else(|| json!(uuid::Uuid::new_v4()));
+    status["at"] = json!(now());
+    db.set_private(&format!("status/{k}"), &serde_json::to_string(&status)?)?;
+    result?;
+    Ok(status)
+}
+pub async fn status(App(host): App<Host>, h: HeaderMap, Path(k): Path<Id>) -> Result<Json<Value>> {
+    host.owner(&h)?;
+    Ok(Json(refresh(&host, &k).await?))
+}
+pub async fn poll(host: Host) {
+    loop {
+        let printers = if let Ok(s) = host.store() {
+            let state = s.read();
+            state
+                .farm
+                .printers
+                .keys()
+                .filter(|k| live(&s, k).is_ok())
+                .cloned()
+                .collect::<Vec<_>>()
+        } else {
+            return;
+        };
+        for id in printers {
+            let _status = refresh(&host, &id).await;
+        }
+        tokio::time::sleep(Duration::from_secs(30)).await
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Stage {
+    build: Id,
+    base: u64,
+    request: Id,
+    printer: Id,
+    minutes: u32,
+    #[serde(default)]
+    start: bool,
+    binding: Option<Id>,
+}
+pub async fn stage(
+    App(host): App<Host>,
+    h: HeaderMap,
+    Path(mode): Path<String>,
+    mut form: Multipart,
+) -> Result<Json<Value>> {
+    host.owner(&h)?;
+    let bad =
+        || Error::Invalid("Attach one .gcode, .gco or .bgcode toolpath and queue details.".into());
+    let mut meta = None;
+    let mut file = None;
+    while let Some(field) = form.next_field().await.map_err(|_| bad())? {
+        if field.name() == Some("meta") && meta.is_none() {
+            meta = Some(serde_json::from_slice::<Stage>(
+                &field.bytes().await.map_err(|_| bad())?,
+            )?)
+        } else if field.name() == Some("file") && file.is_none() {
+            let name = field.file_name().ok_or_else(bad)?.to_owned();
+            let data = field.bytes().await.map_err(|_| bad())?;
+            require(
+                data.len() <= 64 * 1024 * 1024
+                    && !data.is_empty()
+                    && name.len() <= 180
+                    && !name.contains('/'),
+                "Use a plain filename and a file up to 64 MiB.",
+            )?;
+            file = Some((name, data))
+        } else {
+            return Err(bad());
+        }
+    }
+    let m = meta.ok_or_else(bad)?;
+    let (name, data) = file.ok_or_else(bad)?;
+    tokio::task::spawn_blocking(move || {
+        let state = host.store()?.read();
+        let lower = name.to_ascii_lowercase();
+        require(
+            [".gcode", ".gco", ".bgcode"]
+                .iter()
+                .any(|ext| lower.ends_with(ext)),
+            bad().to_string(),
+        )?;
+        let info = inspect(&name, &data)?;
+        let report = preview(state.build(&m.build)?, &data)?;
+        if mode == "preview" {
+            return Ok(Json(json!({"report":report,"version":state.version})));
+        }
+        require(mode == "stage", "Select preview or stage.")?;
+        ensure(
+            m.binding.as_ref() == Some(&report.binding),
+            "The toolpath or linked copies changed. Preview again.",
+        )?;
+        let files = Blobs::from([(info.hash.clone(), data.to_vec())]);
+        let action = Action::Stage {
+            build: m.build,
+            printer: m.printer,
+            file: info,
+            units: report.units,
+            grams: report.grams,
+            minutes: m.minutes,
+            start: m.start,
+        };
+        let result = host.change(
+            &h,
+            Request {
+                request: m.request,
+                base: m.base,
+                command: Command::Farm { action },
+            },
+            &files,
+        )?;
+        Ok(Json(json!(result)))
+    })
+    .await
+    .map_err(|_| Error::Interrupted)?
+}
+fn idle(status: &Value) -> bool {
+    matches!(
+        status["state"]
+            .as_str()
+            .unwrap_or_default()
+            .to_lowercase()
+            .as_str(),
+        "ready" | "idle" | "standby" | "complete" | "finished" | "stopped"
+    )
+}
+async fn request(
+    p: &Printer,
+    c: &Connection,
+    name: &str,
+    bytes: Vec<u8>,
+    start: bool,
+) -> Result<RequestBuilder> {
+    let http = client(120)?;
+    if p.driver == Driver::Moonraker {
+        let file = Part::bytes(bytes).file_name(name.to_string());
+        let form = Form::new()
+            .part("file", file)
+            .text("root", "gcodes")
+            .text("print", start.to_string());
+        Ok(auth(
+            http.post(format!("{}/server/files/upload", c.endpoint))
+                .multipart(form),
+            c,
+        ))
+    } else if p.driver == Driver::PrusaLink {
+        let mut url = local_url(&c.endpoint)?;
+        url.path_segments_mut()
+            .map_err(|_| Error::Interrupted)?
+            .extend(["api", "v1", "files", "usb", name]);
+        let builder = http
+            .put(url.clone())
+            .header("content-type", "application/octet-stream")
+            .header("print-after-upload", if start { "?1" } else { "?0" })
+            .header("overwrite", "?0");
+        Ok(prusa(builder, c, url.path(), Some(&bytes))
+            .await?
+            .body(bytes))
+    } else {
+        Err(Error::Forbidden)
+    }
+}
+// Unknown is the durable state before the only request with an external effect.
+async fn send_once(
+    req: RequestBuilder,
+    driver: Driver,
+    start: bool,
+) -> Option<(bool, &'static str)> {
+    let r = req.send().await.ok()?;
+    if r.status().is_client_error() {
+        return Some((false, "Printer refused upload"));
+    }
+    if !r.status().is_success() {
+        return None;
+    }
+    let raw = limited(r, 1024 * 1024).await.ok()?;
+    if driver == Driver::Moonraker {
+        let data = serde_json::from_slice::<Value>(&raw).ok()?;
+        data["item"]["path"].as_str()?;
+        if start && data["print_started"] != true {
+            return None;
+        }
+    } else if !raw.is_empty() {
+        let data: Value = serde_json::from_slice(&raw).ok()?;
+        if !data.is_object() || data.get("error").is_some() {
+            return None;
+        }
+    }
+    Some((true, "Printer acknowledged the request"))
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Dispatch {
+    job: Id,
+    base: u64,
+    binding: Id,
+    start: bool,
+    confirm: bool,
+}
+pub async fn dispatch(
+    App(host): App<Host>,
+    h: HeaderMap,
+    Json(q): Json<Dispatch>,
+) -> Result<Json<Value>> {
+    host.owner(&h)?;
+    require(q.confirm, "Confirm this specific upload.")?;
+    let (p, c, job, bytes) = {
+        let db = host.store()?;
+        let state = db.read();
+        let j = state.job(&q.job)?;
+        state.ready(j)?;
+        let (p, c) = live(&db, &j.printer)?;
+        ensure(
+            q.base == state.version
+                && q.start == j.start
+                && binding(&j.printer, &c, p.driver)? == q.binding,
+            "Review the file, target and start choice.",
+        )?;
+        require(
+            matches!(p.driver, Driver::PrusaLink | Driver::Moonraker),
+            "This driver supports status or manual handoff only.",
+        )?;
+        (p, c, j.clone(), db.file(&j.file.hash)?)
+    };
+    let status = read_status(&p, &c).await?;
+    ensure(
+        idle(&status),
+        "Printer is busy or its readiness is unknown.",
+    )?;
+    let send = request(&p, &c, &job.file.path, bytes, job.start).await?;
+    let attempt = uuid::Uuid::new_v4().to_string();
+    {
+        let mut db = host.store()?;
+        if db.device(&h)?.access != crate::auth::Access::Owner {
+            return Err(Error::Forbidden);
+        }
+        let (printer, latest) = live(&db, &job.printer)?;
+        ensure(
+            binding(&job.printer, &latest, printer.driver)? == q.binding
+                && c.secret == latest.secret
+                && c.user == latest.user,
+            "The connection changed before admission.",
+        )?;
+        if job.start {
+            db.set_private(&format!("status/{}", job.printer), "null")?;
+        }
+        let action = Action::Claim {
+            job: q.job.clone(),
+            host: q.binding,
+        };
+        let mut active = host.sending.lock().map_err(|_| Error::Interrupted)?;
+        db.commit(
+            Request {
+                base: q.base,
+                request: attempt.clone(),
+                command: Command::Farm { action },
+            },
+            "owner",
+            &Blobs::new(),
+        )?;
+        active.insert(attempt.clone());
+        host.signal(db.read().version);
+    }
+    // A closed browser must not abandon a known reply. A killed process leaves
+    // only the durable unknown outcome. No startup path runs this function.
+    tokio::spawn(async move{
+        let result=send_once(send,p.driver,job.start).await;
+        let mut db=host.store()?;
+        host.sending.lock().map_err(|_|Error::Interrupted)?.remove(&attempt);
+        if let Some((sent,reason))=result{
+            let action=Action::Outcome{job:q.job,attempt,sent,reason:reason.into()};
+            let base=db.read().version;
+            db.commit(Request{base,request:uuid::Uuid::new_v4().to_string(),command:Command::Farm{action}},"printer",&Blobs::new())?;
+            host.signal(base+1);
+        }
+        Ok(Json(json!({"outcome":result.map(|r|r.1).unwrap_or("Outcome unknown. Check the printer before reconciling.")})))
+    }).await.map_err(|_|Error::Interrupted)?
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Reconcile {
+    base: u64,
+    job: Id,
+    attempt: Id,
+    sent: bool,
+}
+pub async fn reconcile(
+    App(host): App<Host>,
+    h: HeaderMap,
+    Json(q): Json<Reconcile>,
+) -> Result<Json<History>> {
+    host.owner(&h)?;
+    ensure(
+        !host
+            .sending
+            .lock()
+            .map_err(|_| Error::Interrupted)?
+            .contains(&q.attempt),
+        "Wait for the in-flight request to finish.",
+    )?;
+    let action = Action::Reconcile {
+        job: q.job,
+        attempt: q.attempt,
+        sent: q.sent,
+    };
+    Ok(Json(host.change(
+        &h,
+        Request {
+            base: q.base,
+            request: uuid::Uuid::new_v4().to_string(),
+            command: Command::Farm { action },
+        },
+        &Blobs::new(),
+    )?))
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Group {
+    request: Id,
+    base: u64,
+    prints: Vec<Id>,
+    confirm: bool,
+}
+pub async fn inspections(
+    App(host): App<Host>,
+    h: HeaderMap,
+    Json(q): Json<Group>,
+) -> Result<Json<Value>> {
+    use crate::{backup::Append, checkoff::Move, command::Event};
+    host.owner(&h)?;
+    key(&q.request)?;
+    require(
+        q.confirm && distinct(&q.prints) && (1..=100).contains(&q.prints.len()),
+        "Confirm 1 to 100 distinct print records.",
+    )?;
+    let mut db = host.store()?;
+    let marker = format!("inspection/{}", q.request);
+    let digest = hash(&serde_json::to_vec(&q)?);
+    if let Some(prior) = db.private(&marker)? {
+        ensure(
+            prior == digest,
+            "This inspection receipt has already been used.",
+        )?;
+    } else {
+        let s = db.read();
+        ensure(q.base == s.version, "Review the latest outstanding pieces.")?;
+        let at = chrono::Utc::now().timestamp_millis();
+        let mut changes = vec![];
+        let mut count = Map::<usize>::new();
+        for u in s
+            .farm
+            .evidence
+            .values()
+            .filter(|r| r.dismissed.is_none() && r.verified.is_none())
+            .flat_map(|r| &r.units)
+        {
+            *count.entry(u.clone()).or_default() += 1
+        }
+        for id in &q.prints {
+            let e = s
+                .farm
+                .evidence
+                .get(id)
+                .ok_or_else(|| Error::Missing("This print is missing.".into()))?;
+            ensure(
+                !e.failed && !e.units.is_empty() && e.build.is_some(),
+                "Inspect failed or unmatched prints individually.",
+            )?;
+            ensure(
+                e.units.iter().all(|u| count.get(u) == Some(&1)),
+                "Two prints claim the same copy. Review them individually.",
+            )?;
+            let change = Move::Inspect {
+                evidence: Some(id.clone()),
+                good: e.units.clone(),
+                retry: vec![],
+                plate: None,
+                batch: None,
+            };
+            let command = Command::Check {
+                build: e.build.clone().ok_or(Error::Interrupted)?,
+                change,
+            };
+            let input = Request {
+                request: hash(format!("inspection/{}/{id}", q.request).as_bytes()),
+                base: q.base + changes.len() as u64,
+                command,
+            };
+            changes.push(Event {
+                actor: "owner".into(),
+                at,
+                input,
+            });
+        }
+        db.append_all(
+            &changes,
+            &Blobs::new(),
+            Append::Inspection {
+                key: &marker,
+                digest: &digest,
+            },
+        )?;
+        host.signal(db.read().version);
+    }
+    Ok(Json(json!({"confirmed":q.prints.len()})))
+}

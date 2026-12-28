@@ -771,6 +771,24 @@ dialog {
   padding: 0;
   box-shadow: 0 16px 80px #10204438;
 }
+.printerSearch .row,
+.printerAddress {
+  align-items: end;
+}
+.printerSearch .field,
+.printerAddress .field {
+  flex-basis: 190px;
+}
+#foundPrinters:not(:empty) {
+  margin-top: 10px;
+}
+#foundPrinters .entry {
+  align-items: center;
+}
+#foundPrinters .entry .grow {
+  flex-basis: 150px;
+  overflow-wrap: anywhere;
+}
 dialog.wide {
   width: min(740px, 94%);
 }

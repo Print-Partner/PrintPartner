@@ -974,100 +974,14 @@ pub async fn identify(
         endpoint: local_url(&q.endpoint)?.origin().ascii_serialization(),
         ..Default::default()
     };
-    let status = read_status(&p, &c).await?;
-    Ok(Json(json!({"state":status["state"],"endpoint":c.endpoint})))
-}
-#[derive(Default)]
-struct Candidates(Map<String>);
-impl Candidates {
-    fn add(&mut self, ip: std::net::Ipv4Addr, port: u16, name: &str) {
-        if self.0.len() >= 24 || !ip.is_private() || port == 0 {
-            return;
+    match read_status(&p, &c).await {
+        Ok(status) => Ok(Json(json!({"state":status["state"],"endpoint":c.endpoint}))),
+        Err(Error::Provider(e)) if e.status() == Some(reqwest::StatusCode::UNAUTHORIZED) => {
+            Ok(Json(json!({"login_required":true,"endpoint":c.endpoint})))
         }
-        let label: String = name.chars().filter(|c| !c.is_control()).take(96).collect();
-        self.0.entry(format!("http://{ip}:{port}")).or_insert(label);
+        Err(error) => Err(error),
     }
 }
-pub async fn nearby(App(host): App<Host>, h: HeaderMap, Path(id): Path<Id>) -> Result<Json<Value>> {
-    use mdns_sd::{IfKind, ServiceDaemon, ServiceEvent};
-    host.owner(&h)?;
-    let driver = {
-        let db = host.store()?;
-        enabled(&db)?;
-        db.read().printer(&id)?.driver
-    };
-    let kind = match driver {
-        Driver::Moonraker => "_moonraker._tcp.local.",
-        Driver::PrusaLink => "_prusalink._tcp.local.",
-        _ => {
-            return Err(Error::Invalid(
-                "Use the saved printer address for this driver.".into(),
-            ));
-        }
-    };
-    let problem =
-        || Error::Conflict("Local discovery unavailable. Enter the known printer address.".into());
-    let daemon = ServiceDaemon::new().map_err(|_| problem())?;
-    daemon
-        .disable_interface(IfKind::All)
-        .map_err(|_| problem())?;
-    let mut found = Candidates::default();
-    for a in if_addrs::get_if_addrs()? {
-        if matches!(a.ip(),IpAddr::V4(v) if v.is_private()) {
-            daemon.enable_interface(a.ip()).map_err(|_| problem())?
-        }
-    }
-    let events = daemon.browse(kind).map_err(|_| problem())?;
-    let end = tokio::time::Instant::now() + Duration::from_secs(4);
-    for _ in 0..256 {
-        let Ok(Ok(event)) = tokio::time::timeout_at(end, events.recv_async()).await else {
-            break;
-        };
-        if let ServiceEvent::ServiceResolved(info) = event {
-            for ip in info.get_addresses_v4() {
-                found.add(
-                    ip,
-                    info.get_port(),
-                    info.get_fullname()
-                        .trim_end_matches(kind)
-                        .trim_end_matches('.'),
-                );
-            }
-        }
-        if found.0.len() == 24 {
-            break;
-        }
-    }
-    let _ = daemon.stop_browse(kind);
-    let _ = daemon.shutdown();
-    host.owner(&h)?;
-    let db = host.store()?;
-    enabled(&db)?;
-    let mut known = Map::new();
-    for (k, p) in &db.read().farm.printers {
-        let c = get(&db, k)?;
-        if !c.endpoint.is_empty() {
-            known.insert(c.endpoint, p.name.clone());
-        }
-    }
-    Ok(Json(
-        json!({"candidates":found.0.into_iter().map(|(addr,label)|json!({"endpoint":addr,"label":label,"known":known.get(&addr)})).collect::<Vec<_>>() }),
-    ))
-}
-#[cfg(test)]
-mod discovery_tests {
-    use super::*;
-    #[test]
-    fn addresses_are_private_bounded_and_distinct() {
-        let mut list = Candidates::default();
-        list.add([203, 0, 113, 1].into(), 7125, "outside");
-        list.add([192, 168, 0, 1].into(), 7125, "Bench");
-        list.add([192, 168, 0, 1].into(), 7125, "duplicate");
-        assert_eq!(list.0.len(), 1);
-        assert_eq!(list.0["http://192.168.0.1:7125"], "Bench");
-        for n in 1..=99 {
-            list.add([10, 1, 0, n].into(), 7125, "printer")
-        }
-        assert_eq!(list.0.len(), 24);
-    }
-}
+
+mod discovery;
+pub use discovery::{PrinterDns, nearby};

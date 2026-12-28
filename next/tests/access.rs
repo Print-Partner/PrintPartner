@@ -70,6 +70,16 @@ async fn access_local_only_and_private() {
         .await
         .unwrap();
     assert_eq!(state["state"]["version"], 0);
+    assert_eq!(
+        post("nearby/test")
+            .header("cookie", &tablet)
+            .json(&json!({"hostname": "studio"}))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        403
+    );
     let edit =
         json!({"request":"create","base":0,"command":{"op":"create","plan":{"name":"test build"}}});
     assert_eq!(

@@ -33,6 +33,7 @@ pub struct Host {
     pub rendering: Arc<tokio::sync::Semaphore>,
     pub native: Option<Arc<Vec<crate::slicing::Native>>>,
     pub profiles: crate::profiles::Library,
+    pub printer_dns: Option<crate::devices::PrinterDns>,
     pub sending: Arc<Mutex<std::collections::BTreeSet<Id>>>,
 }
 impl Host {
@@ -50,6 +51,7 @@ impl Host {
             rendering: Arc::new(tokio::sync::Semaphore::new(1)),
             native: None,
             profiles: Default::default(),
+            printer_dns: None,
             sending: Default::default(),
         }
     }

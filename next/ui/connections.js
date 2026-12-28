@@ -526,18 +526,27 @@ Object.assign(actions, {
     }
     const p = S.farm.printers[id]
     const saved = await api('connect/' + id)
+    const discover = ['moonraker', 'prusa_link', 'bambu'].includes(p.driver)
+    const bambu = p.driver === 'bambu'
     modal(
       'Connect ' + p.name,
-      field(
-        'endpoint',
-        'Local address including protocol and port',
-        saved.endpoint,
-        'url',
-        'required placeholder="http://192.168.1.10:7125"'
-      ) +
-        (['moonraker', 'prusa_link'].includes(p.driver)
-          ? `<div class="row">${btn('identify ' + id, 'Check address') + btn('nearby ' + id, 'Find advertised printers')}</div><div role="status" id="foundPrinters">No credentials are used for these checks. Choose Save and enable to connect.</div>`
-          : '') +
+      (discover
+        ? `<div class="printerSearch">
+          <div class="row"><label class="field">Local hostname${bambu ? '' : ' (optional)'}<input id="printerHost" maxlength="63" autocomplete="off" spellcheck="false" placeholder="e.g. studio-printer"></label>
+          ${btn('nearby ' + id, bambu ? 'Look up name' : 'Find printers', 'outline', 'search')}</div>
+          <div id="foundPrinters" role="status" class="small">${bambu ? 'Enter a short name to look up its local IP address.' : p.driver === 'prusa_link' ? 'Leave blank to check Prusa factory names and local announcements.' : 'Leave blank for announcements or enter a name to check local DNS.'}</div></div>`
+        : '') +
+        `<div class="row printerAddress">${field(
+          'endpoint',
+          'Local address including protocol and port',
+          saved.endpoint,
+          'url',
+          'required placeholder="' +
+            (bambu
+              ? 'https://192.168.1.10:8883'
+              : 'http://192.168.1.10' + (p.driver === 'moonraker' ? ':7125' : '')) +
+            '"'
+        )}${discover && !bambu ? btn('identify ' + id, 'Check address') : ''}</div>` +
         (p.driver === 'prusa_link'
           ? field('user', 'Digest username (leave blank for API key)', saved.user)
           : '') +
@@ -575,6 +584,23 @@ Object.assign(actions, {
         notice('Communication enabled.')
       }
     )
+    if (discover) {
+      const input = $('#printerHost')
+      const box = $('#foundPrinters')
+      const reset = () => {
+        delete box.dataset.pending
+        box.replaceChildren()
+        $('dialog #error').replaceChildren()
+      }
+      input.oninput = reset
+      $('dialog [name=endpoint]').oninput = reset
+      input.onkeydown = (e) => {
+        if (e.key === 'Enter') {
+          e.preventDefault()
+          if (!e.repeat) $('dialog [data-act^="nearby "]').click()
+        }
+      }
+    }
   },
   disablePrinter: async (id) => {
     await api('connect/' + id, { enabled: false })
@@ -1087,28 +1113,58 @@ actions.camera = async (id) => {
   img.src = url
 }
 
-actions.identify = async (id) => {
-  const box = $('#foundPrinters'),
-    address = $('dialog [name=endpoint]')
-  const input = address.value
-  const r = await api('identify/' + id, { endpoint: input })
-  if (box.isConnected && address.value === input)
-    box.textContent = 'Status received · ' + r.endpoint + ' · ' + r.state + '. No settings changed.'
-}
-actions.nearby = async (id) => {
+async function printerLookup(id, kind) {
   const box = $('#foundPrinters')
-  box.textContent = 'Listening for printer announcements for four seconds…'
-  const { candidates } = await api('nearby/' + id, {})
-  if (!box.isConnected) return
-  box.innerHTML =
-    candidates
-      .map(
-        (c, i) =>
-          `<div class="row entry"><div class="grow">${esc(c.label)}<p>${esc(c.endpoint)}</p></div>${c.known ? badge('Already added · ' + c.known) : btn('chooseAddress ' + i, 'Use address')}</div>`
-      )
-      .join('') || empty('No matching service announcements. You can enter a known address.')
-  actions.chooseAddress = (n) => {
-    $('dialog [name=endpoint]').value = candidates[n].endpoint
-    box.textContent = 'Check the selected address. You still need to save to enable the connection.'
+  const input = $('#printerHost').value.trim()
+  const searching = kind === 'nearby'
+  const pending = (box.dataset.pending = uid())
+  $('dialog #error').replaceChildren()
+  box.textContent = searching
+    ? input
+      ? 'Looking up the local hostname…'
+      : 'Finding printers on the local network…'
+    : 'Checking the address without credentials…'
+  const current = () => box.isConnected && box.dataset.pending === pending
+  let reply
+  try {
+    reply = await api(
+      kind + '/' + id,
+      searching ? { hostname: input } : { endpoint: $('dialog [name=endpoint]').value }
+    )
+  } catch (err) {
+    if (!current() && err.status !== 401) return
+    box.replaceChildren()
+    throw err
   }
+  if (!current()) return
+  if (!searching) {
+    box.textContent = reply.login_required
+      ? 'This address answered and requires a login. Confirm the printer before entering credentials.'
+      : 'Status received · ' + reply.endpoint + ' · ' + reply.state + '. No settings changed.'
+    return
+  }
+  const { candidates, warnings } = reply
+  box.innerHTML =
+    warnings.map((w) => `<p class="warn">${esc(w)}</p>`).join('') +
+    (candidates.length
+      ? '<p>Confirm the address before saving. DNS may list offline printers.</p>' +
+        candidates
+          .map(
+            (
+              c
+            ) => `<div class="row entry"><div class="grow"><strong>${esc(c.label)}</strong><p>${esc(c.endpoint)}</p></div>
+        ${badge(c.dns ? (c.mdns ? 'DNS + mDNS' : 'Local DNS') : 'mDNS')}
+        ${c.known ? badge('Already added · ' + c.known) : btn('chooseAddress ' + c.endpoint, 'Use address', 'outline')}</div>`
+          )
+          .join('')
+      : '<p>No matching printers found. Enter the local address below.</p>')
+}
+actions.identify = (id) => printerLookup(id, 'identify')
+actions.nearby = (id) => printerLookup(id, 'nearby')
+actions.chooseAddress = (endpoint) => {
+  const address = $('dialog [name=endpoint]')
+  if (address.value !== endpoint) $('dialog [name=secret]').value = ''
+  address.value = endpoint
+  $('#foundPrinters').textContent = 'Address selected. Choose Save and enable to connect.'
+  address.focus()
 }

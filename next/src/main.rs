@@ -36,6 +36,9 @@ struct Options {
     /// Browser URL at the trusted proxy or Docker's published loopback port
     #[arg(long, env = "PP_NEXT_ORIGIN")]
     public_origin: Option<String>,
+    /// Local DNS server for printer names, e.g. 192.168.1.1 or 127.0.0.1:5354
+    #[arg(long, env = "PP_NEXT_PRINTER_DNS", conflicts_with = "connect")]
+    printer_dns: Option<printpartner_next::devices::PrinterDns>,
     /// Only used to initialize an empty workshop
     #[arg(long, env = "PP_NEXT_PASSWORD_FILE")]
     password_file: Option<PathBuf>,
@@ -338,6 +341,7 @@ async fn run(opts: Options) -> Done<()> {
     let setup = db.start_login(pwd.as_deref().map(str::trim_end))?;
     let link = page(&dir, &origin, setup.as_deref(), opts.desktop)?;
     let mut host = Host::new(db, origin.clone());
+    host.printer_dns = opts.printer_dns;
     if let Some(prefix) = &opts.cad {
         let root = prefix.canonicalize()?;
         if !root.join("bin/DRAWEXE").is_file()

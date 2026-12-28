@@ -13,7 +13,15 @@ Object.assign(actions, {
     modal(
       'Preferences',
       tick('orders', 'Enable Orders', s.orders) +
-        `<div class="fields">${select('theme', 'Theme', ['system', 'light', 'dark'], s.theme) + select('home', 'Start page', Object.keys(nav), s.home)}</div>
+        `<div class="fields">${
+          select('theme', 'Theme', ['system', 'light', 'dark'], s.theme) +
+          select(
+            'home',
+            'Start page',
+            Object.keys(nav).map((k) => [k, nice(k)]),
+            s.home
+          )
+        }</div>
     <h3>Planning tools</h3><p>Auto shows a tool when a build has relevant data. Showing a tool never connects a device.</p><div class="fields">${toolsShown.map((n) => select(n, nice(n), ['Auto', 'Show', 'Hide'], s.modules[n] === undefined ? 'Auto' : s.modules[n] ? 'Show' : 'Hide')).join('')}</div>
     <h3>Cost estimate</h3><div class="fields">${field('currency', 'Currency', s.currency || 'USD') + field('kg_cost', 'Per kg', s.kg_cost, 'number', 'min="0" step=".01"') + field('machine_hour', 'Per hour', s.machine_hour, 'number', 'min="0" step=".01"')}</div>`,
       'Save settings',

@@ -19,7 +19,13 @@ run(async (p, { restart, root }) => {
   )
   const detail = put(
     'bambu/user/42/process/Detail.json',
-    JSON.stringify({ name: 'Detail', layer_height: '0.12', wall_loops: '4', sparse_infill_density: '12%' })
+    JSON.stringify({
+      name: 'Detail',
+      inherits: 'Draft 0.28',
+      layer_height: '0.12',
+      wall_loops: '4',
+      sparse_infill_density: '12%',
+    })
   )
   const trash = put('outside/Secret.ini', 'layer_height = 0.11')
   fs.symlinkSync(trash, path.join(root, 'prusa/print/Invisible.ini'))
@@ -42,6 +48,8 @@ run(async (p, { restart, root }) => {
   assert.doesNotMatch(JSON.stringify(data), /Secret|Invisible|do-not-include|post_process|printhost_apikey/)
   const getProfile = (name) => data.profiles.find((x) => x.name === name)
   assert.equal(getProfile('Detail').process.fill_density, 12)
+  assert.match(getProfile('Detail').detail, /Overrides only/)
+  await p.getByText(/Inherited settings stay/).waitFor()
   assert.equal(getProfile('Silk').detail, 'PLA')
   assert.equal(getProfile('Core').detail, '0.4 mm nozzle')
   const fineCard = p.locator('#profileRows article').filter({ hasText: 'Fine' })

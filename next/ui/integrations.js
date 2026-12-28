@@ -23,7 +23,9 @@ async function slices(plate) {
         remote && x.external
           ? j.state === 'complete' && current
             ? btn('result ' + j.id, 'Download G-code', 'primary', 'download') +
-              (printers().length ? btn('queueSlice ' + j.id + ' ' + j.build, 'Queue G-code') : '')
+              (printers().length
+                ? btn('queueSlice ' + j.id + ' ' + j.build + ' ' + j.plate, 'Queue G-code')
+                : '')
             : ['unknown', 'running', 'cancelling', 'cancel_pending'].includes(j.state)
               ? btn('control status ' + j.id + ' ' + plate, 'Refresh') +
                 (['running', 'unknown'].includes(j.state)
@@ -80,13 +82,13 @@ Object.assign(actions, {
     notice('Slicing service disconnected.')
   },
   slice: (mode, plate) => local.sliceAction(mode, plate),
-  queueSlice: async (id, build) => {
+  queueSlice: async (id, build, plate) => {
     const result = await api('slicer/result/' + id, undefined, true)
     const transfer = new DataTransfer()
     transfer.items.add(
       new File([await result.blob()], 'plate-' + id + '.gcode', { type: 'application/octet-stream' })
     )
-    stage(build)
+    stage(build, S.builds[build].production.plates.find((p) => p.id === plate)?.bed.printer)
     const input = $('dialog [name=file]')
     input.files = transfer.files
     await input.onchange()

@@ -13,6 +13,16 @@ run(async (p, { restart }) => {
         res.end('{}')
         return
       }
+      if (req.url === '/api/v1/status')
+        return res.end(JSON.stringify({ printer: { state: reading.state }, job: { id: 18, progress: 45 } }))
+      if (req.url === '/api/v1/job')
+        return res.end(
+          JSON.stringify({
+            id: 18,
+            state: reading.state,
+            file: { display_name: 'Frame holder.bgcode', name: 'FRAME~1.BGC' },
+          })
+        )
       res.end(JSON.stringify({ result: { status: { print_stats: reading } } }))
       return
     }
@@ -175,7 +185,56 @@ run(async (p, { restart }) => {
     await sample('complete')
     assert.equal((await reviews()).length, 1)
     assert.deepEqual((await reviews())[0].jobs, [])
-    assert.equal(uploads, 2)
+    await api('observations/' + (await reviews())[0].id, { kind: 'dismiss' })
+    const again = await stage()
+    await sample('printing')
+    await sample('cancelled')
+    await sample('printing')
+    await sample('complete')
+    const pair = await reviews()
+    assert.deepEqual(
+      pair.map((r) => r.outcome),
+      ['failed', 'complete']
+    )
+    await api('observations/' + pair[0].id, { kind: 'record', base: await base(), failed: true, job: again })
+    p = await restart()
+    await button(p, 'Farm').waitFor()
+    const [retry] = await reviews()
+    assert.equal(retry.recorded, false)
+    assert.deepEqual(retry.jobs, [again])
+    await api('observations/' + retry.id, { kind: 'record', base: await base(), failed: false, job: again })
+    const done = (await state(p)).farm
+    assert.equal(done.evidence[pair[0].id].failed, true)
+    assert.equal(done.evidence[retry.id].failed, false)
+    assert.deepEqual(done.evidence[retry.id].units, [unit])
+    assert.equal(uploads, 3)
+    const { id: prusa } = await command({
+      op: 'farm',
+      action: {
+        kind: 'printer',
+        printer: {
+          name: 'Mini',
+          model: 'Mini',
+          driver: 'prusa_link',
+          width: 180,
+          depth: 180,
+          height: 180,
+          nozzle: 0.4,
+        },
+      },
+    })
+    await api('connect/' + prusa, { endpoint: 'http://127.0.0.1:' + server.address().port, enabled: true })
+    reading = { state: 'FINISHED', filename: 'bracket.gcode' }
+    await api('status/' + prusa, {})
+    assert.deepEqual(await reviews(), [])
+    reading = { state: 'PRINTING' }
+    const live = await api('status/' + prusa, {})
+    assert.equal(live.file, 'Frame holder.bgcode')
+    reading = { state: 'FINISHED' }
+    await api('status/' + prusa, {})
+    const [prusaRun] = await reviews()
+    assert.equal(prusaRun.file, 'Frame holder.bgcode')
+    assert.equal(prusaRun.outcome, 'complete')
     assert.deepEqual((await state(p)).builds[build].pieces, b.pieces)
     console.log(
       'PASS print detection, restart, duplicate samples, outcomes, outside match, manual finish and unknown send'

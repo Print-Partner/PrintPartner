@@ -97,10 +97,7 @@ impl Native {
             .to_string_lossy()
             .into_owned()
     }
-    fn accepts_process(&self) -> bool {
-        self.label().to_ascii_lowercase().starts_with("prusa")
-    }
-    fn send(&self, id: &str, bytes: &[u8], process: Option<&Process>) -> Result<()> {
+    fn send(&self, id: &str, bytes: &[u8]) -> Result<()> {
         let file = self.staging.join(format!("plate-{id}-{}.3mf", hash(bytes)));
         let mut opts = fs::OpenOptions::new();
         opts.write(true).create_new(true);
@@ -119,22 +116,7 @@ impl Native {
             "Slicer or staged plate changed before opening.",
         )?;
         let mut cmd = std::process::Command::new(&self.path);
-        if let Some(process) = process {
-            require(
-                self.accepts_process(),
-                "Choose the settings in the native slicer.",
-            )?;
-            let ini = process.ini()?;
-            let settings = self.staging.join(format!("print-{id}.ini"));
-            let mut f = opts.open(&settings)?;
-            f.write_all(ini.as_bytes())?;
-            f.sync_all()?;
-            ensure(
-                settings.canonicalize()? == settings && fs::read_to_string(&settings)? == ini,
-                "Print settings changed before handoff.",
-            )?;
-            cmd.arg("--load").arg(settings);
-        }
+        // Desktop INI import can activate factory printer defaults. Send only the geometry.
         cmd.arg(file).env_clear();
         for name in [
             "HOME",
@@ -264,7 +246,7 @@ pub async fn list(App(host): App<Host>, h: HeaderMap) -> Result<Json<Value>> {
         .native
         .iter()
         .flat_map(|v| v.iter())
-        .map(|app| json!({"id":app.id(),"label":app.label(),"process":app.accepts_process()}))
+        .map(|app| json!({"id":app.id(),"label":app.label()}))
         .collect();
     Ok(Json(
         json!({"jobs":jobs,"apps":apps,"native":host.native.is_some(),"external":config(&db).is_ok()}),
@@ -373,15 +355,14 @@ pub async fn handoff(
         })
         .ok_or_else(|| Error::Conflict("Choose an available desktop slicer.".into()))?;
     require(
-        s.profile.is_none() || native[index].accepts_process(),
+        s.profile.is_none(),
         "Choose print settings in this desktop application.",
     )?;
     s.app = Some(native[index].id());
     let (mut j, bytes) = reserve(host.clone(), h, s, true).await?;
     if let Some(input) = bytes {
         let id = j.id.clone();
-        let process = j.process.clone();
-        tokio::task::spawn_blocking(move || native[index].send(&id, &input, process.as_ref()))
+        tokio::task::spawn_blocking(move || native[index].send(&id, &input))
             .await
             .map_err(|_| Error::Interrupted)??;
         j.state = "launched".into();

@@ -64,10 +64,10 @@ actions.filenameGroups = async (k) => {
       filename: { definition: def, order: d.order, role: d.role || null, group: d.bucket || null },
     }
   }
+  let activeGroup = ''
   async function refresh(seq) {
     const choices = [...new Set([...def.rules.map((r) => r.group).filter(Boolean), 'Unassigned'])]
-    for (const [id, group] of entries(def.exceptions)) if (!choices.includes(group)) delete def.exceptions[id]
-    groups.innerHTML = opts([['', 'All groups'], ...choices], groups.value)
+    groups.innerHTML = opts([['', 'All groups'], ...choices], activeGroup)
     const result = await api('export-preview/' + k, payload())
     if (!form.isConnected || seq !== token) return
     count.textContent =
@@ -112,11 +112,22 @@ actions.filenameGroups = async (k) => {
       if (e.target.value) def.exceptions[id] = e.target.value
       else delete def.exceptions[id]
     } else if (rules.contains(e.target)) {
+      const index = Array.from(rules.children).indexOf(e.target.closest('.ruleRow'))
+      const old = def.rules[index].group
+      if (e.target.name === 'folder' && !def.rules.some((r, i) => i !== index && r.group === old)) {
+        const next = e.target.value
+        for (const [id, group] of entries(def.exceptions)) if (group === old) def.exceptions[id] = next
+        if (activeGroup === old && (old || e.target.dataset.filtered === 'yes')) {
+          activeGroup = next
+          e.target.dataset.filtered = next ? 'no' : 'yes'
+        }
+      }
       def.rules = Array.from(rules.children, (row) => ({
         suffix: row.querySelector('[name=suffix]').value,
         group: row.querySelector('[name=folder]').value,
       }))
     } else if (e.target.name === 'groupName') def.name = e.target.value
+    else if (e.target === groups) activeGroup = groups.value
     if (!['role', 'order', 'bucket'].includes(e.target.name)) saved.textContent = 'Unsaved'
     preview(e.target.tagName === 'INPUT' ? 220 : 0)
   }
@@ -145,10 +156,18 @@ actions.filenameGroups = async (k) => {
       if (op === 'milo') {
         def.rules = clone(miloRules)
         def.exceptions = {}
+        activeGroup = ''
         def.name = 'Milo'
         form.elements.groupName.value = def.name
       } else if (op === 'add') def.rules.push({ suffix: '', group: '' })
-      else if (op.startsWith('remove-')) def.rules.splice(+op.slice(7), 1)
+      else if (op.startsWith('remove-')) {
+        const [removed] = def.rules.splice(+op.slice(7), 1)
+        if (!def.rules.some((r) => r.group === removed.group)) {
+          if (activeGroup === removed.group) activeGroup = ''
+          for (const [id, group] of entries(def.exceptions))
+            if (group === removed.group) delete def.exceptions[id]
+        }
+      }
       saved.textContent = 'Unsaved'
       renderRules()
       if (op === 'add') rules.lastElementChild.querySelector('input').focus()

@@ -1,7 +1,10 @@
 const outcomeLabels = { complete: 'Reported complete', failed: 'Reported failed', uncertain: 'Check outcome' }
 function observationMatch(r) {
   if (r.unknown) return 'Resolve the unknown send first'
-  if (r.jobs.length === 1) return 'Sent file · ' + accept(S.builds[S.farm.queue.jobs[r.jobs[0]].build]).name
+  if (r.jobs.length === 1) {
+    const job = S.farm.queue.jobs[r.jobs[0]]
+    return (job.finished ? 'Another run · ' : 'Sent file · ') + accept(S.builds[job.build]).name
+  }
   if (r.jobs.length) return 'Several sends share this name'
   if (r.recorded) return 'Outcome already recorded'
   if (r.stale) return 'The sent file or its linked pieces changed'
@@ -10,7 +13,7 @@ function observationMatch(r) {
   return 'Choose a build or match later'
 }
 function observedName(r) {
-  return `<strong>${esc(r.file || 'Unnamed print')}</strong><p>${esc(S.farm.printers[r.printer].name)} · ${date(r.at * 1000)}</p><p class="small">${esc(observationMatch(r))}</p>`
+  return `<strong>${esc(r.file || 'Unnamed print')}</strong><p>${esc(S.farm.printers[r.printer].name)} · Observed ${date(r.at * 1000)}</p><p class="small">${esc(observationMatch(r))}</p>`
 }
 function renderObservations(report) {
   const target = $('#recognition')
@@ -57,7 +60,13 @@ actions.resolvePrint = (id) => {
     const j = S.farm.queue.jobs[k]
     return [
       'job/' + k,
-      'Sent · ' + accept(S.builds[j.build]).name + ' · ' + date(j.at) + ' · ' + j.units.length + ' linked',
+      (j.finished ? 'Another run · ' : 'Sent · ') +
+        accept(S.builds[j.build]).name +
+        ' · ' +
+        date(j.at) +
+        ' · ' +
+        j.units.length +
+        ' linked',
     ]
   })
   const builds = entries(S.builds)

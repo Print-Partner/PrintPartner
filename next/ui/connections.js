@@ -48,6 +48,7 @@ function printerStatus(d, id) {
   const info = [
     s.percent != null ? Math.round(s.percent) + '%' : '',
     s.file,
+    s.job_detail_unavailable ? 'Job details unavailable' : '',
     s.bed != null ? 'Bed ' + s.bed + ' °C' : '',
     s.nozzle != null ? 'Nozzle ' + s.nozzle + ' °C' : '',
   ].filter(Boolean)
@@ -292,14 +293,16 @@ function printerEditor(id) {
   )
 }
 
-function stage(build) {
+function stage(build, preferred) {
+  const bed = typeof preferred === 'string' ? preferred : ''
   const meta = { build, base: S.version, request: uid() }
   let file,
     number = 0,
     report
   modal(
     'Add sliced file',
-    select('printer', 'Printer', printers()) +
+    select('printer', 'Printer', printers(), bed) +
+      '<p class="warn" id="differentPrinter" hidden>This printer differs from the plate. Check the bed, nozzle and G-code before queuing.</p>' +
       field('file', 'G-code or binary G-code', '', 'file', 'accept=".gcode,.gco,.bgcode" required') +
       field('minutes', 'Estimated minutes', 60, 'number', 'required min=0 max=100000') +
       select('intent', 'When you send', [
@@ -335,6 +338,11 @@ function stage(build) {
       }
     }
   )
+  const target = $('dialog [name=printer]')
+  target.onchange = () => {
+    $('#differentPrinter').hidden = !bed || target.value === bed
+  }
+  target.onchange()
   const input = $('dialog [name=file]'),
     node = $('#preview')
   const submit = $('dialog [type=submit]')
@@ -352,7 +360,7 @@ function stage(build) {
     try {
       const data = new FormData()
       data.append('file', file)
-      data.append('meta', JSON.stringify({ ...meta, printer: printers()[0][0], minutes: 0 }))
+      data.append('meta', JSON.stringify({ ...meta, printer: target.value, minutes: 0 }))
       const response = await api('toolpath/preview', data)
       if (current !== number || !node.isConnected) return
       if (response.version !== meta.base) throw Error('The plan changed. Reopen the queue sheet.')

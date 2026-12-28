@@ -20,11 +20,9 @@ fs.writeFileSync(
   path.join(profiles, 'print', 'Trial.ini'),
   'layer_height = 0.21\nfill_density = 16%\npost_process = excluded'
 )
-fs.writeFileSync(
-  prusa,
-  '#!/bin/sh\n[ "$#" = 3 ] && [ "$1" = "--load" ] && [ -f "$3" ] && cat "$2" > "$3.profile"\n',
-  { mode: 0o700 }
-)
+fs.writeFileSync(prusa, '#!/bin/sh\n[ "$#" = 1 ] && [ -f "$1" ] && printf "opened" > "$1.prusa"\n', {
+  mode: 0o700,
+})
 const password = crypto.randomUUID()
 let remote = process.env.PP_TEST_REMOTE,
   service,
@@ -322,14 +320,12 @@ async function main() {
     assert.equal(fs.readFileSync(path.join(staging, file + '.seen'), 'utf8'), 'accepted\n')
     assert.equal(fs.readFileSync(path.join(staging, file)).subarray(0, 2).toString(), 'PK')
     await p.locator('dialog [name=desktopApp]').selectOption({ index: 1 })
-    await p.locator('dialog [name=processId]').selectOption({ index: 1 })
+    assert.equal(await p.locator('dialog [name=processId]').count(), 0)
     await click(p, 'Open in desktop slicer')
     await p.getByText('Launched', { exact: true }).nth(1).waitFor()
-    const overlay = fs.readdirSync(staging).find((n) => n.endsWith('.profile'))
-    assert.equal(
-      fs.readFileSync(path.join(staging, overlay), 'utf8'),
-      'fill_density = 16.0%\nlayer_height = 0.21\n'
-    )
+    const outputs = fs.readdirSync(staging)
+    assert.equal(outputs.filter((n) => n.endsWith('.prusa')).length, 1)
+    assert.equal(outputs.filter((n) => n.endsWith('.ini')).length, 0)
     assert.equal(fs.readdirSync(staging).filter((n) => n.endsWith('.seen')).length, 1)
   }
   if (process.env.PP_TEST_TRAY) {

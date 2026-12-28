@@ -186,6 +186,11 @@ pub fn observe(db: &Store, k: &str, status: &Value) -> Result<()> {
             destination: destination.into(),
             ..Default::default()
         };
+        // A printer may still be displaying yesterday's job when we connect.
+        if outcome.is_some_and(|o| o != Outcome::Uncertain) {
+            c.ended = Some(clean(&file));
+            return db.set_private(&key, &serde_json::to_string(&c)?);
+        }
     }
     let changed = outcome != Some(Outcome::Uncertain)
         && c.active.as_ref().is_some_and(|run| {
@@ -225,7 +230,7 @@ pub fn observe(db: &Store, k: &str, status: &Value) -> Result<()> {
 }
 
 impl Review {
-    fn choices(&self, state: &State) -> (Vec<Id>, Option<Id>, bool) {
+    fn choices(&self, db: &Store, state: &State) -> Result<(Vec<Id>, Option<Id>, bool)> {
         let mut choices = Vec::new();
         let mut unknown = None;
         let mut recorded = false;
@@ -234,10 +239,17 @@ impl Review {
                 if j.phase == Phase::Unknown {
                     unknown = Some(id.clone())
                 }
-                if j.finished.is_some() {
+                // One upload can be run several times before the owner reviews any reports.
+                // A job closed manually has no distinct run identity, so keep it blocked.
+                let repeat = j.finished.is_some()
+                    && self.run.started.is_some()
+                    && db
+                        .private(&format!("finished-run/{id}"))?
+                        .is_some_and(|receipt| receipt != self.run.id);
+                if j.finished.is_some() && !repeat {
                     recorded = true
                 }
-                if j.phase == Phase::Sent
+                if (j.phase == Phase::Sent || repeat)
                     && state
                         .valid_units(&j.build, &j.units)
                         .is_ok_and(|plan| plan == j.plan)
@@ -246,7 +258,7 @@ impl Review {
                 }
             }
         }
-        (choices, unknown, recorded)
+        Ok((choices, unknown, recorded))
     }
     fn current_hint(&self, state: &State) -> Option<&Hint> {
         self.hint.as_ref().filter(|hint| {
@@ -264,7 +276,7 @@ pub fn pending(db: &Store) -> Result<Vec<Value>> {
     let mut results = vec![];
     for row in query.query_map([], |r| r.get::<_, String>(0))? {
         let item: Review = serde_json::from_str(&row?)?;
-        let (jobs, unknown, recorded) = item.choices(&state);
+        let (jobs, unknown, recorded) = item.choices(db, &state)?;
         let hint = item.current_hint(&state);
         results.push(json!({"id":item.run.id,"printer":item.run.printer,"file":item.run.file,
             "started":item.run.started,"at":item.at,"outcome":item.outcome,"jobs":jobs,
@@ -318,7 +330,7 @@ pub async fn review(
         return Ok(Json(json!({"dismissed":true})));
     };
     let state = db.read();
-    let (choices, unknown, recorded) = item.choices(&state);
+    let (choices, unknown, recorded) = item.choices(&db, &state)?;
     ensure(
         unknown.is_none(),
         "Reconcile this send before recording a print.",
@@ -328,10 +340,22 @@ pub async fn review(
             build.is_none() && choices.contains(&job),
             "The matching send changed. Check this job first.",
         )?;
-        Action::Finish {
-            job,
-            failed,
-            measured,
+        let j = state.job(&job)?;
+        if j.finished.is_some() {
+            Action::Evidence {
+                name: j.file.path.clone(),
+                printer: Some(j.printer.clone()),
+                build: Some(j.build.clone()),
+                units: j.units.clone(),
+                grams: measured.or(j.grams),
+                failed,
+            }
+        } else {
+            Action::Finish {
+                job,
+                failed,
+                measured,
+            }
         }
     } else {
         ensure(

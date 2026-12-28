@@ -17,7 +17,7 @@ function processSummary(p) {
               ? p.process[k] + '% infill'
               : p.process[k] + ' ' + label.toLowerCase()
         )
-        .join(' / ')
+        .join(' / ') + (p.detail ? ' · ' + p.detail : '')
     : p.detail || 'Review in the slicer'
 }
 pages.profiles = () => {
@@ -44,7 +44,7 @@ pages.profiles = () => {
     <div class="small" id="profileCount" role="status">Reading profiles…</div>
     <div id="profileRows" class="flow"></div></div>
     <aside class="flow">${block('Synced folders', '<div id="slicerSources"></div><p class="small">Checks enabled folders every four seconds. Edit the originals in your slicer. New workshop profiles stay on this host.</p>')}
-    ${block('Plate settings', '<p>Choose a process when slicing a plate. Only the listed layer heights, walls, infill and solid layers carry over to PrusaSlicer. Check nozzle, material and remaining settings in your slicer.</p>' + btn('sliceSettings', 'Slicing setup', 'link'))}</aside></div>`
+    ${block('Plate settings', '<p>Choose a process when slicing a plate. Only the listed layer height, walls, infill and solid layers carry over to the PrusaSlicer service. Check nozzle, material and remaining settings in your slicer.</p>' + btn('sliceSettings', 'Slicing setup', 'link'))}</aside></div>`
   )
 }
 function drawProfiles() {
@@ -65,10 +65,15 @@ function drawProfiles() {
         const main = catalog.preferred === p.id
         return `<article class="panel"><div class="row"><h3 class="grow">${esc(p.name)}</h3>${p.stale ? badge('File unreadable', 'warn') : ''}${main ? badge('Default', 'ok') : ''}${badge(nice(p.kind))}</div>
     <p class="small">${slicerNames[p.app]} · ${esc(processSummary(p))}</p>
-    ${p.process && !p.stale ? `<div class="row">${btn('preferProfile ' + (main ? 'none' : p.id), main ? 'Clear default' : 'Use by default', 'link') + btn('editProcess ' + p.id, personal ? 'Edit' : 'Save a copy') + (personal ? btn('removeProcess ' + p.id, 'Delete', 'danger') : '')}</div>` : ''}</article>`
+    ${p.process && !p.stale ? `<div class="row">${(catalog.shared ? '' : btn('preferProfile ' + (main ? 'none' : p.id), main ? 'Clear default' : 'Use by default', 'link')) + btn('editProcess ' + p.id, personal ? 'Edit' : 'Save a copy') + (personal ? btn('removeProcess ' + p.id, 'Delete', 'danger') : '')}</div>` : ''}</article>`
       })
       .join('') || empty('No profiles match. Add a workshop profile or check the synced folders.')
   if (rows.length > limit) $('#profileRows').insertAdjacentHTML('beforeend', btn('moreProfiles', 'Show more'))
+  if (catalog.shared) {
+    $('#slicerSources').innerHTML =
+      '<p>Synced profiles and default settings are available on the workshop host.</p>'
+    return
+  }
   const missing = catalog.preferred && !catalog.profiles.some((p) => p.id === catalog.preferred && !p.stale)
   $('#slicerSources').innerHTML =
     (missing
@@ -163,7 +168,7 @@ function plateProfiles(x, catalog) {
   const rows = catalog.profiles.filter((p) => p.process && !p.stale)
   const options = rows.map((p) => [p.id, slicerNames[p.app] + ' · ' + p.name])
   const missing = catalog.preferred && !rows.some((p) => p.id === catalog.preferred)
-  const supports = x.external || x.apps.some((a) => a.process)
+  const supports = x.external
   return (
     (x.native
       ? select(
@@ -175,7 +180,7 @@ function plateProfiles(x, catalog) {
     (supports
       ? select(
           'processId',
-          'Print settings',
+          'Service print settings',
           [
             ...(missing ? [['missing', 'Default unavailable · choose settings']] : []),
             ['', 'Use slicer settings'],
@@ -183,6 +188,9 @@ function plateProfiles(x, catalog) {
           ],
           missing ? 'missing' : catalog.preferred
         ) + '<p class="small" id="profileSummary"></p>'
+      : '') +
+    (x.native
+      ? '<p class="small">Desktop handoff opens the 3MF. Choose printer, material and print settings in that application.</p>'
       : '') +
     btn('go profiles', 'Manage slicer profiles', 'link', 'sliders')
   )
@@ -192,27 +200,16 @@ function bindPlateProfiles(catalog, x) {
     app = $('dialog [name=desktopApp]')
   const update = () => {
     const p = catalog.profiles.find((p) => p.id === select?.value)
-    const desktop = x.apps.find((a) => a.id === app?.value)
     if (select) {
-      $('#profileSummary').textContent = [
-        p ? processSummary(p) : '',
-        desktop && !desktop.process
-          ? 'Choose settings in ' +
-            desktop.label +
-            ' after opening the plate. Process selection applies to PrusaSlicer only.'
-          : '',
-      ]
-        .filter(Boolean)
-        .join(' ')
+      $('#profileSummary').textContent = p ? processSummary(p) : ''
       select.dataset.version = p?.version || ''
     }
   }
   if (select) select.onchange = update
-  if (app) app.onchange = update
   update()
   return async (mode, plate) => {
     const desktop = mode === 'handoff' ? x.apps.find((a) => a.id === app.value) : null
-    const useProfile = !desktop || desktop.process
+    const useProfile = !desktop
     if (useProfile && select?.value === 'missing') throw Error('Choose current settings first.')
     const profile = useProfile && select?.value ? { id: select.value, version: select.dataset.version } : null
     await api('slicer/' + mode, {

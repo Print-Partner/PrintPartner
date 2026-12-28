@@ -293,7 +293,7 @@ async fn listen(
     host.origin = origin.clone();
     host.desktop = None;
     host.native = None;
-    host.profiles = Default::default();
+    host.profiles = crate::profiles::Library::shared();
     let app = router(host);
     let (stop, mut shutdown) = oneshot::channel();
     let task = tokio::spawn(async move {

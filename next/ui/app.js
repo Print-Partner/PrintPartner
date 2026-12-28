@@ -367,7 +367,9 @@ async function start() {
     if (window.caches) {
       const keys = await caches.keys()
       await Promise.all(
-        keys.filter((k) => k.startsWith('printpartner-') || k.startsWith('pp-next-')).map((k) => caches.delete(k))
+        keys
+          .filter((k) => k.startsWith('printpartner-') || k.startsWith('pp-next-'))
+          .map((k) => caches.delete(k))
       )
     }
   }
@@ -408,7 +410,8 @@ async function start() {
   connect()
 }
 function pendingUpdate() {
-  $('#update').innerHTML = `New work was saved on another device. ${btn('reload', 'Review saved copy', 'link')}`
+  $('#update').innerHTML =
+    `New work was saved on another device. ${btn('reload', 'Review saved copy', 'link')}`
 }
 function connect() {
   stream?.close()
@@ -546,7 +549,13 @@ function render() {
   if (view === 'all_production') bindWork()
   if (view === 'profiles') bindProfiles()
   if (!offline && view === 'library') monitorReport().catch(fail)
-  if (!offline && (view === 'farm' || view === 'all_production' || view === 'today' || (view === 'build' && tab === 'production')))
+  if (
+    !offline &&
+    (view === 'farm' ||
+      view === 'all_production' ||
+      view === 'today' ||
+      (view === 'build' && tab === 'production'))
+  )
     refreshFarm().catch(fail)
   if (matchMedia('(max-width: 1040px)').matches)
     for (const n of $$('nav .on')) n.scrollIntoView({ block: 'nearest', inline: 'nearest' })
@@ -639,6 +648,7 @@ function search() {
       ...(owner()
         ? [
             ['create', 'New build', ''],
+            ['go profiles', 'Slicer profiles', ''],
             ['upload', 'Add source', ''],
           ]
         : []),
@@ -668,7 +678,8 @@ document.addEventListener('keydown', (e) => {
     search()
     return
   }
-  if (e.altKey || e.ctrlKey || e.metaKey || e.target.closest('input,textarea,select,[contenteditable]')) return
+  if (e.altKey || e.ctrlKey || e.metaKey || e.target.closest('input,textarea,select,[contenteditable]'))
+    return
   if (dialog.open) {
     if (local.inspection) inspectionKey(e)
     return

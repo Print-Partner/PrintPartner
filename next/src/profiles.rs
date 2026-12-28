@@ -75,6 +75,7 @@ struct Root {
 #[derive(Default, Clone)]
 pub struct Library {
     roots: Vec<Root>,
+    shared: bool,
     cache: Arc<Mutex<Map<(SystemTime, u64, Profile)>>>,
 }
 #[derive(Default, Serialize, Deserialize)]
@@ -85,6 +86,7 @@ struct Preferences {
 }
 #[derive(Serialize)]
 struct Catalog {
+    shared: bool,
     sources: Vec<Value>,
     profiles: Vec<Profile>,
     preferred: Option<Id>,
@@ -103,6 +105,12 @@ fn fingerprint(p: &Preferences) -> Result<Id> {
 }
 
 impl Library {
+    pub fn shared() -> Self {
+        Self {
+            shared: true,
+            ..Self::default()
+        }
+    }
     pub fn open(overrides: &[String], desktop: bool) -> Result<Self> {
         let mut paths = Vec::new();
         for value in overrides {
@@ -167,6 +175,13 @@ impl Library {
                     && path.parent().is_some(),
                 "Use an absolute slicer configuration folder.",
             )?;
+            // Windows canonicalization adds the verbatim path prefix even to an ordinary drive path.
+            #[cfg(windows)]
+            let path = if fs::symlink_metadata(&path).is_ok_and(|m| m.is_dir() && !m.is_symlink()) {
+                path.canonicalize().unwrap_or(path)
+            } else {
+                path
+            };
             if !seen.insert(path.clone()) {
                 continue;
             }
@@ -217,6 +232,7 @@ impl Library {
         *cache = next;
         profiles.sort_by_cached_key(|x| clean(&x.name));
         Ok(Catalog {
+            shared: self.shared,
             sources,
             profiles,
             preferred: prefs.preferred.clone(),
@@ -420,7 +436,11 @@ fn parse(root: &Root, id: &str, label: &str, kind: &str, raw: &str) -> Option<Pr
                 p.ini().ok()?;
                 process = Some(p);
             }
-            String::new()
+            if get("inherits").is_some_and(|v| !v.is_empty()) {
+                "Overrides only. Inherited settings stay in the original slicer.".into()
+            } else {
+                String::new()
+            }
         }
         "printer" => get("nozzle_diameter")
             .and_then(|s| s.parse::<f64>().ok())
@@ -518,6 +538,10 @@ pub async fn edit(
                     }
                 }
                 Change::Prefer { id } => {
+                    ensure(
+                        !host.profiles.shared,
+                        "Change the default on the workshop host.",
+                    )?;
                     if let Some(k) = &id {
                         require(
                             found

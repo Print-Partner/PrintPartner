@@ -267,10 +267,18 @@ impl Store {
             )?;
         }
         // Evidence and its local inbox entry change atomically, including after a lost reply.
-        if next.farm.evidence.contains_key(id) {
-            tx.execute(
+        if next.farm.evidence.contains_key(id)
+            && tx.execute(
                 "DELETE FROM private WHERE key=?",
                 [format!("print-review/{id}")],
+            )? == 1
+            && let crate::command::Command::Farm {
+                action: crate::farm::Action::Finish { job, .. },
+            } = &e.input.command
+        {
+            tx.execute(
+                "INSERT INTO private VALUES(?,?)",
+                params![format!("finished-run/{job}"), id],
             )?;
         }
         crate::services::record(&tx, &next, &e)?;

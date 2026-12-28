@@ -1101,3 +1101,70 @@ fn mesh_ignores_collapsed_facets_only_when_printable_geometry_remains() {
     assert_eq!(parsed.dimensions(), [4., 4., 1.]);
     assert_eq!(parsed.triangles.len(), 1);
 }
+
+#[test]
+fn restored_filename_exceptions_still_select_only_remaining_copies() {
+    use printpartner_next::{
+        exports::{Options, collect, generate},
+        files::unpack,
+    };
+    let (_source, mut original) = start();
+    let definition = json!({"name":"Bench","rules":[{"suffix":"IP","group":"Fine"},{"suffix":"lip","group":"Draft"}],"exceptions":{"p":"Fine"}});
+    do_it(
+        &mut original,
+        "save",
+        json!({"op":"filename_groups","build":"clips","definition":definition}),
+    );
+    do_it(
+        &mut original,
+        "inspect",
+        check(
+            json!({"kind":"inspect","good":["first.u1","first.u3","first.u4"],"retry":["first.u2"]}),
+        ),
+    );
+    let bytes = original.export_backup(true).unwrap();
+    let target = tempfile::tempdir().unwrap();
+    let mut restored = Store::open(target.path()).unwrap();
+    restored.restore(&bytes, &hash(&bytes)).unwrap();
+    let state = restored.read();
+    let build = state.build("clips").unwrap();
+    let groups = serde_json::to_value(&build.filename_groups).unwrap();
+    assert_eq!(groups, definition);
+    let opt: Options = serde_json::from_value(json!({"version":state.version,"remaining":true,
+        "filename":{"definition":groups,"order":"group_first","group":"Fine"}}))
+    .unwrap();
+    let files = collect(&restored, "clips", &opt, "stl").unwrap();
+    let package = generate(build, &opt, "stl", &files).unwrap();
+    let contents = unpack(&package.bytes, 1_000_000).unwrap();
+    let manifest: Value = serde_json::from_slice(&contents["manifest.json"]).unwrap();
+    let rows = manifest["units"].as_array().unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["unit"], "first.u2");
+    let path = rows[0]["path"].as_str().unwrap();
+    assert!(path.starts_with("Fine/") && path.ends_with("__first.u2.stl"));
+    assert_eq!(
+        hash(&contents[path]),
+        build.accepted().unwrap().parts[0].hash
+    );
+    assert_eq!(build.summary(), (3, 4));
+    for wrong in [
+        json!({"name":"Bad","rules":[{"suffix":"ip","group":"../other"}],"exceptions":{}}),
+        json!({"name":"Bad","rules":[{"suffix":"ip","group":"Fine"}],"exceptions":{"other":"Fine"}}),
+    ] {
+        assert!(
+            change(
+                &mut restored,
+                "reject",
+                json!({"op":"filename_groups","build":"clips","definition":wrong})
+            )
+            .is_err()
+        );
+    }
+    do_it(
+        &mut restored,
+        "clear",
+        json!({"op":"filename_groups","build":"clips","definition":null}),
+    );
+    assert!(restored.read().builds["clips"].filename_groups.is_none());
+    assert!(collect(&restored, "clips", &opt, "stl").is_err());
+}

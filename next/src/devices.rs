@@ -349,6 +349,34 @@ async fn bambu(c: &Connection) -> Result<Value> {
         }
     }).await.map_err(|_|bad())?
 }
+fn prusa_file(job: &Value) -> Option<&str> {
+    [
+        &job["file"]["display_name"],
+        &job["file"]["name"],
+        &job["filename"],
+        &job["file"]["path"],
+    ]
+    .into_iter()
+    .filter_map(Value::as_str)
+    .find(|name| !name.trim().is_empty())
+}
+
+async fn prusa_job(c: &Connection, status: &Value) -> Result<Option<String>> {
+    let path = "/api/v1/job";
+    let req = client(5)?.get(format!("{}{path}", c.endpoint));
+    let reply = prusa(req, c, path, None).await?.send().await?;
+    if matches!(reply.status().as_u16(), 204 | 404) {
+        return Ok(None);
+    }
+    let detail: Value = serde_json::from_slice(&limited(reply, 512 * 1024).await?)?;
+    ensure(
+        status["job"]["id"].is_null()
+            || detail["id"].is_null()
+            || status["job"]["id"] == detail["id"],
+        "The printer changed jobs during the status check.",
+    )?;
+    Ok(prusa_file(&detail).map(str::to_owned))
+}
 async fn read_status(p: &Printer, c: &Connection) -> Result<Value> {
     if p.driver == Driver::Bambu {
         return bambu(c).await;
@@ -392,7 +420,27 @@ async fn read_status(p: &Printer, c: &Connection) -> Result<Value> {
         let v = &raw["result"]["status"];
         json!({"state":v["print_stats"]["state"],"file":v["print_stats"]["filename"],"percent":v["display_status"]["progress"].as_f64().map(|v|v*100.),"nozzle":v["extruder"]["temperature"],"bed":v["heater_bed"]["temperature"]})
     } else {
-        json!({"state":raw["printer"]["state"],"file":raw["job"]["file"]["name"].as_str().or(raw["job"]["file"]["display_name"].as_str()).or(raw["job"]["filename"].as_str()),"percent":raw["job"]["progress"],"nozzle":raw["printer"]["temp_nozzle"],"bed":raw["printer"]["temp_bed"]})
+        let state = &raw["printer"]["state"];
+        let mut file = prusa_file(&raw["job"]).map(str::to_owned);
+        let mut unavailable = false;
+        if file.is_none()
+            && (raw["job"].is_object()
+                || matches!(
+                    state
+                        .as_str()
+                        .unwrap_or_default()
+                        .to_ascii_lowercase()
+                        .as_str(),
+                    "printing" | "paused" | "finished"
+                ))
+        {
+            match prusa_job(c, &raw).await {
+                Ok(name) => file = name,
+                Err(Error::Conflict(message)) => return Err(Error::Conflict(message)),
+                Err(_) => unavailable = true,
+            }
+        }
+        json!({"state":state,"file":file,"job_detail_unavailable":unavailable,"percent":raw["job"]["progress"],"nozzle":raw["printer"]["temp_nozzle"],"bed":raw["printer"]["temp_bed"]})
     };
     require(
         value["state"].is_string(),

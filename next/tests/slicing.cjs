@@ -142,7 +142,31 @@ run(async (p, { restart }) => {
           },
         },
       })
+      await post('command', {
+        request: crypto.randomUUID(),
+        base: (await state(p)).version,
+        command: {
+          op: 'farm',
+          action: {
+            kind: 'printer',
+            printer: {
+              name: 'Second bench',
+              model: 'Core',
+              driver: 'manual',
+              width: 250,
+              depth: 250,
+              height: 250,
+              nozzle: 0.4,
+            },
+          },
+        },
+      })
       await p.reload()
+      await click(p, 'Arrange plates')
+      const targets = Object.keys((await state(p)).farm.printers)
+      await p.locator('dialog [name=printer]').selectOption(targets[1])
+      await click(p, 'Arrange')
+      await p.locator('dialog').waitFor({ state: 'hidden' })
       const S = await state(p),
         q = { build: k, base: S.version, plate: S.builds[k].production.plates[0].id, id: crypto.randomUUID() }
       await button(p, 'Slice').first().click()
@@ -186,7 +210,13 @@ run(async (p, { restart }) => {
       const alternate = await post('slicer/start', { ...q, id: crypto.randomUUID() })
       await post('slicer/cancel/' + alternate.id, {})
       assert.equal((await wait(alternate.id)).state, 'cancelled')
+      assert.equal(S.builds[k].production.plates[0].bed.printer, targets[1])
       await click(p, 'Queue G-code')
+      const target = p.locator('dialog [name=printer]')
+      assert.equal(await target.inputValue(), targets[1])
+      await target.selectOption(targets[0])
+      await p.getByText(/differs from the plate/).waitFor()
+      await target.selectOption(targets[1])
       await p
         .locator('#preview')
         .getByText(/linked ·/)
@@ -197,6 +227,7 @@ run(async (p, { restart }) => {
       assert.equal(queued.length, 1)
       assert.equal(queued[0].phase, 'queued')
       assert.equal(queued[0].start, false)
+      assert.equal(queued[0].printer, targets[1])
       assert.equal(queued[0].file.hash, status.artifact)
       console.log('PASS verified G-code moved directly to queue with no dispatch')
       const command = {

@@ -62,11 +62,17 @@ The [historical daily loop](https://github.com/Print-Partner/PrintPartner/blob/2
 
 ## What the evidence covers
 
+Next 0.3.3 on x86-64 Linux passed 46 Rust tests and 38 optimized browser and integration checks with no skips. Upgrades from 0.1.0, 0.2.1 and 0.3.2 preserved the test workshop. The database remains at schema 3.
+
+The [single Farm search](discovery.md) covers PrusaLink, Klipper with Moonraker and Bambu LAN. On the workshop LAN, the portable defaults found two Prusa names. With the host's optional DNS names, the same search also returned two Moonraker addresses. No Bambu announcements reached the host during these checks. Discovery reads no printer status and makes no claim about availability.
+
+The [isolated Linux test](../tests/find-all.cjs) used real UDP sockets and simulated Bambu printers. It checked that a broadcast on 1990 and multicast on 2021 appeared alongside DNS results, that one device appeared once across sources and that the remaining listener worked with a busy port. Canceling closed the listeners. A separate check disabled Farm mid-search and confirmed that the host withheld pending results. [Setup](../tests/setup.cjs) checks that a saved Bambu address without a port matches the default 8883 endpoint.
+
+### Earlier verification
+
 Next 0.3.2 on x86-64 Linux passed 44 Rust tests and 38 optimized browser and integration checks with no skips. [First-run setup](../tests/setup.cjs) starts in an empty Farm. It checks cancellation, editable geometry, a connection saved with polling off, restart and credential-free status requests against local simulators. The six suggested bed sizes matched PrusaSlicer's Prusa Research profiles (2.4.14). An unknown model left the bed dimensions blank.
 
 On the workshop LAN, a new Farm found the CORE One and XL names through local DNS. Reviewing the CORE One and canceling left the workshop unchanged. The app made no device status request. [Printer discovery](discovery.md) explains what the results mean. Disposable upgrades from 0.1.0, 0.2.1 and 0.3.1 preserved the example workshop. The Linux tray and replacement of a 0.3.1 container with its volume intact also passed. The database remains at schema 3.
-
-### Earlier verification
 
 Next 0.3.1 on x86-64 Linux passed 43 Rust tests and 37 optimized browser and integration checks. On the workshop LAN, the [discovery screen](discovery.md) returned both a CORE One and an XL from local DNS with no mDNS replies. Choosing a result left the saved connection and queue unchanged. The [simulated DNS server](../src/devices/discovery/tests.rs) also checked missing names and a timed-out lookup. An authenticated printer connection and real printer operation remain untested.
 

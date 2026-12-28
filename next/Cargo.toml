@@ -1,6 +1,6 @@
 [package]
 name = "printpartner-next"
-version = "0.3.2"
+version = "0.3.3"
 edition = "2024"
 publish = false
 default-run = "printpartner-next"
@@ -44,6 +44,7 @@ qrcode = { version = "0.14", default-features=false, features=["svg"] }
 hickory-resolver = "0.26.4"
 mdns-sd = { version = "0.17", default-features = false, features=["async"] }
 if-addrs = "0.15"
+socket2 = {version="0.6",features=["all"]}
 
 [target.'cfg(target_os = "linux")'.dependencies]
 ksni = "0.3"

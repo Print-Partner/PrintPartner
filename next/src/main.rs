@@ -39,6 +39,14 @@ struct Options {
     /// Local DNS server for printer names, e.g. 192.168.1.1 or 127.0.0.1:5354
     #[arg(long, env = "PP_NEXT_PRINTER_DNS", conflicts_with = "connect")]
     printer_dns: Option<printpartner_next::devices::PrinterDns>,
+    /// Also look up a local DNS name during discovery, e.g. moonraker=studio
+    #[arg(
+        long = "printer-name",
+        env = "PP_NEXT_PRINTER_NAMES",
+        value_delimiter = ',',
+        conflicts_with = "connect"
+    )]
+    printer_names: Vec<String>,
     /// Only used to initialize an empty workshop
     #[arg(long, env = "PP_NEXT_PASSWORD_FILE")]
     password_file: Option<PathBuf>,
@@ -191,6 +199,14 @@ async fn run(opts: Options) -> Done<()> {
         println!("{}", printpartner_next::release::identity());
         return Ok(());
     }
+    if opts.printer_names.len() > 16 {
+        return Err("Configure at most 16 local printer names.".into());
+    }
+    let names = opts
+        .printer_names
+        .iter()
+        .map(|s| s.parse::<printpartner_next::devices::PrinterName>())
+        .collect::<Result<Vec<_>, _>>()?;
     if let Some(backup) = opts.prepare_update {
         return prepare_update(
             opts.data
@@ -342,6 +358,7 @@ async fn run(opts: Options) -> Done<()> {
     let link = page(&dir, &origin, setup.as_deref(), opts.desktop)?;
     let mut host = Host::new(db, origin.clone());
     host.printer_dns = opts.printer_dns;
+    host.printer_names = names.into();
     if let Some(prefix) = &opts.cad {
         let root = prefix.canonicalize()?;
         if !root.join("bin/DRAWEXE").is_file()
@@ -385,6 +402,10 @@ async fn run(opts: Options) -> Done<()> {
         if let Some(server) = opts.printer_dns {
             settings.launch_args.push("--printer-dns".into());
             settings.launch_args.push(server.to_string().into());
+        }
+        for name in &opts.printer_names {
+            settings.launch_args.push("--printer-name".into());
+            settings.launch_args.push(name.into());
         }
         for value in &opts.slicer {
             settings.launch_args.push("--slicer".into());

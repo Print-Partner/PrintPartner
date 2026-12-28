@@ -14,22 +14,22 @@ fn private_addresses_merge_by_origin_with_a_single_limit() {
         [203, 0, 113, 1].into(),
         [169, 254, 0, 1].into(),
     ] {
-        list.add(ip, 80, "outside", true);
-        list.add(ip, 7125, "outside", false);
+        list.add(ip, 80, "outside", Source::Dns);
+        list.add(ip, 7125, "outside", Source::Mdns);
     }
     let local = [192, 168, 1, 32].into();
-    list.add(local, 0, "no port", true);
+    list.add(local, 0, "no port", Source::Dns);
     assert!(list.0.is_empty());
-    list.add(local, 80, "Bench\nXL", false);
-    list.add(local, 80, "prusa-xl", true);
-    list.add(local, 7125, "Bench", false);
+    list.add(local, 80, "Bench\nXL", Source::Mdns);
+    list.add(local, 80, "prusa-xl", Source::Dns);
+    list.add(local, 7125, "Bench", Source::Mdns);
     assert_eq!(list.0.len(), 2);
     let printer = &list.0["http://192.168.1.32"];
     assert_eq!(printer.label, "BenchXL");
     assert!(printer.dns && printer.mdns);
     assert!(!list.0["http://192.168.1.32:7125"].dns);
     for n in 1..=99 {
-        list.add([10, 1, 0, n].into(), 7125, "Printer", true);
+        list.add([10, 1, 0, n].into(), 7125, "Printer", Source::Dns);
     }
     assert_eq!(list.0.len(), LIMIT);
 }
@@ -50,14 +50,14 @@ fn merged_results_keep_the_service_label_separate_from_the_model_hint() {
     let mut list = Candidates::default();
     list.announcement(kind, &info);
     let local = Ipv4Addr::new(192, 168, 4, 27);
-    list.add(local, 80, "prusa-core-one", true);
+    list.add(local, 80, "prusa-core-one", Source::Dns);
     assert_eq!(list.0.len(), 1);
     let endpoint = "http://192.168.4.27";
     let merged = &list.0[endpoint];
     assert_eq!(merged.label, "Blue bench");
     assert_eq!(merged.dns_name.as_deref(), Some("prusa-core-one"));
     assert!(merged.mdns && merged.dns);
-    list.add(local, 80, "prusa-xl", true);
+    list.add(local, 80, "prusa-xl", Source::Dns);
     assert!(list.0[endpoint].dns_name.is_none());
 }
 
@@ -73,28 +73,67 @@ fn only_short_names_and_local_resolvers() {
         "12",
         &"y".repeat(64),
     ] {
-        assert!(Query::new(Driver::PrusaLink, name).is_err());
+        assert!(Query::new(Driver::PrusaLink, name, &[]).is_err());
     }
     for ns in ["203.0.113.1", "router.invalid", "192.168.0.5:0", "0.0.0.0"] {
         assert!(ns.parse::<PrinterDns>().is_err());
     }
     assert_eq!("192.168.1.1".parse::<PrinterDns>().unwrap().0.port(), 53);
-    assert!(Query::new(Driver::Bambu, "").is_err());
-    assert!(Query::new(Driver::HomeAssistant, "office").is_err());
-    assert!(Query::new(Driver::Manual, "office").is_err());
-    let klipper = Query::new(Driver::Moonraker, "").unwrap();
+    assert_eq!(
+        Query::new(Driver::Bambu, "", &[]).unwrap().listen,
+        Listen::Bambu
+    );
+    assert!(Query::new(Driver::HomeAssistant, "office", &[]).is_err());
+    assert!(Query::new(Driver::Manual, "office", &[]).is_err());
+    let klipper = Query::new(Driver::Moonraker, "", &[]).unwrap();
     assert!(klipper.names.is_empty());
-    assert_eq!(klipper.mdns, Some("_moonraker._tcp.local."));
+    assert_eq!(klipper.listen, Listen::Mdns("_moonraker._tcp.local."));
     for (driver, port) in [
         (Driver::PrusaLink, 80),
         (Driver::Moonraker, 7125),
         (Driver::Bambu, 8883),
     ] {
-        let q = Query::new(driver, "my-printer").unwrap();
+        let q = Query::new(driver, "my-printer", &[]).unwrap();
         assert_eq!(q.port, port);
         assert_eq!(q.names, ["my-printer"]);
-        assert!(q.mdns.is_none());
+        assert!(q.listen == Listen::DnsOnly);
     }
+}
+
+#[test]
+fn configured_names_are_opt_in_by_driver_and_never_expand_a_targeted_lookup() {
+    for bad in [
+        "bambu",
+        "manual=studio",
+        "prusa_link=studio.example",
+        "bambu=192.168.1.5",
+        "moonraker=studio:7125",
+        "bambu=",
+    ] {
+        assert!(bad.parse::<PrinterName>().is_err());
+    }
+    let names = [
+        "moonraker=STUDIO",
+        "moonraker=studio",
+        "bambu=desk",
+        "prusa_link=spare",
+    ]
+    .map(|s| s.parse().unwrap());
+    let moon = Query::new(Driver::Moonraker, "", &names).unwrap();
+    assert_eq!(moon.names, ["studio"]);
+    let prusa = Query::new(Driver::PrusaLink, "", &names).unwrap();
+    assert_eq!(prusa.names, [PRUSA_NAMES, &["spare"]].concat());
+    let one = Query::new(Driver::Bambu, "only", &names).unwrap();
+    assert_eq!(one.listen, Listen::DnsOnly);
+    assert_eq!(one.names, ["only"]);
+    let mut found = Candidates::default();
+    let ip = Ipv4Addr::new(192, 168, 4, 29);
+    found.add(ip, 8883, "Workshop Mini", Source::Ssdp);
+    found.add(ip, 8883, "desk", Source::Dns);
+    let item = &found.0["https://192.168.4.29:8883"];
+    assert_eq!(found.0.len(), 1);
+    assert_eq!(item.label, "Workshop Mini");
+    assert!(item.ssdp && item.dns && !item.mdns);
 }
 
 #[tokio::test]
@@ -137,8 +176,8 @@ async fn factory_lookup_keeps_replies_when_one_request_times_out() {
         }
         seen
     });
-    let q = Query::new(Driver::PrusaLink, "").unwrap();
-    assert_eq!(q.mdns, Some("_prusalink._tcp.local."));
+    let q = Query::new(Driver::PrusaLink, "", &[]).unwrap();
+    assert_eq!(q.listen, Listen::Mdns("_prusalink._tcp.local."));
     let matches = local_dns(
         Some(server),
         q.names,

@@ -2,10 +2,10 @@
 
 ## From Farm
 
-1. As the owner, enable Farm in **Settings → Connections**. Open **Farm → Find printers** and choose the connection type. You can start with an empty Farm. For a printer you already added, open its **Connection** instead.
-2. For **PrusaLink**, leave **Local hostname** blank and select **Search** (or **Find printers** in an existing connection). The workshop host listens for mDNS printer announcements and asks local DNS for the [Prusa factory hostnames](https://github.com/prusa3d/Prusa-Firmware-Buddy/blob/cf37f497cc034886fbd0d87f95111f624ae99c1c/src/common/config.h#L15-L32), including `prusa-core-one` and `prusa-xl`. For **Moonraker**, an empty field checks mDNS.
-3. To find a renamed printer, enter just its short DNS name, such as `studio-xl`. The search checks that name alone. For **Bambu LAN status**, enter a short name and select **Look up name**. DNS results use port 80 for PrusaLink, 7125 for Moonraker and 8883 for Bambu. Edit the port if your installation differs.
-4. Check the source and address. **Local DNS** means the name resolved. **mDNS** means the printer service was advertised. Neither proves that the machine is online now. Two printers can share a factory name. Compare the address with the printer screen before choosing **Use address**.
+1. As the owner, enable Farm in **Settings → Connections**. Open **Farm → Find all printers**. One click starts three searches. Results appear as each finishes. **Close search** cancels the remaining requests.
+2. Check the source next to each address. **Local DNS** can list an offline machine. **mDNS** and **Bambu SSDP** indicate a service announcement. No result authenticates the printer. Compare the address with its screen before choosing **Use address**.
+3. For one printer, choose **Find by name or address** on Farm, **Enter name or address** in the search, or **Connection** on an existing profile. Select the driver and type a short hostname such as `studio-xl`. This checks just that name. You can also enter a known numeric address.
+4. With the hostname blank, **Search** (or **Find printers** on an existing connection) repeats discovery for just the selected driver. Review the address and edit the port if necessary.
 5. **Check address** is optional. It contacts one PrusaLink or Moonraker address without credentials. Skip it to review a printer without contacting the device.
 6. For a new printer, choose **Review printer**. Check the name, model, usable bed size and nozzle. **Save printer** adds a planning profile with communication off. Canceling before this step leaves Farm unchanged.
 7. On the connection screen, **Cancel** keeps just the profile. **Save address only** stores a new address on this host with communication off. Leave the sign-in fields empty for that option. **Save and enable** allows polling. Bambu requires the serial, trusted LAN certificate and access code to enable status.
@@ -13,6 +13,18 @@
 A single matching factory name can suggest a CORE One, CORE One L, XL, MK4, MK3.5 or MINI. The editable dimensions come from PrusaSlicer's Prusa Research profiles (2.4.14). Conflicting DNS names or an unknown model leave the dimensions blank. If the printer did not report a nozzle size, the editor starts at 0.4 mm. Confirm the installed nozzle before routing work.
 
 An owner can repeat discovery if a router assigns a different address. Until you save, the previous address stays in place. An address in use by another printer shows the saved name. If a saved connection is unavailable, discovery still shows suggestions and warns that it could not check every address. Close the dialog to discard an unsaved choice. No lookup starts a job.
+
+## What discovery checks
+
+| Driver | Automatic search | Default port |
+| --- | --- | --- |
+| PrusaLink | Listens for `_prusalink._tcp` and looks up [Prusa factory names](https://github.com/prusa3d/Prusa-Firmware-Buddy/blob/cf37f497cc034886fbd0d87f95111f624ae99c1c/src/common/config.h#L15-L32) such as `prusa-core-one` and `prusa-xl`. | 80 |
+| Klipper with Moonraker | Listens for `_moonraker._tcp`. Add short names on the host for machines that do not advertise. | 7125 |
+| Bambu LAN | Listens for Bambu printer announcements on UDP 1990 and 2021 for up to 12 seconds. | 8883 for TLS status |
+
+The Bambu listener follows the passive discovery approach in [Bambu Lab's Fleet Hub white paper, section 3.1.1](https://portal.bblmw.com/fleet-hub/wb76oog4i8k/files/Bambu%20Fleet%20Hub%20Technical%20White%20Paper%20EN%20v1.0.pdf) and the [published printer announcement example](https://forum.bambulab.com/t/use-ssdp-standards/7173). It accepts live printer announcements when the private IPv4 sender and advertised address agree. It reads a display name and discards serial and other device fields. It sends no requests to Bambu printers. If a port is busy, the other listener can still return results.
+
+An empty group means the search found no matching address during that window. A printer may be silent, on another network, or behind a container bridge or firewall that does not pass local broadcasts. Try the name or address on the printer itself. Only a saved and enabled connection permits ongoing status checks.
 
 ## What a status check reads
 
@@ -29,12 +41,20 @@ No Nmap, administrator access or separate discovery service is required. The Rus
 
 If the workshop runs in a container or on a host with several networks, select the DNS server that knows your printer names. For example, add `--printer-dns 192.168.1.1` to the host command or set `PP_NEXT_PRINTER_DNS=192.168.1.1` in the container. Use your own resolver’s private IPv4 address. An optional port follows the address. This setting affects printer discovery only. When you enable launch at login, the desktop keeps this DNS setting in the startup entry. A connected desktop uses the workshop host's network.
 
-If no results appear, confirm that the host can reach the printer network. A router may keep only one record per factory name, and multicast may be unavailable across network segments. You can still enter a known numeric address directly.
+Automatic discovery can include up to 16 additional short names. Repeat `--printer-name` on the workshop host, or set `PP_NEXT_PRINTER_NAMES` to a comma-separated list. These names are optional, persist in the desktop login entry if enabled, and go to the configured resolver only when searching the matching driver. Use the driver keys `moonraker`, `prusa_link` and `bambu`.
+
+```sh
+./printpartner-next --printer-name moonraker=studio --printer-name bambu=bench
+```
+
+Use only names you trust the local DNS resolver to handle. Do not put passwords, serials or access codes in this list.
 
 ## Design and checks
 
 A search belongs to the owner of an enabled Farm. A candidate is a private IPv4 address and port, with a label and the source of the suggestion. A local DNS name can stay in the router after a printer goes offline. Keep lookup separate from a status check and from saving a connection. Keep the chosen numeric address so a later DNS change cannot redirect a queued job or a stored key.
 
-Run printer announcements and local DNS concurrently under one four-second budget. Use the host's configured private resolvers and short names. Keep a working result if the other source fails. Merge identical addresses, including the default HTTP port. Show whether the workshop already has the address. Offer a manual address when lookup fails.
+DNS and mDNS have a four-second budget. Bambu listens concurrently for up to 12 seconds. Duplicate announcements and DNS results at one endpoint merge within a driver. A failure in one group leaves other results available. The host checks owner access and the Farm setting again before returning results.
+
+On Linux, run `bash tools/verify-discovery.sh` after the optimized build. The [combined search test](../tests/find-all.cjs) uses Bubblewrap, iproute2 and capsh to create an isolated network with only loopback. It sends simulated Bambu advertisements inside that network. It also checks concurrent responses, cancellation, a busy port and mobile layout. Use the same Chrome and Playwright setup as the [other browser checks](../README.md#engineering-and-evidence).
 
 The [discovery tests](../tests/discovery.cjs) exercise saved profiles, expired access, canceled requests and a login challenge. The [empty Farm test](../tests/setup.cjs) uses a disposable DNS server and HTTP fixtures to check review, restart, status, timeout, missing metadata, wrong replies and disabled communication. The [resolver tests](../src/devices/discovery/tests.rs) cover partial results and overlapping mDNS and DNS names.

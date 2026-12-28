@@ -789,6 +789,31 @@ dialog {
   flex-basis: 150px;
   overflow-wrap: anywhere;
 }
+.printerGroup {
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  overflow: hidden;
+}
+.printerGroup > .row {
+  background: var(--soft);
+  padding: 10px 14px;
+}
+.printerGroup .matches {
+  padding: 0 14px;
+  overflow-wrap: anywhere;
+}
+.printerGroup .matches:empty {
+  padding: 0;
+}
+.printerGroup .matches > p {
+  margin: 10px 0;
+}
+#foundPrinters .printerGroup .entry .grow {
+  flex-basis: 185px;
+}
+#foundPrinters .printerGroup .entry {
+  padding: 10px 0;
+}
 dialog.wide {
   width: min(740px, 94%);
 }

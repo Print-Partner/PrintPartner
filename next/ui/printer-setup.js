@@ -82,7 +82,7 @@ const prusaModels = new Map([
   ['prusa-mini', ['Prusa MINI', 180, 180, 180]],
 ])
 
-actions.findPrinter = () => {
+actions.findPrinter = (scope) => {
   if (!serviceOn('farm')) {
     modal(
       'Communication is off',
@@ -91,10 +91,11 @@ actions.findPrinter = () => {
     )
     return
   }
-  findPrinter('prusa_link')
+  if (scope === 'all') findAllPrinters()
+  else findPrinter('prusa_link')
 }
 
-function findPrinter(driver) {
+function findPrinter(driver, picked) {
   modal(
     'Find printers',
     select(
@@ -109,6 +110,7 @@ function findPrinter(driver) {
     ({ endpoint }) => lookup.review(endpoint)
   )
   const lookup = watchAddress(driver)
+  if (picked) lookup.choose(picked)
   $('dialog [name=driver]').onchange = (e) => {
     lookup.stop()
     findPrinter(e.target.value)
@@ -133,15 +135,15 @@ function addressFields(driver, endpoint, first = false) {
   const discover = lookupDrivers.includes(driver)
   const bambu = driver === 'bambu'
   const hint = bambu
-    ? 'Enter a short name to look up its local IP address.'
+    ? 'Leave blank to listen for Bambu announcements for up to 12 seconds, or enter a short DNS name.'
     : driver === 'prusa_link'
       ? 'Leave blank to check Prusa factory names and local announcements.'
       : 'Leave blank for announcements or enter a name to check local DNS.'
   return (
     (discover
       ? `<div class="printerSearch">
-    <div class="row"><label class="field">Local hostname${bambu ? '' : ' (optional)'}<input id="printerHost" maxlength="63" autocomplete="off" spellcheck="false" placeholder="e.g. studio-printer"></label>
-    <button type="button" class="outline" id="findPrinters">${icon('search')}${bambu ? 'Look up name' : first ? 'Search' : 'Find printers'}</button></div>
+    <div class="row"><label class="field">Local hostname (optional)<input id="printerHost" maxlength="63" autocomplete="off" spellcheck="false" placeholder="e.g. studio-printer"></label>
+    <button type="button" class="outline" id="findPrinters">${icon('search')}${first ? 'Search' : 'Find printers'}</button></div>
     <div id="foundPrinters" role="status" class="small">${hint}</div></div>`
       : '') +
     `<div class="row printerAddress">${addressInput(driver, endpoint)}
@@ -229,7 +231,9 @@ function watchAddress(driver, id) {
     const status = searching
       ? hostname
         ? 'Looking up the local hostname…'
-        : 'Finding printers on the local network…'
+        : driver === 'bambu'
+          ? 'Listening for Bambu announcements for up to 12 seconds…'
+          : 'Finding printers on the local network…'
       : 'Checking the address without credentials…'
     const reply = await request(path, searching ? { hostname } : { endpoint: address.value }, status)
     if (!reply) return
@@ -238,24 +242,9 @@ function watchAddress(driver, id) {
       box.textContent = checkMessage(reply)
       return
     }
-    const { candidates, warnings } = reply
-    box.innerHTML =
-      warnings.map((w) => `<p class="warn">${esc(w)}</p>`).join('') +
-      (candidates.length
-        ? '<p>DNS may list offline printers.</p>' +
-          candidates
-            .map(
-              (
-                c,
-                i
-              ) => `<div class="row entry"><div class="grow"><strong>${esc(c.label)}</strong><p>${esc(c.endpoint)}</p></div>
-       ${badge(c.dns ? (c.mdns ? 'DNS + mDNS' : 'Local DNS') : 'mDNS')}
-       ${c.known ? badge('Already added · ' + c.known) : `<button type="button" class="outline" data-found="${i}">Use address</button>`}</div>`
-            )
-            .join('')
-        : '<p>No matching printers found. Enter the local address below.</p>')
-    for (const button of box.querySelectorAll('[data-found]'))
-      button.onclick = () => choose(candidates[button.dataset.found])
+    showCandidates(box, reply, choose)
+    if (reply.candidates.some((c) => c.dns))
+      box.insertAdjacentHTML('afterbegin', '<p>DNS may list offline printers.</p>')
   }
   find.onclick = () => lookup(true).catch(fail)
   if (check) check.onclick = () => lookup(false).catch(fail)
@@ -270,6 +259,7 @@ function watchAddress(driver, id) {
   }
   return {
     stop,
+    choose,
     async review(raw) {
       const reviewed = await request('printer-address', { endpoint: raw }, 'Checking address format…')
       if (!reviewed) return
@@ -305,4 +295,108 @@ actions.rememberAddress = async (id) => {
   closeModal()
   await refreshFarm()
   notice('Address saved. Communication is off.')
+}
+
+function showCandidates(
+  box,
+  { candidates, warnings },
+  choose,
+  emptyText = 'No matching printers found. Enter the local address below.'
+) {
+  const sources = (c) =>
+    [c.dns && (c.mdns || c.ssdp ? 'DNS' : 'Local DNS'), c.mdns && 'mDNS', c.ssdp && 'Bambu SSDP']
+      .filter(Boolean)
+      .join(' + ')
+  box.innerHTML =
+    warnings.map((w) => `<p class="warn">${esc(w)}</p>`).join('') +
+    (candidates.length
+      ? candidates
+          .map(
+            (c, i) => `<div class="row entry">
+        <div class="grow"><strong>${esc(c.label)}</strong><p>${esc(c.endpoint)}</p></div>
+        ${badge(sources(c))}
+        ${c.known ? badge('Already added · ' + c.known) : `<button type="button" class="outline" data-found="${i}">Use address</button>`}
+      </div>`
+          )
+          .join('')
+      : `<p>${esc(emptyText)}</p>`)
+  for (const button of box.querySelectorAll('[data-found]'))
+    button.onclick = () => choose(candidates[button.dataset.found])
+}
+
+function findAllPrinters() {
+  const title = { prusa_link: 'PrusaLink', moonraker: 'Klipper · Moonraker', bambu: 'Bambu LAN' }
+  const empty = {
+    prusa_link: 'No PrusaLink announcements or matching DNS names.',
+    moonraker: 'No Moonraker results. Try the printer’s local hostname.',
+    bambu: 'No Bambu results. Try a local hostname or enter a known address.',
+  }
+  modal(
+    'Find all printers',
+    '<p class="small">Compare each address with the printer screen. DNS can list offline printers. Choosing a result leaves communication off.</p>' +
+      `<div id="foundPrinters" class="flow">${lookupDrivers
+        .map(
+          (driver) => `<section class="printerGroup" data-kind="${driver}">
+       <div class="row"><strong class="grow">${title[driver]}</strong><span class="small" role="status">${driver === 'bambu' ? 'Listening · up to 12 seconds' : 'Searching…'}</span></div>
+       <div class="small matches"></div></section>`
+        )
+        .join('')}</div>
+     <footer class="row"><button type="button" class="outline" id="onePrinter">Enter name or address</button>
+     <button type="button" id="repeatDiscovery">Search again</button>${btn('close', 'Close search', 'plain')}</footer>`,
+    '',
+    null,
+    true
+  )
+  const results = $('#foundPrinters')
+  const controller = new AbortController()
+  const { signal } = controller
+  const stop = () => {
+    controller.abort()
+    dialog.removeEventListener('close', closed)
+  }
+  const closed = () => {
+    if (!results.isConnected) stop()
+  }
+  dialog.addEventListener('close', closed)
+  $('#onePrinter').onclick = () => {
+    stop()
+    findPrinter('prusa_link')
+  }
+  $('#repeatDiscovery').onclick = () => {
+    stop()
+    findAllPrinters()
+  }
+  async function search(driver) {
+    const section = results.querySelector('[data-kind="' + driver + '"]')
+    const status = section.querySelector('[role=status]')
+    const body = section.querySelector('.matches')
+    let reply
+    try {
+      reply = await api('nearby/by-driver/' + driver, { hostname: '' }, false, signal)
+    } catch (err) {
+      if (signal.aborted || !results.isConnected) return
+      if ([401, 403, 409].includes(err.status)) {
+        stop()
+        results.replaceChildren()
+        fail(err)
+      } else {
+        status.textContent = 'Unavailable'
+        body.textContent = err.message
+      }
+      return
+    }
+    if (signal.aborted || !results.isConnected) return
+    status.textContent =
+      reply.warnings.length && !reply.candidates.length ? 'Incomplete' : reply.candidates.length + ' found'
+    showCandidates(
+      body,
+      reply,
+      (c) => {
+        stop()
+        findPrinter(driver, c)
+      },
+      empty[driver]
+    )
+  }
+  for (const driver of lookupDrivers) search(driver).catch(fail)
 }

@@ -1,5 +1,5 @@
 //! Discovery suggests numeric addresses. No HTTP or printer connection is opened here.
-use super::{Driver, Host, Lookup, Map, get};
+use super::{BAMBU_PORT, Driver, Host, Lookup, Map, get};
 use crate::error::{Error, Result, ensure, require};
 use axum::{
     Json,
@@ -115,45 +115,95 @@ pub struct Search {
     hostname: String,
 }
 
+mod bambu;
+
+const HOST_ERROR: &str = "Use a short local hostname without a domain, address or port.";
+
+fn valid_name(name: &str) -> bool {
+    name.len() <= 63
+        && !name.starts_with('-')
+        && !name.ends_with('-')
+        && name.bytes().any(|b| b.is_ascii_alphabetic())
+        && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+}
+
+pub struct PrinterName {
+    driver: Driver,
+    name: String,
+}
+
+impl FromStr for PrinterName {
+    type Err = &'static str;
+    fn from_str(s: &str) -> std::result::Result<Self, Self::Err> {
+        let usage = "Use moonraker=name, prusa_link=name or bambu=name.";
+        let (kind, name) = s.split_once('=').ok_or(usage)?;
+        let driver = match kind {
+            "moonraker" => Driver::Moonraker,
+            "prusa_link" => Driver::PrusaLink,
+            "bambu" => Driver::Bambu,
+            _ => return Err(usage),
+        };
+        if !valid_name(name) {
+            return Err(HOST_ERROR);
+        }
+        Ok(Self {
+            driver,
+            name: name.to_ascii_lowercase(),
+        })
+    }
+}
+
+#[derive(Debug, PartialEq)]
+enum Listen {
+    DnsOnly,
+    Mdns(&'static str),
+    Bambu,
+}
+
 struct Query<'a> {
-    mdns: Option<&'static str>,
+    listen: Listen,
     names: Vec<&'a str>,
     port: u16,
 }
 impl<'a> Query<'a> {
-    fn new(driver: Driver, name: &'a str) -> Result<Self> {
-        let (mdns, names, port) = match driver {
-            Driver::PrusaLink => (Some("_prusalink._tcp.local."), PRUSA_NAMES, 80),
-            Driver::Moonraker => (Some("_moonraker._tcp.local."), &[][..], 7125),
-            Driver::Bambu if !name.is_empty() => (None, &[][..], 8883),
-            Driver::Bambu => return Err(Error::Invalid("Enter a local printer hostname.".into())),
+    fn new(driver: Driver, name: &'a str, configured: &'a [PrinterName]) -> Result<Self> {
+        let (listen, defaults, port) = match driver {
+            Driver::PrusaLink => (Listen::Mdns("_prusalink._tcp.local."), PRUSA_NAMES, 80),
+            Driver::Moonraker => (Listen::Mdns("_moonraker._tcp.local."), &[][..], 7125),
+            Driver::Bambu => (Listen::Bambu, &[][..], BAMBU_PORT),
             _ => {
                 return Err(Error::Invalid(
                     "Use a saved printer address for this driver.".into(),
                 ));
             }
         };
-        if name.is_empty() {
+        if !name.is_empty() {
+            require(valid_name(name), HOST_ERROR)?;
             return Ok(Self {
-                mdns,
-                names: names.to_vec(),
+                listen: Listen::DnsOnly,
+                names: vec![name],
                 port,
             });
         }
-        require(
-            name.len() <= 63
-                && !name.starts_with('-')
-                && !name.ends_with('-')
-                && name.bytes().any(|b| b.is_ascii_alphabetic())
-                && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'),
-            "Use a short local hostname without a domain, address or port.",
-        )?;
+        let mut names = defaults.to_vec();
+        for item in configured {
+            if item.driver == driver && !names.contains(&item.name.as_str()) {
+                names.push(item.name.as_str());
+            }
+        }
         Ok(Self {
-            mdns: None,
-            names: vec![name],
+            listen,
+            names,
             port,
         })
     }
+}
+
+#[derive(Copy, Clone, PartialEq)]
+enum Source {
+    Dns,
+    Mdns,
+    Ssdp,
 }
 
 #[derive(Serialize)]
@@ -163,6 +213,7 @@ struct Candidate {
     dns: bool,
     dns_name: Option<String>,
     mdns: bool,
+    ssdp: bool,
     known: Option<String>,
 }
 
@@ -176,17 +227,18 @@ impl Candidates {
             .trim_end_matches(kind)
             .trim_end_matches('.');
         for ip in info.get_addresses_v4() {
-            self.add(ip, info.get_port(), label, false);
+            self.add(ip, info.get_port(), label, Source::Mdns);
         }
     }
 
-    fn add(&mut self, ip: Ipv4Addr, port: u16, name: &str, dns: bool) {
+    fn add(&mut self, ip: Ipv4Addr, port: u16, name: &str, source: Source) {
+        let dns = source == Source::Dns;
         if !ip.is_private() || port == 0 {
             return;
         }
         let endpoint = match port {
             80 => format!("http://{ip}"),
-            8883 if dns => format!("https://{ip}:8883"),
+            BAMBU_PORT if source != Source::Mdns => format!("https://{ip}:{port}"),
             _ => format!("http://{ip}:{port}"),
         };
         if let Some(row) = self.0.get_mut(&endpoint) {
@@ -200,7 +252,8 @@ impl Candidates {
                 }
                 row.dns = true;
             } else {
-                row.mdns = true;
+                row.mdns |= source == Source::Mdns;
+                row.ssdp |= source == Source::Ssdp;
             }
         } else if self.0.len() < LIMIT {
             let label = name.chars().filter(|c| !c.is_control()).take(96).collect();
@@ -211,7 +264,8 @@ impl Candidates {
                     label,
                     dns,
                     dns_name: dns.then(|| name.to_owned()),
-                    mdns: !dns,
+                    mdns: source == Source::Mdns,
+                    ssdp: source == Source::Ssdp,
                     known: None,
                 },
             );
@@ -324,24 +378,28 @@ pub async fn nearby(
 ) -> Result<Json<Results>> {
     let driver = target.driver(&*host.store()?, &h)?;
     let name = search.hostname.trim().to_ascii_lowercase();
-    let query = Query::new(driver, &name)?;
-    let end = Instant::now() + Duration::from_secs(4);
-    let (found, dns) = tokio::join!(
+    let query = Query::new(driver, &name, &host.printer_names)?;
+    let start = Instant::now();
+    let end = start + Duration::from_secs(4);
+    let ((mut found, mut warnings), dns) = tokio::join!(
         async {
-            match query.mdns {
-                Some(kind) => announcements(kind, end).await,
-                None => Ok(Candidates::default()),
+            match query.listen {
+                Listen::Mdns(kind) => match announcements(kind, end).await {
+                    Ok(found) => (found, vec![]),
+                    Err(_) => (
+                        Candidates::default(),
+                        vec!["Printer announcements are unavailable."],
+                    ),
+                },
+                Listen::Bambu => bambu::announcements(start + Duration::from_secs(12)).await,
+                Listen::DnsOnly => (Candidates::default(), vec![]),
             }
         },
         local_dns(host.printer_dns, query.names, end)
     );
-    let mut warnings: Vec<_> = dns.warning.into_iter().collect();
-    let mut found = found.unwrap_or_else(|_| {
-        warnings.push("Printer announcements are unavailable.");
-        Candidates::default()
-    });
+    warnings.extend(dns.warning);
     for (label, ip) in dns.records {
-        found.add(ip, query.port, &label, true);
+        found.add(ip, query.port, &label, Source::Dns);
     }
     let db = host.store()?;
     ensure(
@@ -356,7 +414,18 @@ pub async fn nearby(
                 unavailable = true;
                 continue;
             };
-            if let Some(c) = found.0.get_mut(&connection.endpoint) {
+            let endpoint =
+                if driver == Driver::Bambu && p.driver == driver && !connection.endpoint.is_empty()
+                {
+                    let Ok((host, port)) = connection.bambu_target() else {
+                        unavailable = true;
+                        continue;
+                    };
+                    format!("https://{host}:{port}")
+                } else {
+                    connection.endpoint
+                };
+            if let Some(c) = found.0.get_mut(&endpoint) {
                 c.known = Some(p.name.clone());
             }
         }

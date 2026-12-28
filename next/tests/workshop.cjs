@@ -4,6 +4,7 @@ run(async (p) => {
   await click(p, 'All production')
   await click(p, 'Open Builds')
   await click(p, 'Try the example')
+  await button(p, 'Check pieces').waitFor()
   await click(p, 'Build actions')
   await click(p, 'Duplicate as draft')
   await p.locator('dialog [name=name]').fill('Oriole compact')

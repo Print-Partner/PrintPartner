@@ -34,6 +34,7 @@ pub struct Host {
     pub native: Option<Arc<Vec<crate::slicing::Native>>>,
     pub profiles: crate::profiles::Library,
     pub printer_dns: Option<crate::devices::PrinterDns>,
+    pub printer_names: Arc<[crate::devices::PrinterName]>,
     pub sending: Arc<Mutex<std::collections::BTreeSet<Id>>>,
 }
 impl Host {
@@ -52,6 +53,7 @@ impl Host {
             native: None,
             profiles: Default::default(),
             printer_dns: None,
+            printer_names: Default::default(),
             sending: Default::default(),
         }
     }

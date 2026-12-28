@@ -72,6 +72,8 @@ async function launch(saved = false, choose = false) {
               'prusa=' + profiles,
               '--printer-dns',
               '127.0.0.1:5354',
+              '--printer-name',
+              'moonraker=studio',
             ]),
     ],
     {
@@ -398,6 +400,7 @@ async function main() {
         args.includes(prusa) &&
         args.includes('prusa=' + profiles) &&
         args[args.indexOf('--printer-dns') + 1] === '127.0.0.1:5354' &&
+        args[args.indexOf('--printer-name') + 1] === 'moonraker=studio' &&
         args.includes(data)
     )
     const previous = fs.readFileSync(process.env.PP_TEST_TRAY, 'utf8')

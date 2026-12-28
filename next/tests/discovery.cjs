@@ -141,6 +141,7 @@ run(async (p, { restart, root }) => {
         dns: true,
         dns_name: 'studio',
         mdns: false,
+        ssdp: false,
         known: null,
       })
     }

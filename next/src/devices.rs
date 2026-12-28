@@ -322,14 +322,24 @@ async fn prusa(
     let value = prompt.respond(&context).map_err(|_| error())?.to_string();
     Ok(builder.header("authorization", value))
 }
+const BAMBU_PORT: u16 = 8883;
+
+impl Connection {
+    // Bambu always uses MQTT over TLS. An omitted port has the same
+    // destination as the explicit port in an announcement.
+    fn bambu_target(&self) -> Result<(String, u16)> {
+        let url = local_url(&self.endpoint)?;
+        Ok((
+            url.host_str().ok_or(Error::Interrupted)?.to_owned(),
+            url.port().unwrap_or(BAMBU_PORT),
+        ))
+    }
+}
+
 async fn bambu(c: &Connection) -> Result<Value> {
     use rumqttc::{AsyncClient, Event, MqttOptions, Packet, QoS, Transport};
-    let url = local_url(&c.endpoint)?;
-    let mut options = MqttOptions::new(
-        format!("pp-{}", uuid::Uuid::new_v4().simple()),
-        url.host_str().ok_or(Error::Interrupted)?,
-        url.port().unwrap_or(8883),
-    );
+    let (host, port) = c.bambu_target()?;
+    let mut options = MqttOptions::new(format!("pp-{}", uuid::Uuid::new_v4().simple()), host, port);
     options.set_transport(Transport::tls(
         c.certificate.as_bytes().to_vec(),
         None,
@@ -991,4 +1001,4 @@ impl Lookup {
 mod probe;
 pub use probe::{identify, review_address};
 mod discovery;
-pub use discovery::{PrinterDns, nearby};
+pub use discovery::{PrinterDns, PrinterName, nearby};

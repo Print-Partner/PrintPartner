@@ -239,7 +239,7 @@ pages.farm = () => {
       owner()
         ? (active.some(([, j]) => j.phase === 'queued') ? btn('sendReady', 'Send ready') : '') +
             btn('recordPrint new', 'Outside print') +
-            btn('findPrinter', 'Find printers', 'outline', 'search') +
+            btn('findPrinter all', 'Find all printers', 'outline', 'search') +
             btn('printer new', 'Add printer', 'primary', 'plus')
         : '',
       serviceOn('farm') ? 'Communication available' : 'Manual mode'
@@ -261,7 +261,7 @@ pages.farm = () => {
       owner() ? btn('deliveries', 'Delivery log') : ''
     )}
   </div><div class="flow">${enabled('schedule', active.length > 0) ? block('Proposed schedule', '<div id="schedule"></div><p class="small">These times assume each bed is cleared before the next job. Reflow only moves queued work.</p>') : ''}
-    ${block('Connection settings', '<p>Only enabled connections read status. The queue waits for you to send each file.</p>' + btn('go settings', 'Open Settings', 'link', 'sliders'))}
+    ${block('Connection settings', '<p>Only enabled connections read status. The queue waits for you to send each file.</p>' + (owner() && serviceOn('farm') ? btn('findPrinter one', 'Find by name or address', 'link', 'search') : '') + btn('go settings', 'Open Settings', 'link', 'sliders'))}
   </div></div></div>`
   )
 }

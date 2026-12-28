@@ -35,6 +35,12 @@ struct Options {
     /// Restore a full .ppnext archive in an empty workshop, then exit
     #[arg(long)]
     restore: Option<PathBuf>,
+    /// Inspect a stopped prior workshop or full .tar.gz without writing
+    #[arg(long,conflicts_with_all=["restore","connect","desktop"])]
+    import_legacy: Option<PathBuf>,
+    /// Commit this exact inspection digest into a new --data directory
+    #[arg(long,requires_all=["import_legacy","data"])]
+    confirm_import: Option<String>,
     /// Optional absolute desktop slicer executable for opening a reviewed 3MF
     #[arg(long)]
     slicer: Option<PathBuf>,
@@ -100,6 +106,35 @@ fn browser(dir: &Path, url: &Url, path: Option<PathBuf>) -> Done<std::process::C
     Err("Set --browser to your Chromium executable or run without --desktop.".into())
 }
 async fn run(opts: Options) -> Done<()> {
+    let transfer = if let Some(ref source) = opts.import_legacy {
+        let transfer = printpartner_next::legacy::Transfer::inspect_file(source)?;
+        let Some(ref digest) = opts.confirm_import else {
+            println!("{}", serde_json::to_string_pretty(&transfer.report)?);
+            return Ok(());
+        };
+        if *digest != transfer.report.digest {
+            return Err("The copy changed. Inspect it again.".into());
+        }
+        let target =
+            std::path::absolute(opts.data.as_ref().ok_or("Choose a new --data directory.")?)?;
+        if target.try_exists()? && target.read_dir()?.next().is_some() {
+            return Err("Import needs a new or empty --data directory.".into());
+        }
+        let parent = target
+            .ancestors()
+            .find(|p| p.exists())
+            .ok_or("Missing import destination.")?;
+        if target
+            .components()
+            .any(|c| matches!(c, std::path::Component::ParentDir))
+            || parent.canonicalize()?.starts_with(source.canonicalize()?)
+        {
+            return Err("Choose a directory outside the supplied copy.".into());
+        }
+        Some(transfer)
+    } else {
+        None
+    };
     let base = match opts.data {
         Some(dir) => dir,
         None => PathBuf::from(
@@ -137,6 +172,12 @@ async fn run(opts: Options) -> Done<()> {
         return Ok(());
     }
     let mut db = Store::open(&dir)?;
+    if let Some(transfer) = transfer {
+        let report =
+            transfer.commit(&mut db, opts.confirm_import.as_deref().unwrap_or_default())?;
+        println!("{}", serde_json::to_string_pretty(&report)?);
+        return Ok(());
+    }
     if opts.desktop {
         db.desktop_secrets()?;
     }
@@ -226,6 +267,15 @@ async fn run(opts: Options) -> Done<()> {
 async fn main() {
     if let Err(e) = run(Options::parse()).await {
         eprintln!("Print Partner could not start. {e}");
-        std::process::exit(1);
+        std::process::exit(
+            if matches!(
+                e.downcast_ref::<printpartner_next::error::Error>(),
+                Some(printpartner_next::error::Error::Schema)
+            ) {
+                78
+            } else {
+                1
+            },
+        );
     }
 }

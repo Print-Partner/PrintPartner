@@ -11,6 +11,7 @@ pub mod exports;
 pub mod farm;
 pub mod files;
 pub mod kit;
+pub mod legacy;
 pub mod machine;
 pub mod planning;
 pub mod production;

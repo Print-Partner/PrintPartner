@@ -1,7 +1,7 @@
 pages.settings = () =>
   title('Settings', btn('logout', 'Sign out')) +
   `<div class="split"><div class="flow">${block('Workshop', `<p>${esc(me.name)} · ${nice(me.access)}</p>${owner() ? btn('preferences', 'Preferences', 'primary', 'sliders') + btn('devices', 'Paired devices', 'outline', 'grid') + btn('changePassword', 'Change password', 'link') : ''}`)}
-  ${owner() ? block('Backup and transfer', `<p>Full backups include your private build history and files. Light transfers require matching source files on the other workshop. Sign-in credentials stay on this device.</p><div class="row"><a class="button outline" href="/api/backup/full" download>Full backup</a><a class="button outline" href="/api/backup/light" download>Light transfer</a>${btn('restore', 'Inspect backup') + btn('sync', 'Sync copies')}</div>`) : ''}
+  ${owner() ? block('Backup and transfer', `<p>Full backups include your private build history and files. Light transfers require matching source files on the other workshop. Sign-in credentials stay on this device.</p><div class="row"><a class="button outline" href="/api/backup/full" download>Full backup</a><a class="button outline" href="/api/backup/light" download>Light transfer</a>${btn('restore', 'Inspect backup') + btn('sync', 'Sync copies') + btn('legacy', 'Import previous workshop')}</div>`) : ''}
   ${owner() && typeof connectionSettings === 'function' ? connectionSettings() : ''}</div>
   <div class="flow">${block('Using the workshop', `<p>Each revision keeps a record of what was accepted. A new draft stays separate until you review it.</p>${btn('help', 'Workflow and keys', 'link', 'help') + (owner() ? btn('demo', 'Add example build', 'link', 'cube') : '')}`)}
   ${owner() ? block('Assistant access', `<p>Generate an access key for an authenticated assistant on this host. Review proposed edits before applying them. Revoke the key in Paired devices.</p>${btn('assistant', 'Issue assistant key') + btn('proposals', 'Review proposals')}`) : ''}</div></div>`
@@ -102,6 +102,32 @@ Object.assign(actions, {
     closeModal()
     notice('Copied. Keep the key private.')
   },
+  legacy: () =>
+    modal(
+      'Import previous workshop',
+      field('file', 'Full Print Partner backup (.tar.gz)', '', 'file', 'required') +
+        '<p>Inspect a full backup from the previous app. The original stays untouched. Keep it until you have checked your work here.</p>',
+      'Inspect copy',
+      async (d) => {
+        const r = await api('legacy/inspect', d.file)
+        modal(
+          'Review previous workshop',
+          `<p>Schema ${r.schema} · ${r.sources} sources · ${r.files} files</p>
+      <h3>${r.builds} build${r.builds===1?'':'s'} · ${r.revisions} accepted plan${r.revisions===1?'':'s'} · ${r.drafts} draft${r.drafts===1?'':'s'}</h3>
+      <p>${r.copies} copies · ${r.verified} verified · ${r.fitted} fitted · ${r.plates} plates</p>
+      <p>${r.history} records · ${r.printers} offline printer profiles</p>
+      ${r.warnings.map((s) => `<p class="small">${esc(s)}</p>`).join('')}
+      ${S.version ? '<strong>Choose an empty workshop before importing.</strong>' : ''}`,
+          S.version ? '' : 'Import into empty workshop',
+          async () => {
+            await api('legacy/' + r.digest, d.file)
+            await snapshot()
+            await go('builds')
+            notice('Imported. Review the builds before making changes.')
+          }
+        )
+      }
+    ),
   restore: () =>
     modal(
       'Inspect a backup',

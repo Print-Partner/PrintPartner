@@ -1,6 +1,6 @@
 [package]
 name = "printpartner-next"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 publish = false
 default-run = "printpartner-next"
@@ -35,6 +35,17 @@ roxmltree = "0.20"
 lopdf = {version = "0.45", default-features=false}
 serde_yaml_ng = "0.10"
 tempfile = "3"
+tar = {version="0.4.46",default-features=false}
+tokio-rustls = "0.26"
+rustls-pemfile = "2"
+hyper-util = { version="0.1", features=["server-auto","service","tokio"] }
+rcgen = "0.14"
+qrcode = { version = "0.14", default-features=false, features=["svg"] }
+mdns-sd = { version = "0.17", default-features = false, features=["async"] }
+if-addrs = "0.15"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+ksni = "0.3"
 
 [profile.release]
 strip=true

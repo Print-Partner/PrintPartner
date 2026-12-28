@@ -404,11 +404,17 @@ function eventRows(events, count = 200) {
       .map((e) => {
         const b = S.builds[e.build],
           burst = b?.bursts.find((r) => r.id === e.id)
-        const prior = b?.revisions.find((r) => r.id === e.id)
+        const prior = b?.revisions.filter(
+          (r) =>
+            r.id === e.id ||
+            (e.actor === 'import' &&
+              e.build === e.id &&
+              S.history.every((h) => h.id !== r.id || h.build !== e.build))
+        )
         return `<article class="entry row" tabindex="-1"><div class="grow"><strong>${esc(e.message)}</strong><p class="small">${date(e.at)} · ${esc(e.actor)}${burst?.undone ? ' · Reversed' : ''}</p></div>
       ${b && view !== 'build' ? btn('go build ' + e.build + ' history', working(b).name, 'link') : ''}
       ${burst && !burst.undone && editable(b) ? btn('undo ' + e.id + ' ' + e.build, 'Undo', 'outline', 'undo') : ''}
-      ${prior ? btn('revision ' + e.build + ' ' + prior.id, 'View plan', 'outline', 'file') : ''}</article>`
+      ${prior?.map((r, i) => btn('revision ' + e.build + ' ' + r.id, prior.length === 1 ? 'View plan' : 'Plan ' + (i + 1), 'outline', 'file')).join('') || ''}</article>`
       })
       .join('') + (events.length > count ? btn('moreHistory ' + count, 'Show older changes') : '') ||
     empty('No matching history.')

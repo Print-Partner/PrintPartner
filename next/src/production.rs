@@ -243,6 +243,29 @@ impl Shelf {
     }
 }
 impl State {
+    pub(crate) fn validate_saved_layout(&self, r: &Revision, plates: &[Plate]) -> Result<()> {
+        let mut shapes = Map::new();
+        let mut ids = r.ids.iter();
+        for p in &r.plan.parts {
+            let [w, d, _] = self
+                .asset(&r.plan, p)?
+                .dimensions
+                .ok_or(Error::Interrupted)?;
+            for _ in 0..p.quantity {
+                shapes.insert(
+                    ids.next().ok_or(Error::Interrupted)?.clone(),
+                    Shape {
+                        w: w.max(0.01),
+                        d: d.max(0.01),
+                        angle: p.orientation as u16,
+                        group: crate::stock::material(p),
+                        done: false,
+                    },
+                );
+            }
+        }
+        validate(plates, &shapes)
+    }
     pub fn layout(&mut self, k: &str, change: &Layout, seed: &str) -> Result<String> {
         let b = self.build(k)?;
         let plan = b.accepted()?;

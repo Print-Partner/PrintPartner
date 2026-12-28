@@ -124,6 +124,7 @@ pub fn router(host: Host) -> Router {
                 ))
             }),
         )
+        .route("/api/legacy/{action}", post(crate::legacy::import))
         .route("/health", get(|| async { "Print Partner ready" }))
         .route("/api/login", post(login))
         .route("/api/session", get(session))

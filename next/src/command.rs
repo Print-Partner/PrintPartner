@@ -25,6 +25,13 @@ pub struct Event {
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Command {
+    BringBuild {
+        record: Box<crate::legacy::PlanHistory>,
+    },
+    BringNote {
+        build: Id,
+        text: String,
+    },
     Settings {
         settings: Settings,
     },
@@ -161,7 +168,11 @@ pub enum Command {
 impl Command {
     pub fn internal(&self) -> bool {
         match self {
-            Self::Inventory { .. } | Self::Publish { .. } | Self::KeepLocal { .. } => true,
+            Self::BringBuild { .. }
+            | Self::BringNote { .. }
+            | Self::Inventory { .. }
+            | Self::Publish { .. }
+            | Self::KeepLocal { .. } => true,
             Self::Farm { action } => action.restricted(),
             _ => false,
         }
@@ -178,8 +189,9 @@ impl Command {
     pub fn build_id(&self, request: &str) -> Option<Id> {
         use Command::*;
         match self {
-            Create { .. } | Duplicate { .. } => Some(request.into()),
-            Draft { build, .. }
+            BringBuild { .. } | Create { .. } | Duplicate { .. } => Some(request.into()),
+            BringNote { build, .. }
+            | Draft { build, .. }
             | Header { build, .. }
             | Accept { build, .. }
             | RestoreDraft { build, .. }
@@ -219,6 +231,26 @@ impl State {
         )?;
         let at = event.at;
         let log = match command {
+            BringBuild { record } => {
+                require(
+                    event.actor == "import",
+                    "Only an import can supply plan history.",
+                )?;
+                self.bring_build(id, record, at)?
+            }
+            BringNote { build, text: body } => {
+                require(
+                    event.actor == "import" && !body.trim().is_empty() && body.len() <= 16000,
+                    "Invalid workshop record.",
+                )?;
+                let b = self.builds.get_mut(build).ok_or(Error::Interrupted)?;
+                std::sync::Arc::make_mut(b).notes.push(crate::domain::Note {
+                    id: id.clone(),
+                    at,
+                    body: body.clone(),
+                });
+                "Imported a workshop record".into()
+            }
             KeepLocal {
                 change,
                 digest,

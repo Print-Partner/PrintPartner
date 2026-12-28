@@ -19,6 +19,11 @@ pub struct Store {
 }
 impl Store {
     pub fn open(dir: &Path) -> Result<Self> {
+        ensure(
+            !dir.join("print-partner.db").try_exists()?
+                && !dir.join(".desktop-lease").try_exists()?,
+            "Choose a separate directory. Use Import for an earlier workshop.",
+        )?;
         std::fs::create_dir_all(dir)?;
         let lock = std::fs::OpenOptions::new()
             .create(true)
@@ -31,7 +36,9 @@ impl Store {
         })?;
         let db = Connection::open(dir.join("next.sqlite3"))?;
         let version: u32 = db.query_row("pragma user_version", [], |r| r.get(0))?;
-        ensure(version <= 1, "Update Print Partner to open this library.")?;
+        if version > 2 {
+            return Err(Error::Schema);
+        }
         db.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON;
         BEGIN IMMEDIATE;
         CREATE TABLE IF NOT EXISTS journal(version INTEGER PRIMARY KEY,id TEXT UNIQUE NOT NULL,event BLOB NOT NULL,digest TEXT NOT NULL,receipt TEXT NOT NULL) STRICT;
@@ -41,7 +48,7 @@ impl Store {
         CREATE TABLE IF NOT EXISTS outbox(id TEXT PRIMARY KEY,service TEXT NOT NULL,account TEXT NOT NULL,burst TEXT NOT NULL,details TEXT NOT NULL,status TEXT NOT NULL,at INTEGER NOT NULL) STRICT;
         CREATE INDEX IF NOT EXISTS outbox_pending ON outbox(status,at);
         UPDATE outbox SET status='unknown' WHERE status='sending';
-        PRAGMA user_version=1;
+
         COMMIT;")?;
         db.execute(
             "INSERT OR IGNORE INTO private VALUES('library',?)",
@@ -84,15 +91,22 @@ impl Store {
                     .map(|j| (&j.file.hash, j.file.bytes)),
             )
             .collect();
-        let mut find = db.prepare("SELECT length(body) FROM assets WHERE hash=?")?;
+        let mut find = db.prepare("SELECT body FROM assets WHERE hash=?")?;
         for (id, size) in missing {
             ensure(
-                find.query_row([id], |r| r.get::<_, i64>(0)).optional()?
-                    == Some(i64::try_from(size).map_err(|_| Error::Interrupted)?),
+                find.query_row([id], |r| {
+                    let bytes = r.get_ref(0)?.as_blob()?;
+                    Ok(bytes.len() as u64 == size && hash(bytes) == *id)
+                })
+                .optional()?
+                    == Some(true),
                 "A model is missing or incomplete. Restore a separate copy.",
             )?
         }
         drop(find);
+        if version < 2 {
+            db.pragma_update(None, "user_version", 2)?;
+        }
         Ok(Self {
             db,
             state: Arc::new(state),
@@ -160,11 +174,9 @@ impl Store {
                     )?;
                 } else {
                     ensure(
-                        tx.query_row(
-                            "SELECT length(body) FROM assets WHERE hash=?",
-                            [&a.hash],
-                            |row| row.get::<_, i64>(0),
-                        )
+                        tx.query_row("SELECT body FROM assets WHERE hash=?", [&a.hash], |row| {
+                            row.get::<_, i64>(0)
+                        })
                         .optional()?
                             == Some(i64::try_from(a.bytes).map_err(|_| Error::Interrupted)?),
                         "A source file is missing.",

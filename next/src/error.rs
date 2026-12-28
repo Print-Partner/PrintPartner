@@ -8,6 +8,8 @@ use thiserror::Error;
 
 #[derive(Debug, Error)]
 pub enum Error {
+    #[error("This library needs a newer Print Partner. Update before opening it.")]
+    Schema,
     #[error("{0}")]
     Invalid(String),
     #[error("{0}")]

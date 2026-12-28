@@ -2,12 +2,15 @@ use crate::{
     command::Event,
     domain::*,
     error::*,
-    files::{ENTRY_LIMIT, FILE_LIMIT, archive, inspect, unpack},
+    files::{ENTRY_LIMIT, FILE_LIMIT, inspect, start_entry, unpack},
     storage::{Blobs, Store, hash},
 };
 use rusqlite::{TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
+use std::io::{Cursor, Read, Seek, Write};
+use zip::ZipWriter;
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -50,44 +53,69 @@ fn backup_fits(entries: usize, total: u64, largest: u64) -> Result<()> {
 }
 impl Store {
     pub fn export_backup(&self, complete: bool) -> Result<Vec<u8>> {
-        let rows = self.events()?;
-        let log = serde_json::to_vec(&rows)?;
-        let mut files = Map::new();
-        let mut archive_files = Map::new();
-        let mut size = log.len() as u64;
-        for (digest, bytes) in self.assets()? {
-            if complete {
-                size += bytes;
-                require(
-                    size <= ARCHIVE_LIMIT,
-                    "Use a geometry-free transfer or a smaller library for this archive.",
-                )?;
-                archive_files.insert(format!("models/{digest}"), self.file(&digest)?);
-            }
-            files.insert(digest, bytes);
-        }
+        let mut bytes = Cursor::new(Vec::new());
+        self.write_backup(complete, &mut bytes)?;
+        Ok(bytes.into_inner())
+    }
+
+    pub fn write_backup(&self, complete: bool, output: &mut (impl Write + Seek)) -> Result<()> {
+        let log = serde_json::to_vec(&self.events()?)?;
         let manifest = Manifest {
             library: self.library_id()?,
             format: "PrintPartner-Next-1".into(),
             complete,
             count: self.state.version,
             journal: hash(&log),
-            files,
+            files: self.assets()?,
         };
-        archive_files.insert("events.json".into(), log);
-        archive_files.insert("library.json".into(), serde_json::to_vec(&manifest)?);
-        let sizes = archive_files.values().map(|data| data.len() as u64);
+        let metadata = serde_json::to_vec(&manifest)?;
+        let sizes = [log.len() as u64, metadata.len() as u64]
+            .into_iter()
+            .chain(manifest.files.values().copied().filter(|_| complete));
         backup_fits(
-            archive_files.len(),
+            sizes.clone().count(),
             sizes.clone().sum(),
             sizes.max().unwrap_or_default(),
         )?;
-        let bytes = archive(archive_files)?;
+
+        let mut archive = ZipWriter::new(output);
+        start_entry(&mut archive, "events.json")?;
+        archive.write_all(&log)?;
+        start_entry(&mut archive, "library.json")?;
+        archive.write_all(&metadata)?;
+        if complete {
+            // Read each SQLite BLOB incrementally. A slow download must not keep
+            // the entire model library or a database handle in the HTTP body.
+            let mut lookup = self.db.prepare("SELECT rowid FROM assets WHERE hash=?")?;
+            let mut buffer = [0u8; 65536];
+            for (digest, expected) in manifest.files {
+                let row = lookup.query_row([&digest], |r| r.get(0))?;
+                let mut blob = self
+                    .db
+                    .blob_open(rusqlite::MAIN_DB, "assets", "body", row, true)?;
+                start_entry(&mut archive, &format!("models/{digest}"))?;
+                let mut hash = Sha256::new();
+                let mut total = 0u64;
+                loop {
+                    let n = blob.read(&mut buffer)?;
+                    if n == 0 {
+                        break;
+                    }
+                    total += n as u64;
+                    hash.update(&buffer[..n]);
+                    archive.write_all(&buffer[..n])?;
+                }
+                ensure(
+                    total == expected && hex::encode(hash.finalize()) == digest,
+                    "A saved file is damaged. Restore it from a known good copy.",
+                )?;
+            }
+        }
+        let writer = archive.finish()?;
         require(
-            bytes.len() as u64 <= ARCHIVE_LIMIT,
+            writer.stream_position()? <= ARCHIVE_LIMIT,
             "The compressed backup is too large to restore.",
-        )?;
-        Ok(bytes)
+        )
     }
     pub fn events(&self) -> Result<Vec<Event>> {
         let mut query = self
@@ -228,7 +256,7 @@ impl Store {
         )?;
         Ok(pack.overview)
     }
-    pub(crate) fn library_id(&self) -> Result<String> {
+    pub fn library_id(&self) -> Result<String> {
         self.private("library")?.ok_or(Error::Interrupted)
     }
     pub(crate) fn append_all(

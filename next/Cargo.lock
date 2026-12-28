@@ -1865,7 +1865,7 @@ dependencies = [
 
 [[package]]
 name = "printpartner-next"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "argon2",
  "axum",
@@ -1905,7 +1905,9 @@ dependencies = [
  "tokio",
  "tokio-rustls",
  "tokio-stream",
+ "tokio-util",
  "uuid",
+ "windows-sys 0.61.2",
  "zip",
 ]
 

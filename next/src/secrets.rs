@@ -25,7 +25,7 @@ impl Secrets {
     }
     fn directory(&self) -> Result<&Path> {
         let p = &self.path;
-        let mut dir = fs::DirBuilder::new();
+        let dir = &mut fs::DirBuilder::new();
         #[cfg(unix)]
         {
             use std::os::unix::fs::DirBuilderExt;

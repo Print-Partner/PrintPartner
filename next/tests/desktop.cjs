@@ -21,7 +21,9 @@ const ownRemote = !!process.env.PP_TEST_CONNECTED
 const click = (p, n) => p.getByRole('button', { name: n, exact: true }).first().click()
 fs.writeFileSync(
   wrapper,
-  '#!/bin/sh\nexec "$PP_CHROME" --headless=new --disable-extensions --disable-sync --disable-background-networking --disable-component-update --remote-debugging-port=0 "$@" 2>/dev/null\n',
+  '#!/bin/sh\nexec "$PP_CHROME" ' +
+    (process.env.PP_TEST_DISPLAY ? '--disable-gpu --disable-webgl' : '--headless=new') +
+    ' --disable-extensions --disable-sync --disable-background-networking --disable-component-update --remote-debugging-port=0 "$@" 2>/dev/null\n',
   { mode: 0o700 }
 )
 fs.writeFileSync(slicer, '#!/bin/sh\n[ "$#" = 1 ] && [ -f "$1" ] && printf "accepted\\n" >>"$1.seen"\n', {
@@ -84,7 +86,9 @@ async function attached(choose) {
   for (let i = 0; i < 120; i++) {
     const p = ctx
       .pages()
-      .find((p) => p.url().startsWith(choose || offline ? 'http://127.0.0.1:' : remote || 'http://127.0.0.1:'))
+      .find((p) =>
+        p.url().startsWith(choose || offline ? 'http://127.0.0.1:' : remote || 'http://127.0.0.1:')
+      )
     if (p) {
       p.setDefaultTimeout(6000)
       return p
@@ -152,6 +156,87 @@ async function main() {
   await p.getByText('8 of 24 verified').waitFor()
   if (process.env.PP_EVIDENCE)
     await p.screenshot({ path: path.join(process.env.PP_EVIDENCE, remote ? 'connected.png' : 'desktop.png') })
+  if (process.env.PP_TEST_LIFECYCLE) {
+    const origin = new URL(p.url()).origin
+    const state = (await (await p.request.get(origin + '/api/state')).json()).state
+    let fixture
+    if (process.env.PP_TEST_PRIVATE_VAULT) {
+      assert.equal(fs.realpathSync(process.env.HOME), fs.realpathSync(process.env.PP_TEST_PRIVATE_VAULT))
+      assert.ok(process.env.DBUS_SESSION_BUS_ADDRESS)
+      const { createServer } = require('node:http')
+      const token = crypto.randomUUID()
+      let requests = 0
+      const api = createServer((request, response) => {
+        assert.equal(request.headers.authorization, 'Bearer ' + token)
+        assert.equal(request.url, '/api/v1/spool')
+        requests++
+        response.writeHead(200, { 'content-type': 'application/json' })
+        response.end('[]')
+      })
+      api.listen(0, '127.0.0.1')
+      api.unref()
+      await once(api, 'listening')
+      const post = async (path, data) => {
+        const r = await p.request.post(origin + '/api/' + path, { headers: { 'x-print-partner': '1' }, data })
+        assert.equal(r.status(), 200, path)
+      }
+      await post('services/spoolman', {
+        endpoint: 'http://127.0.0.1:' + api.address().port,
+        enabled: true,
+        token,
+      })
+      assert.equal(fs.existsSync(path.join(data, 'secrets')), false)
+      fixture = async () => {
+        await post('spoolman', {})
+        assert.equal(requests, 1)
+        await post('services/spoolman', { enabled: false })
+        api.close()
+        console.log('PASS private desktop Secret Service, authenticated inventory refresh after restart')
+      }
+    }
+    await p.evaluate(async () => {
+      localStorage.setItem('keep-workshop-setting', 'on')
+      await caches.open('unrelated')
+      const cache = await caches.open('printpartner-ui-old')
+      await cache.put('/app.js', new Response('prior version'))
+    })
+    await close()
+    p = await launch()
+    await p.locator('header button').first().waitFor()
+    assert.equal(await p.evaluate(() => localStorage.getItem('keep-workshop-setting')), 'on')
+    assert.deepEqual(await p.evaluate(() => caches.keys()), ['unrelated'])
+    const kill = once(child, 'exit')
+    child.kill('SIGKILL')
+    await kill
+    child = null
+    for (let i = 0; i < 80 && browser.isConnected(); i++) await delay(75)
+    assert.equal(browser.isConnected(), false, 'Desktop browser survived termination of its Rust host')
+    p = await launch()
+    assert.equal(new URL(p.url()).origin, origin)
+    await p.locator('[name=password], header button').first().waitFor()
+    if (await p.locator('[name=password]').isVisible()) {
+      await p.locator('[name=password]').fill(password)
+      await click(p, 'Sign in')
+    }
+    await click(p, 'Settings')
+    const meta = JSON.parse(require('node:child_process').execFileSync(binary, ['--identity']))
+    await p.getByText(meta.tag, { exact: true }).waitFor()
+    assert.deepEqual((await (await p.request.get(origin + '/api/state')).json()).state, state)
+    assert.deepEqual(
+      await p.evaluate(async () => [await caches.keys(), localStorage.getItem('keep-workshop-setting')]),
+      [['unrelated'], 'on']
+    )
+    if (fixture) await fixture()
+    const version = await (await p.request.get(origin + '/health/version')).json()
+    assert.deepEqual(version, meta)
+    if (process.env.PP_EVIDENCE)
+      await p.screenshot({ path: path.join(process.env.PP_EVIDENCE, 'release.png'), fullPage: true })
+    await close()
+    console.log(
+      'PASS parent death, desktop cache retirement, saved preferences, identity and exact workshop after reopening'
+    )
+    return
+  }
   if (!remote) {
     const second = spawn(binary, ['--desktop', '--browser', wrapper, '--data', data])
     assert.equal((await once(second, 'exit'))[0], 0)
@@ -195,13 +280,19 @@ async function main() {
   }
   if (process.env.PP_TEST_TRAY) {
     const tray = (label) =>
-      require('node:child_process').execFileSync('python3', [path.join(__dirname, 'tray.py'), '--click', label])
+      require('node:child_process').execFileSync('python3', [
+        path.join(__dirname, 'tray.py'),
+        '--click',
+        label,
+      ])
     await click(p, 'Close')
     tray('Open in browser')
     for (let i = 0; i < 100 && !fs.existsSync(external); i++) await delay(50)
     assert.ok(fs.existsSync(external))
     const link = require('node:url').pathToFileURL(external).href
-    const normal = await chromium.launch({ executablePath: process.env.PP_CHROME || '/opt/google/chrome/chrome' })
+    const normal = await chromium.launch({
+      executablePath: process.env.PP_CHROME || '/opt/google/chrome/chrome',
+    })
     try {
       const first = await normal.newPage()
       await first.goto(link)
@@ -242,7 +333,10 @@ async function main() {
       ])
     )
     assert.ok(
-      args.includes('--login-launch') && args.includes(wrapper) && args.includes(slicer) && args.includes(data)
+      args.includes('--login-launch') &&
+        args.includes(wrapper) &&
+        args.includes(slicer) &&
+        args.includes(data)
     )
     const previous = fs.readFileSync(process.env.PP_TEST_TRAY, 'utf8')
     child = spawn(args.shift(), args, {
@@ -254,10 +348,14 @@ async function main() {
       stdio: ['ignore', 'pipe', 'inherit'],
     })
     await once(child.stdout, 'data')
-    for (let i = 0; i < 60 && fs.readFileSync(process.env.PP_TEST_TRAY, 'utf8') === previous; i++) await delay(50)
+    for (let i = 0; i < 60 && fs.readFileSync(process.env.PP_TEST_TRAY, 'utf8') === previous; i++)
+      await delay(50)
     assert.notEqual(fs.readFileSync(process.env.PP_TEST_TRAY, 'utf8'), previous)
     await delay(640)
-    assert.equal(fs.readFileSync('/proc/' + child.pid + '/task/' + child.pid + '/children', 'utf8').trim(), '')
+    assert.equal(
+      fs.readFileSync('/proc/' + child.pid + '/task/' + child.pid + '/children', 'utf8').trim(),
+      ''
+    )
     tray('Show Print Partner')
     p = await attached()
     await click(p, 'Kestrel CoreXY')
@@ -334,7 +432,9 @@ async function main() {
     await p.getByText('8 of 24 verified').waitFor()
     await close()
     assert.equal(fs.existsSync(path.join(data, 'next.sqlite3')), false)
-    console.log('PASS stopped remote, saved address, no local writer, retry returned to the original workshop')
+    console.log(
+      'PASS stopped remote, saved address, no local writer, retry returned to the original workshop'
+    )
   }
   console.log(
     remote
@@ -358,8 +458,9 @@ main()
       service.kill('SIGKILL')
       await once(service, 'exit')
     }
-    if (browser?.isConnected()) await (await browser.newBrowserCDPSession()).send('Browser.close').catch(() => {})
-    if (child?.exitCode == null && child) {
+    if (browser?.isConnected())
+      await (await browser.newBrowserCDPSession()).send('Browser.close').catch(() => {})
+    if (child?.exitCode == null && child && child.signalCode == null) {
       child.kill()
       await once(child, 'exit')
     }

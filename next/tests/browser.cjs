@@ -64,6 +64,7 @@ async function run(test, firstProgram = binary) {
   const browser = await chromium.launch({
     executablePath: process.env.PP_CHROME || '/opt/google/chrome/chrome',
     args: [
+      ...(process.env.PP_NO_WEBGL ? ['--disable-gpu', '--disable-webgl'] : []),
       '--disable-background-networking',
       '--disable-extensions',
       '--disable-sync',
@@ -88,6 +89,7 @@ async function run(test, firstProgram = binary) {
         return page
       },
       root,
+      host: () => ({ pid: service.pid, binary }),
       stop,
       other: async () => open(await browser.newContext(), false),
       password,
@@ -149,5 +151,7 @@ if (require.main === module)
     await click(p, 'Undo')
     await p.getByText('8 of 24 verified').waitFor()
     assert.deepEqual((await kit()).pieces, before.pieces)
-    console.log('PASS first run, responsive bench, mixed inspection, process kill, exact reprint identity, undo')
+    console.log(
+      'PASS first run, responsive bench, mixed inspection, process kill, exact reprint identity, undo'
+    )
   })

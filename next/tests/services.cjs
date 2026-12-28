@@ -3,7 +3,7 @@ const { run, state, click, button, assert, shot } = require('./browser.cjs')
 const http = require('node:http'),
   { once } = require('node:events')
 const { setTimeout: delay } = require('node:timers/promises')
-run(async (p, { restart }) => {
+run(async (p, { restart, host }) => {
   await click(p, 'Try the example')
   await button(p, 'Check pieces').waitFor()
   const s = await state(p),
@@ -108,7 +108,12 @@ run(async (p, { restart }) => {
     assert.equal(spools[id].grams, 120.5)
     assert.equal(Object.values(spools).find((x) => x.remote === '33').grams, null)
     assert.equal(reads, 2)
-    await api('services/webhook', { endpoint: endpoint + '/events', token, enabled: true, events: ['inspected'] })
+    await api('services/webhook', {
+      endpoint: endpoint + '/events',
+      token,
+      enabled: true,
+      events: ['inspected'],
+    })
     await command({ op: 'settings', settings: { integrations: ['farm'] } })
     const printer = (
       await command({
@@ -156,7 +161,18 @@ run(async (p, { restart }) => {
     assert.equal(notices[0].event, 'inspected')
     assert.deepEqual(Object.keys(notices[0]).sort(), ['at', 'event', 'version'])
     assert.ok(!JSON.stringify(await api('services')).includes(token))
+    const verifySoak = process.env.PP_SOAK_SECONDS
+      ? await require('./soak.cjs')({
+          p,
+          host,
+          build,
+          command,
+          api,
+          checkCharges: () => assert.deepEqual(charges, [['PUT', { use_weight: 10 }]]),
+        })
+      : null
     p = await restart()
+    if (verifySoak) await verifySoak(p)
     await click(p, 'Settings')
     await click(p, 'Delivery log')
     await button(p, 'Already deducted').waitFor()

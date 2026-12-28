@@ -58,12 +58,19 @@ pub fn unpack(input: &[u8], limit: u64) -> Result<Blobs> {
     }
     Ok(out)
 }
-fn write_entry(zip: &mut ZipWriter<Cursor<Vec<u8>>>, name: &str, data: &[u8]) -> Result<()> {
+pub(crate) fn start_entry<W: Write + std::io::Seek>(
+    zip: &mut ZipWriter<W>,
+    name: &str,
+) -> Result<()> {
     path_ok(name)?;
     zip.start_file(
         name,
         SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated),
     )?;
+    Ok(())
+}
+fn write_entry(zip: &mut ZipWriter<Cursor<Vec<u8>>>, name: &str, data: &[u8]) -> Result<()> {
+    start_entry(zip, name)?;
     zip.write_all(data)?;
     Ok(())
 }

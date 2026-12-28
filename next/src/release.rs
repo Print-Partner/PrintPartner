@@ -3,15 +3,15 @@ use serde_json::{Value, json};
 pub const SCHEMA: u32 = 2;
 fn metadata(version: &str, channel: &str) -> Value {
     let (track, tag) = match channel {
-        "stable" => ("stable", format!("v{version}")),
+        "stable" => ("stable", format!("desktop-v{version}")),
         s if s
             .strip_prefix("beta.")
             .and_then(|n| n.parse::<u32>().ok())
             .is_some_and(|n| n > 0 && s == format!("beta.{n}")) =>
         {
-            ("beta", format!("v{version}-{s}"))
+            ("beta", format!("desktop-v{version}-{s}"))
         }
-        _ => ("development", format!("v{version}-dev")),
+        _ => ("development", format!("desktop-v{version}-dev")),
     };
     json!({"name":"Print Partner","identifier":"com.poitee.printpartner","version":version,"channel":track,"tag":tag,
     "platform":std::env::consts::OS,"architecture":std::env::consts::ARCH,"schema":SCHEMA,"reads_from":1})
@@ -27,8 +27,8 @@ mod tests {
     use super::*;
     #[test]
     fn tracks() {
-        assert_eq!(metadata("1.3.0", "beta.6")["tag"], "v1.3.0-beta.6");
-        assert_eq!(metadata("1.3.0", "stable")["tag"], "v1.3.0");
+        assert_eq!(metadata("1.3.0", "beta.6")["tag"], "desktop-v1.3.0-beta.6");
+        assert_eq!(metadata("1.3.0", "stable")["tag"], "desktop-v1.3.0");
         assert_eq!(metadata("1.3.0", "beta.00")["channel"], "development");
         assert_eq!(metadata("1.3.0", "other")["channel"], "development");
     }

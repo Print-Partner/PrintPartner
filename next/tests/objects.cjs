@@ -2,6 +2,9 @@
 const { run, state, click, button, assert, shot } = require('./browser.cjs')
 const { execFileSync } = require('node:child_process')
 run(async (p, { restart }) => {
+  if (process.env.PP_NO_WEBGL) {
+    assert.equal(await p.evaluate(() => !!document.createElement('canvas').getContext('webgl')), false)
+  }
   const model = Buffer.from(
     '<model unit="millimeter" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02"><resources>' +
       ['Clip', 'Keeper']
@@ -45,7 +48,8 @@ sys.stdout.buffer.write(f.getvalue())`,
       views.length === 3 &&
       views.every(
         (c) =>
-          new Set(new Uint32Array(c.getContext('2d').getImageData(0, 0, c.width, c.height).data.buffer)).size > 2
+          new Set(new Uint32Array(c.getContext('2d').getImageData(0, 0, c.width, c.height).data.buffer))
+            .size > 2
       )
     )
   })

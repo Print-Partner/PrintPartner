@@ -10,6 +10,7 @@ for scenario in browser planning quantity objects brief revisions restore legacy
     node "tests/$scenario.cjs"
 done
 PP_TEST_CONNECTED=1 node tests/desktop.cjs
+if [[ $(uname -s) == Linux ]]; then PP_TEST_LIFECYCLE=1 node tests/desktop.cjs; fi
 if [[ -n ${PP_PREVIOUS_BINARY:-} ]]; then
     node tests/upgrade.cjs
 else

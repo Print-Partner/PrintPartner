@@ -372,7 +372,7 @@ async fn session(App(host): App<Host>, h: HeaderMap) -> Result<Json<Value>> {
         Err(e) => return Err(e),
     };
     Ok(Json(
-        json!({"setup":setup,"device":device,"desktop":host.desktop.is_some(),"version":env!("CARGO_PKG_VERSION")}),
+        json!({"setup":setup,"device":device,"desktop":host.desktop.is_some(),"version":env!("CARGO_PKG_VERSION"),"release":crate::release::identity()}),
     ))
 }
 async fn change_password(
@@ -707,10 +707,29 @@ async fn backup(App(host): App<Host>, h: HeaderMap, Path(kind): Path<String>) ->
         matches!(kind.as_str(), "full" | "light"),
         "Choose a full or light backup.",
     )?;
-    let bytes = tokio::task::spawn_blocking(move || host.store()?.export_backup(kind == "full"))
-        .await
-        .map_err(|_| Error::Interrupted)??;
-    Ok(download("PrintPartner.ppnext", "application/zip", bytes))
+    let file = tokio::task::spawn_blocking(move || -> Result<_> {
+        use std::io::Seek;
+        let mut file = tempfile::tempfile()?;
+        host.store()?.write_backup(kind == "full", &mut file)?;
+        file.rewind()?;
+        Ok(file)
+    })
+    .await
+    .map_err(|_| Error::Interrupted)??;
+    let size = file.metadata()?.len();
+    let body = tokio_util::io::ReaderStream::new(tokio::fs::File::from_std(file));
+    Ok((
+        [
+            (header::CONTENT_TYPE, "application/zip".to_owned()),
+            (header::CONTENT_LENGTH, size.to_string()),
+            (
+                header::CONTENT_DISPOSITION,
+                "attachment; filename=\"PrintPartner.ppnext\"".to_owned(),
+            ),
+        ],
+        axum::body::Body::from_stream(body),
+    )
+        .into_response())
 }
 async fn preflight(
     App(host): App<Host>,

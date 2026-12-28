@@ -113,7 +113,8 @@ let S,
   setup = new URLSearchParams(location.hash.slice(1)).get('setup')
 let browserTicket = new URLSearchParams(location.hash.slice(1)).get('open'),
   desktopEvents
-if (setup || browserTicket) history.replaceState(null, '', '/')
+const launchedDesktop = new URLSearchParams(location.hash.slice(1)).get('desktop') === '1'
+if (setup || browserTicket || launchedDesktop) history.replaceState(null, '', '/')
 function notice(message, extra = '', bad = false) {
   clearTimeout(toastTimer)
   $('#notice').innerHTML = message
@@ -357,7 +358,19 @@ async function start() {
   const result = await api('session')
   me = result.device
   local.desktop = !!result.desktop
-  local.release = result.version
+  local.release = result.release
+  if (launchedDesktop && local.desktop) {
+    if (navigator.serviceWorker) {
+      const registrations = await navigator.serviceWorker.getRegistrations()
+      await Promise.all(registrations.map((r) => r.unregister()))
+    }
+    if (window.caches) {
+      const keys = await caches.keys()
+      await Promise.all(
+        keys.filter((k) => k.startsWith('printpartner-') || k.startsWith('pp-next-')).map((k) => caches.delete(k))
+      )
+    }
+  }
   local.notify = localStorage.getItem('bedAlerts') === 'yes'
   if (!me) {
     login(result.setup)

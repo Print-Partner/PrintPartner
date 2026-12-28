@@ -67,7 +67,7 @@ impl Native {
     pub fn open(path: &Disk, root: &Disk) -> Result<Self> {
         let digest = executable(path)?;
         let staging = root.join("slicer-plates");
-        let mut builder = fs::DirBuilder::new();
+        let builder = &mut fs::DirBuilder::new();
         #[cfg(unix)]
         {
             use std::os::unix::fs::DirBuilderExt;

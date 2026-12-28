@@ -1,3 +1,5 @@
+#[cfg(windows)]
+mod browser_job;
 mod connected;
 mod window;
 use clap::Parser;
@@ -40,6 +42,9 @@ struct Options {
     /// Restore a full .ppnext archive in an empty workshop, then exit
     #[arg(long)]
     restore: Option<PathBuf>,
+    /// Updater protocol. Verify a stopped copy and hold the lock until stdin closes.
+    #[arg(long,requires="data",conflicts_with_all=["desktop","share","restore","import_legacy","identity"])]
+    prepare_update: Option<PathBuf>,
     /// Inspect a stopped prior workshop or full .tar.gz without writing
     #[arg(long,conflicts_with_all=["restore","connect","desktop"])]
     import_legacy: Option<PathBuf>,
@@ -79,7 +84,7 @@ struct Options {
     browser: Option<PathBuf>,
 }
 type Done<T> = Result<T, Box<dyn std::error::Error>>;
-fn page(dir: &Path, origin: &str, token: Option<&str>) -> Done<PathBuf> {
+fn page(dir: &Path, origin: &str, token: Option<&str>, desktop: bool) -> Done<PathBuf> {
     let target = dir.join("Open.html");
     let tmp = dir.join(format!("{}.tmp", uuid::Uuid::new_v4()));
     let mut opts = fs::OpenOptions::new();
@@ -90,7 +95,18 @@ fn page(dir: &Path, origin: &str, token: Option<&str>) -> Done<PathBuf> {
         opts.mode(0o600);
     }
     let mut file = opts.open(&tmp)?;
-    let url = origin.to_owned() + "/" + &token.map(|k| format!("#setup={k}")).unwrap_or_default();
+    let mut url = format!("{origin}/");
+    let mut fragment = Vec::new();
+    if desktop {
+        fragment.push("desktop=1".to_string());
+    }
+    if let Some(k) = token {
+        fragment.push(format!("setup={k}"));
+    }
+    if !fragment.is_empty() {
+        url.push('#');
+        url.push_str(&fragment.join("&"));
+    }
     writeln!(
         file,
         r#"<!doctype html><meta charset="utf-8"><meta name="referrer" content="no-referrer"><title>Open Print Partner</title><meta http-equiv="refresh" content="0; url={url}"><a href="{url}">Open Print Partner</a>"#
@@ -124,15 +140,38 @@ fn browser(dir: &Path, url: &Url, path: Option<PathBuf>) -> Done<std::process::C
         ]
     });
     for program in paths {
-        let result = Command::new(program)
+        let mut command = Command::new(program);
+        #[cfg(target_os = "linux")]
+        {
+            use rustix::process::{Signal, getpid, getppid, set_parent_process_death_signal};
+            use std::os::unix::process::CommandExt;
+            let parent = getpid();
+            // SAFETY: Between fork and exec only use direct process syscalls and
+            // errno values. Check for a host exit before the signal was armed.
+            unsafe {
+                command.pre_exec(move || {
+                    set_parent_process_death_signal(Some(Signal::TERM))?;
+                    if getppid() != Some(parent) {
+                        return Err(std::io::Error::from_raw_os_error(
+                            rustix::io::Errno::SRCH.raw_os_error(),
+                        ));
+                    }
+                    Ok(())
+                });
+            }
+        }
+        command
             .arg(format!("--user-data-dir={}", dir.join("window").display()))
             .args([
                 "--no-first-run",
                 "--no-default-browser-check",
                 "--disable-background-mode",
             ])
-            .arg(format!("--app={url}"))
-            .spawn();
+            .arg(format!("--app={url}"));
+        #[cfg(windows)]
+        let result = browser_job::spawn(&mut command);
+        #[cfg(not(windows))]
+        let result = command.spawn();
         match result {
             Ok(child) => return Ok(child),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
@@ -145,6 +184,14 @@ async fn run(opts: Options) -> Done<()> {
     if opts.identity {
         println!("{}", printpartner_next::release::identity());
         return Ok(());
+    }
+    if let Some(backup) = opts.prepare_update {
+        return prepare_update(
+            opts.data
+                .as_deref()
+                .ok_or("Specify the stopped workshop.")?,
+            &backup,
+        );
     }
     let transfer = if let Some(ref source) = opts.import_legacy {
         let transfer = printpartner_next::legacy::Transfer::inspect_file(source)?;
@@ -286,7 +333,7 @@ async fn run(opts: Options) -> Done<()> {
     }
     let pwd = opts.password_file.map(fs::read_to_string).transpose()?;
     let setup = db.start_login(pwd.as_deref().map(str::trim_end))?;
-    let link = page(&dir, &origin, setup.as_deref())?;
+    let link = page(&dir, &origin, setup.as_deref(), opts.desktop)?;
     let mut host = Host::new(db, origin.clone());
     if let Some(prefix) = &opts.cad {
         let root = prefix.canonicalize()?;
@@ -423,4 +470,80 @@ async fn main() {
             },
         );
     }
+}
+
+/// Reserve the same files as both entry points. A copy can recover its WAL and
+/// rehearse a schema change without opening the installed database for writes.
+fn prepare_update(data: &Path, backup: &Path) -> Done<()> {
+    let dir = data.canonicalize()?;
+    let parent = backup
+        .parent()
+        .ok_or("Choose a backup directory.")?
+        .canonicalize()?;
+    if parent.starts_with(&dir) || backup.try_exists()? {
+        return Err("Choose a new backup outside the workshop.".into());
+    }
+    let reserve = |name: &str| -> Done<fs::File> {
+        let path = dir.join(name);
+        if !path.symlink_metadata()?.is_file() {
+            return Err("Expected an existing workshop lock.".into());
+        }
+        let f = fs::OpenOptions::new().read(true).write(true).open(path)?;
+        f.try_lock()
+            .map_err(|_| "Quit the workshop and its tray before updating.")?;
+        Ok(f)
+    };
+    let _desktop = dir
+        .join("desktop.lock")
+        .try_exists()?
+        .then(|| reserve("desktop.lock"))
+        .transpose()?;
+    let _writer = reserve("next.lock")?;
+    let scratch = tempfile::Builder::new();
+    #[cfg(unix)]
+    let scratch = {
+        use std::os::unix::fs::PermissionsExt;
+        let mut private = scratch;
+        private.permissions(fs::Permissions::from_mode(0o700));
+        private
+    };
+    let original = scratch.tempdir_in(&parent)?;
+    for name in ["next.sqlite3", "next.sqlite3-wal", "next.sqlite3-journal"] {
+        let path = dir.join(name);
+        if name != "next.sqlite3" && !path.try_exists()? {
+            continue;
+        }
+        let meta = path.symlink_metadata()?;
+        if !meta.is_file() || (name == "next.sqlite3" && meta.len() == 0) {
+            return Err("Choose a complete stopped workshop.".into());
+        }
+        fs::copy(path, original.path().join(name))?;
+    }
+    let db = Store::open(original.path())?;
+    let mut output = tempfile::NamedTempFile::new_in(&parent)?;
+    db.write_backup(true, output.as_file_mut())?;
+    output.as_file().sync_all()?;
+    let copy = fs::read(output.path())?;
+    let digest = printpartner_next::storage::hash(&copy);
+    let recovery = scratch.tempdir_in(&parent)?;
+    let report = Store::open(recovery.path())?.restore(&copy, &digest)?;
+    let reopened = Store::open(recovery.path())?;
+    if db.library_id()? != reopened.library_id()?
+        || serde_json::to_vec(&db.read())? != serde_json::to_vec(&reopened.read())?
+    {
+        return Err("The recovery copy does not match the workshop.".into());
+    }
+    drop((db, reopened, original, recovery));
+    output.persist_noclobber(backup)?;
+    #[cfg(unix)]
+    fs::File::open(parent)?.sync_all()?;
+    println!(
+        "{}",
+        serde_json::json!({"events":report.events,"files":report.files,"backup":digest,"schema":printpartner_next::release::SCHEMA})
+    );
+    std::io::stdout().flush()?;
+    // EOF also releases the locks if the coordinating installer crashes.
+    let mut finish = String::new();
+    std::io::stdin().read_line(&mut finish)?;
+    Ok(())
 }

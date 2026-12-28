@@ -35,11 +35,53 @@ run(async (p, { restart, stop, root }) => {
   const assets = await p.request.get(new URL('/app.js', p.url()).href)
   assert.ok(assets.ok())
   assert.equal(assets.headers()['cache-control'], 'no-store')
-  const restore = spawnSync(next, ['--data', path.join(root, 'recover'), '--restore', safe], { timeout: 6000 })
+  const restore = spawnSync(next, ['--data', path.join(root, 'recover'), '--restore', safe], {
+    timeout: 6000,
+  })
   assert.equal(restore.status, 0)
   await stop()
-  const downgrade = spawnSync(previous, ['--data', root], { timeout: 4000 })
-  assert.equal(downgrade.status, 1)
+  const legacy =
+    execFileSync(previous, ['--version'], { encoding: 'utf8' }).trim() === 'printpartner-next 0.1.0'
+  const prior = legacy ? { schema: 1 } : JSON.parse(execFileSync(previous, ['--identity']))
+  const digest = (file) =>
+    require('node:crypto').createHash('sha256').update(fs.readFileSync(file)).digest('hex')
+  const snapshot = () =>
+    Object.fromEntries(
+      fs
+        .readdirSync(root)
+        .filter((n) => n.startsWith('next.sqlite3'))
+        .map((n) => [n, digest(path.join(root, n))])
+    )
+  const raw = snapshot()
+  const rehearsal = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'pp-update-'))
+  try {
+    const archive = path.join(rehearsal, 'verified.ppnext')
+    const result = JSON.parse(
+      execFileSync(next, ['--prepare-update', archive, '--data', root], { input: '', timeout: 10000 })
+    )
+    assert.equal(result.backup, digest(archive))
+    assert.ok(result.events > 0 && result.files > 0)
+    assert.deepEqual(snapshot(), raw)
+    execFileSync(next, ['--data', path.join(rehearsal, 'restore'), '--restore', archive])
+    if (prior.schema < info.schema) {
+      const downgrade = spawnSync(previous, ['--data', root], { timeout: 4000 })
+      assert.equal(downgrade.status, 1)
+    }
+    const future = path.join(rehearsal, 'restore', 'next.sqlite3')
+    execFileSync('python3', [
+      '-c',
+      'import sqlite3,sys\ndb=sqlite3.connect(sys.argv[1])\ndb.execute("PRAGMA user_version=999")\ndb.close()',
+      future,
+    ])
+    const newer = digest(future)
+    for (const program of [previous, next]) {
+      const refusal = spawnSync(program, ['--data', path.dirname(future)], { timeout: 4000 })
+      assert.equal(refusal.status, program === next || prior.schema === info.schema ? 78 : 1)
+      assert.equal(digest(future), newer)
+    }
+  } finally {
+    fs.rmSync(rehearsal, { recursive: true, force: true })
+  }
   assert.ok(fs.existsSync(safe))
   const corrupt = path.join(root, 'recover')
   execFileSync('python3', [

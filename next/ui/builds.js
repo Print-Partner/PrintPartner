@@ -22,7 +22,6 @@ function identity(d, p = {}) {
 function progress(b) {
   const total = b.pieces.length,
     n = b.pieces.filter(verified).length
-  const batched = b.batches.reduce((sum, x) => sum + x.ids.length, 0)
   return total
     ? `<div class="meter"><div class="row"><strong>${n} of ${total} verified</strong><span class="grow"></span>${total - n} left</div><progress value="${n}" max="${total}" aria-label="Verified pieces"></progress></div>`
     : badge('Draft')
@@ -42,7 +41,7 @@ function buildRow(k, b, selectable = true) {
   const p = accept(b) || working(b),
     [t, a] = nextAction(b)
   return `<article class="buildrow" data-row="${k}">${selectable && owner() ? tick('bulk', '', false, `value="${k}" aria-label="Select ${esc(p.name)}"`) : ''}
-    <div class="grow"><button type="button" class="name" data-act="go build ${k}">${esc(p.name)}</button>
+    ${p.parts.length ? model(p.parts[0]) : ''}<div class="grow"><button type="button" class="name" data-act="go build ${k}">${esc(p.name)}</button>
     <div class="row small">${esc([p.kit, p.size, p.variant].filter(Boolean).join(' · '))}${b.draft && accept(b) ? badge('Draft changes') : ''}${S.settings.orders && p.order.hold ? badge('On hold', 'warn') : ''}${p.pending.length ? badge(plural(p.pending.length, 'decision')) : ''}</div>
     ${S.settings.orders ? `<div class="row order"><span>${esc(p.order.customer || 'No customer')}</span><span>${p.order.number ? '#' + esc(p.order.number) : 'No order'}</span><span class="${overdue(p) ? 'warn' : ''}">${p.order.due ? 'Due ' + esc(p.order.due) : 'No due date'}</span></div>` : ''}</div>
     ${progress(b)}<div class="row">${btn('go build ' + k + ' ' + t, a, 'outline', 'right')}${owner() && !b.archived ? tool('editHeader ' + k, S.settings.orders ? 'Edit build and order' : 'Rename', 'pen') : ''}${tool('buildMenu ' + k, 'Build actions', 'more')}</div></article>`
@@ -110,7 +109,9 @@ function bindBuilds() {
   }
   $('#filter').oninput = () => {
     local.filters = formValues($('#filter'))
+    observer.disconnect()
     $('#rows').innerHTML = buildRows()
+    paint($('#rows'))
     $('#bulk').innerHTML = ''
   }
   $('#rows').onchange = () => {
@@ -144,7 +145,10 @@ function newBuild(source = '', preset = '') {
 async function demo() {
   const fd = new FormData(),
     id = uid()
-  fd.append('meta', JSON.stringify({ base: S.version, request: id, name: 'Kestrel models', category: 'Examples' }))
+  fd.append(
+    'meta',
+    JSON.stringify({ base: S.version, request: id, name: 'Kestrel models', category: 'Examples' })
+  )
   for (const [name, , , pattern] of example)
     fd.append('model', new Blob([binarySTL(fixture(pattern))]), name + '.stl')
   await api('source', fd)
@@ -295,7 +299,11 @@ pages.build = () => {
   if (!tabs.includes(tab)) tab = tabs[0]
   const nav = tabs
     .map((t) =>
-      btn('go build ' + key + ' ' + t, nice(t) + (t === 'plan' && b.draft ? ' •' : ''), tab === t ? 'on' : 'plain')
+      btn(
+        'go build ' + key + ' ' + t,
+        nice(t) + (t === 'plan' && b.draft ? ' •' : ''),
+        tab === t ? 'on' : 'plain'
+      )
     )
     .join('')
   return (
@@ -310,6 +318,57 @@ pages.build = () => {
   )
 }
 const editable = (b) => owner() && !b.archived
+const allNotesLink = () => btn('go notes', 'All build notes', 'outline', 'list')
+function noteRow(n, b, build) {
+  const link = build ? btn('openNote ' + build + ' ' + n.id, (accept(b) || working(b)).name, 'name') : ''
+  const edit = !build && editable(b) ? tool('editNote ' + n.id, 'Edit note', 'pen') : ''
+  return `<article class="entry" tabindex="-1" data-note="${esc(n.id)}"><div class="row">${link}${build && b.archived ? badge('Archived') : ''}<small>${date(n.at)}</small>${edit}</div><p class="text">${esc(n.body)}</p></article>`
+}
+actions.openNote = async (build, id) => {
+  await go('build', build, 'notes')
+  const target = $('article[data-note="' + CSS.escape(id) + '"]')
+  if (!target) throw Error('This note is no longer available.')
+  target.focus({ preventScroll: true })
+  target.scrollIntoView({ block: 'center' })
+}
+function noteRows(query = '', count = 50) {
+  const q = query.trim().toLowerCase()
+  let sequence
+  const matches = entries(S.builds)
+    .flatMap(([k, b]) => {
+      const matchBuild = (accept(b) || working(b)).name.toLowerCase().includes(q)
+      return b.notes.filter((n) => matchBuild || n.body.toLowerCase().includes(q)).map((n) => ({ k, b, n }))
+    })
+    .sort((a, b) => {
+      if (a.n.at !== b.n.at) return b.n.at - a.n.at
+      // Two saves can share a millisecond. Journal order breaks the tie across builds.
+      sequence ??= new Map(S.history.map((e, i) => [e.id, i]))
+      return sequence.get(b.n.id) - sequence.get(a.n.id)
+    })
+  if (!matches.length)
+    return q
+      ? empty('No notes match this search.')
+      : empty(
+          'Open a build and choose Notes to record a decision or a test fit.',
+          btn('go builds', 'Open builds')
+        )
+  return (
+    matches
+      .slice(0, count)
+      .map(({ k, b, n }) => noteRow(n, b, k))
+      .join('') + (matches.length > count ? btn('moreNotes ' + count, 'Show older notes') : '')
+  )
+}
+actions.moreNotes = (count) => {
+  $('#notes').innerHTML = noteRows($('[name=noteFilter]').value, Number(count) + 50)
+  $$('#notes article')[Number(count)]?.focus()
+}
+pages.notes = () =>
+  title('All build notes', btn('go history', 'Workshop history', 'outline', 'clock'), 'Newest first') +
+  block(
+    'Private notes',
+    field('noteFilter', 'Find a build or note', '', 'search') + `<div id="notes">${noteRows()}</div>`
+  )
 sections.notes = (b, p) =>
   '<div class="split">' +
   checklist(b) +
@@ -321,13 +380,10 @@ sections.notes = (b, p) =>
         : '') +
       [...b.notes]
         .reverse()
-        .map(
-          (n) =>
-            `<article class="entry"><small>${date(n.at)}</small>${editable(b) ? tool('editNote ' + n.id, 'Edit note', 'pen') : ''}<p class="text">${esc(n.body)}</p></article>`
-        )
+        .map((n) => noteRow(n, b))
         .join('') +
       (!b.notes.length ? empty('Record decisions and observations for this build.') : ''),
-    editable(b) ? btn('note', 'Add note', 'primary', 'plus') : ''
+    allNotesLink() + (editable(b) ? btn('note', 'Add note', 'primary', 'plus') : '')
   ) +
   '</div>'
 actions.note = () =>
@@ -341,24 +397,24 @@ function timeline(build) {
   const events = [...S.history].reverse().filter((e) => !build || e.build === build)
   return `<div class="row">${field('historyFilter', 'Find a change', '', 'search') + select('actor', 'Recorded by', ['All', ...new Set(events.map((e) => e.actor))])}</div><div id="entries">${eventRows(events)}</div>`
 }
-function eventRows(events) {
+function eventRows(events, count = 200) {
   return (
     events
-      .slice(0, 200)
+      .slice(0, count)
       .map((e) => {
         const b = S.builds[e.build],
           burst = b?.bursts.find((r) => r.id === e.id)
         const prior = b?.revisions.find((r) => r.id === e.id)
-        return `<article class="entry row"><div class="grow"><strong>${esc(e.message)}</strong><p class="small">${date(e.at)} · ${esc(e.actor)}${burst?.undone ? ' · Reversed' : ''}</p></div>
+        return `<article class="entry row" tabindex="-1"><div class="grow"><strong>${esc(e.message)}</strong><p class="small">${date(e.at)} · ${esc(e.actor)}${burst?.undone ? ' · Reversed' : ''}</p></div>
       ${b && view !== 'build' ? btn('go build ' + e.build + ' history', working(b).name, 'link') : ''}
       ${burst && !burst.undone && editable(b) ? btn('undo ' + e.id + ' ' + e.build, 'Undo', 'outline', 'undo') : ''}
       ${prior ? btn('revision ' + e.build + ' ' + prior.id, 'View plan', 'outline', 'file') : ''}</article>`
       })
-      .join('') || empty('No matching history.')
+      .join('') + (events.length > count ? btn('moreHistory ' + count, 'Show older changes') : '') ||
+    empty('No matching history.')
   )
 }
-document.addEventListener('input', (e) => {
-  if (!['historyFilter', 'actor'].includes(e.target.name)) return
+function filterHistory(count) {
   const q = $('[name=historyFilter]').value.toLowerCase(),
     actor = $('[name=actor]').value
   $('#entries').innerHTML = eventRows(
@@ -369,8 +425,17 @@ document.addEventListener('input', (e) => {
           (view !== 'build' || r.build === key) &&
           (actor === 'All' || r.actor === actor) &&
           r.message.toLowerCase().includes(q)
-      )
+      ),
+    count
   )
+}
+actions.moreHistory = (count) => {
+  filterHistory(Number(count) + 200)
+  $$('#entries article')[Number(count)]?.focus()
+}
+document.addEventListener('input', (e) => {
+  if (e.target.name === 'noteFilter') $('#notes').innerHTML = noteRows(e.target.value)
+  if (['historyFilter', 'actor'].includes(e.target.name)) filterHistory()
 })
 actions.revision = (k, id) => {
   const b = S.builds[k],
@@ -383,7 +448,7 @@ actions.revision = (k, id) => {
   )
 }
 sections.history = () => block('Build history', timeline(key))
-pages.history = () => title('History') + block('Workshop changes', timeline())
+pages.history = () => title('History', allNotesLink()) + block('Workshop changes', timeline())
 pages.today = () => {
   const active = entries(S.builds).filter(([, b]) => !b.archived)
   const due = active.filter(([, b]) => overdue(working(b)))

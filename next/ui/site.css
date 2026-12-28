@@ -526,6 +526,17 @@ h3 + p {
   gap: 20px;
   padding: 22px;
 }
+.buildrow canvas {
+  width: clamp(32px, 8vw, 55px);
+  height: auto;
+  background: var(--paper);
+  border-radius: 9px;
+  padding: 4px;
+}
+article[data-note]:focus {
+  outline: 2px solid var(--blue);
+  outline-offset: 3px;
+}
 .buildrow .name {
   font-size: 18px;
   margin-bottom: 4px;
@@ -948,6 +959,9 @@ body:has(dialog[open]) {
   }
   .buildrow {
     padding: 15px;
+  }
+  .buildrow .grow {
+    min-width: 124px;
   }
   .buildrow .meter {
     width: 100%;

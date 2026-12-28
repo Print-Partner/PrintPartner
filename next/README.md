@@ -34,7 +34,7 @@ Connected mode keeps a separate browser profile per origin. Only the host opens 
 5. To plan a real kit in an empty workshop, use **New build** and **Add files**, or start from **Library**. Choose files in each layer. Resolve overlapping slots, set quantities, colors, materials and pending decisions. Use **Save preset** to reuse chosen settings on another build.
 6. Turn on **Orders** in **Settings → Preferences** to see name, customer, order number and due date together. Customer requests stay separate. Choose a home screen and decide which optional tools appear. Visibility and communication are separate settings.
 
-Use Ctrl or Command + K for search, G then B for Builds, G then T for Today, and N for a new build. In Bench, F fills a part, a digit picks a quantity, P opens the plate picker and Shift-click selects a range. **Help and shortcuts** is available from the header.
+Use Ctrl or Command + K for search, G then B for Builds, G then T for Today, G then N for all build notes, G then comma for Settings, and N for a new build. Under **History → All build notes**, search for a build or phrase. Select a build name to focus that exact note. In Bench, F fills a part, a digit picks a quantity, P opens the plate picker and Shift-click selects a range. **Help and shortcuts** is available from the header.
 
 ## Recovery and access
 

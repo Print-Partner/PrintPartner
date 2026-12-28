@@ -5,7 +5,7 @@ export PP_BINARY=${PP_BINARY:-"${CARGO_TARGET_DIR:-target}/release/printpartner-
 export PP_SLICER_BINARY=${PP_SLICER_BINARY:-"${CARGO_TARGET_DIR:-target}/release/pp-slicer"}
 test -x "$PP_BINARY"
 if [[ -n ${PP_EVIDENCE:-} ]]; then mkdir -p "$PP_EVIDENCE"; fi
-for scenario in browser planning brief revisions restore making presets devices farm services matches assistant desktop screens connectivity; do
+for scenario in browser planning brief revisions restore making presets devices farm services matches assistant desktop notes screens connectivity; do
     echo "Running $scenario"
     node "tests/$scenario.cjs"
 done

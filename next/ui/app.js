@@ -406,7 +406,14 @@ Object.assign(actions, {
   go: (v, k, t) => go(v, typeof k === 'string' ? k : '', typeof t === 'string' ? t : ''),
 })
 
-const nav = { builds: 'grid', today: 'today', library: 'shelves', stock: 'stock', farm: 'farm', history: 'clock' }
+const nav = {
+  builds: 'grid',
+  today: 'today',
+  library: 'shelves',
+  stock: 'stock',
+  farm: 'farm',
+  history: 'clock',
+}
 const enabled = (name, has = false) => S.settings.modules[name] ?? has
 const owner = () => me?.access === 'owner'
 function route(v, k = '', t = '', replace = false) {
@@ -455,7 +462,14 @@ function render() {
   document.documentElement.dataset.theme = S.settings.theme || 'system'
   $('header').innerHTML = `<div class="wrap bar">${logo}<nav aria-label="Workshop">${entries(nav)
     .map(([v, s]) =>
-      btn('go ' + v, nice(v), view === v || (v === 'builds' && view === 'build') ? 'on' : 'plain', s)
+      btn(
+        'go ' + v,
+        nice(v),
+        view === v || (v === 'builds' && view === 'build') || (v === 'history' && view === 'notes')
+          ? 'on'
+          : 'plain',
+        s
+      )
     )
     .join(
       ''
@@ -555,8 +569,8 @@ function search() {
       ...entries(S.builds).map(([k, b]) => ['go build ' + k, working(b).name, orderLine(working(b))]),
       ...entries(S.sources).map(([k, s]) => ['source ' + k, s.name, s.category]),
       ...Object.keys(nav)
-        .concat('settings')
-        .map((k) => ['go ' + k, nice(k), '']),
+        .concat('settings', 'notes')
+        .map((k) => ['go ' + k, k === 'notes' ? 'All build notes' : nice(k), '']),
       ...(owner()
         ? [
             ['create', 'New build', ''],
@@ -577,7 +591,7 @@ actions.search = search
 actions.help = () =>
   modal(
     'Using Print Partner',
-    `<h3>Start with a kit</h3><p>Add a folder, ZIP or repository in Library. A build uses a specific revision. Add layers, resolve duplicate slots and review the impact before accepting a plan.</p><h3>From the bench</h3><p>Choose individual copies or shift-click a range. Group them in print batches or prepare a plate. Check the physical prints, record failed copies, then fit verified pieces in Assembly. Downloading or sending a file never marks a piece good.</p><h3>Shortcuts</h3><p>Ctrl or ⌘ K opens search. G then B, T, L, S, F or H changes pages. N starts a build. On the bench use F for a part, P for a plate and digits to select quantities. Escape closes a dialog.</p>${btn('go settings', 'Settings and backup', 'outline', 'sliders')}`
+    `<h3>Start with a kit</h3><p>Add a folder, ZIP or repository in Library. A build uses a specific revision. Add layers, resolve duplicate slots and review the impact before accepting a plan.</p><h3>From the bench</h3><p>Choose individual copies or shift-click a range. Group them in print batches or prepare a plate. Check the physical prints, record failed copies, then fit verified pieces in Assembly. Downloading or sending a file never marks a piece good.</p><h3>Shortcuts</h3><p>Ctrl or ⌘ K opens search. G then B, T, L, S, F or H changes pages. G then N finds notes across builds. G then comma opens Settings. N starts a build. On the bench use F for a part, P for a plate and digits to select quantities. Escape closes a dialog.</p>${btn('go settings', 'Settings and backup', 'outline', 'sliders')}`
   )
 let chord = 0
 document.addEventListener('keydown', (e) => {
@@ -596,7 +610,7 @@ document.addEventListener('keydown', (e) => {
   }
   if (performance.now() < chord) {
     chord = 0
-    const name = Object.keys(nav).find((v) => v[0] === k)
+    const name = k === 'n' ? 'notes' : k === ',' ? 'settings' : Object.keys(nav).find((v) => v[0] === k)
     if (name) {
       go(name).catch(fail)
       return

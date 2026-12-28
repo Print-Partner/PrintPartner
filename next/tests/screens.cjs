@@ -28,7 +28,12 @@ run(async (p, { restart }) => {
         .filter((n) => n.getBoundingClientRect().right > innerWidth + 2 && !n.closest('nav,.scroll'))
         .slice(0, 2)
         .map((n) => n.className)
-      return { width: document.documentElement.scrollWidth, unnamed, excessive, title: !!main.querySelector('h1') }
+      return {
+        width: document.documentElement.scrollWidth,
+        unnamed,
+        excessive,
+        title: !!main.querySelector('h1'),
+      }
     })
     if (check.width !== width || check.unnamed.length || !check.title) faults.push({ label, width, check })
   }
@@ -44,6 +49,11 @@ run(async (p, { restart }) => {
     for (const label of ['Library', 'Today', 'Stock', 'Farm', 'History', 'Settings', 'Builds']) {
       await p.locator('header').getByRole('button', { name: label, exact: true }).click()
       await verify(label, width)
+      if (label === 'History') {
+        await click(p, 'All build notes')
+        await p.getByRole('heading', { name: 'All build notes' }).waitFor()
+        await verify('Workshop notes', width)
+      }
       if (width === 390 && label === 'Builds') await shot(p, 'builds-mobile')
       if (width === 1280 && (label === 'Settings' || label === 'Library')) await shot(p, label.toLowerCase())
     }
@@ -70,6 +80,6 @@ run(async (p, { restart }) => {
   p = await restart()
   await p.getByText('11 of 24 verified').waitFor()
   console.log(
-    'PASS 60 screen and width checks, button labels, keyboard navigation, on-device draft inspection, restart'
+    'PASS 64 screen and width checks, button labels, keyboard navigation, on-device draft inspection, restart'
   )
 })

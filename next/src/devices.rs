@@ -240,7 +240,7 @@ pub async fn targets(
     Ok(Json(json!({"targets":candidates,"base":state.version})))
 }
 pub async fn info(App(host): App<Host>, h: HeaderMap) -> Result<Json<Value>> {
-    host.reader(&h)?;
+    let owner = host.reader(&h)?.access == crate::auth::Access::Owner;
     let db = host.store()?;
     let state = db.read();
     let mut devices = Map::new();
@@ -256,7 +256,7 @@ pub async fn info(App(host): App<Host>, h: HeaderMap) -> Result<Json<Value>> {
         devices.insert(k.clone(),json!({"enabled":c.enabled&&enabled(&db).is_ok(),"binding":binding(k,&c,p.driver)?,"configured":!c.endpoint.is_empty(),"status":status,"watch":crate::monitor::summary(&db,k,status.as_ref())?}));
     }
     Ok(Json(
-        json!({"devices":devices,"base":state.version,"suggestions":state.suggestions()}),
+        json!({"devices":devices,"base":state.version,"suggestions":state.suggestions(),"reviews":if owner {crate::recognition::pending(&db)?}else{vec![]}}),
     ))
 }
 
@@ -392,7 +392,7 @@ async fn read_status(p: &Printer, c: &Connection) -> Result<Value> {
         let v = &raw["result"]["status"];
         json!({"state":v["print_stats"]["state"],"file":v["print_stats"]["filename"],"percent":v["display_status"]["progress"].as_f64().map(|v|v*100.),"nozzle":v["extruder"]["temperature"],"bed":v["heater_bed"]["temperature"]})
     } else {
-        json!({"state":raw["printer"]["state"],"percent":raw["job"]["progress"],"nozzle":raw["printer"]["temp_nozzle"],"bed":raw["printer"]["temp_bed"]})
+        json!({"state":raw["printer"]["state"],"file":raw["job"]["file"]["name"].as_str().or(raw["job"]["file"]["display_name"].as_str()).or(raw["job"]["filename"].as_str()),"percent":raw["job"]["progress"],"nozzle":raw["printer"]["temp_nozzle"],"bed":raw["printer"]["temp_bed"]})
     };
     require(
         value["state"].is_string(),
@@ -475,6 +475,7 @@ async fn refresh(host: &Host, k: &str) -> Result<Value> {
         .map(|prev| prev["checked_at"].clone())
         .unwrap_or_default();
     status["can_check"] = json!(idle(&status));
+    status["binding"] = json!(binding(k, &c, p.driver)?);
     status["instance"] = json!(host.instance);
     status["observed"] = same
         .map(|prev| prev["observed"].clone())

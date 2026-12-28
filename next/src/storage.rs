@@ -266,6 +266,13 @@ impl Store {
                 [format!("proposal/{id}")],
             )?;
         }
+        // Evidence and its local inbox entry change atomically, including after a lost reply.
+        if next.farm.evidence.contains_key(id) {
+            tx.execute(
+                "DELETE FROM private WHERE key=?",
+                [format!("print-review/{id}")],
+            )?;
+        }
         crate::services::record(&tx, &next, &e)?;
         tx.commit()?;
         self.state = Arc::new(next);

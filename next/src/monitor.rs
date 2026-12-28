@@ -46,12 +46,14 @@ impl Condition {
             "running" | "printing" | "busy" | "preparing" | "prepare" | "processing" => Self::Busy,
             "paused" | "pause" | "pausing" | "attention" | "filament_change" => Self::Paused,
             "error" | "stopped" | "failed" | "fault" | "aborted" | "cancelled" => Self::Fault,
-            "ready" | "idle" | "standby" | "complete" | "finished" | "finish"
+            "ready" | "idle" | "standby" | "complete" | "completed" | "finished" | "finish"
                 if s["clear"] == true =>
             {
                 Self::Available
             }
-            "ready" | "idle" | "standby" | "complete" | "finished" | "finish" => Self::Occupied,
+            "ready" | "idle" | "standby" | "complete" | "completed" | "finished" | "finish" => {
+                Self::Occupied
+            }
             _ => Self::Unknown,
         }
     }
@@ -202,6 +204,7 @@ pub fn observe(db: &Store, k: &str, status: &Value) -> Result<()> {
     let quiet = silent(options(db, k)?.quiet, chrono::Local::now().hour());
     let t = now();
     let tx = db.db.unchecked_transaction()?;
+    crate::recognition::observe(db, k, status)?;
     if let Some(alert) = w.sample(
         t,
         status["instance"].as_str().unwrap_or_default(),

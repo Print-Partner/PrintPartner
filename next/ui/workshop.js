@@ -148,6 +148,14 @@ function workMachines(active) {
 }
 function updateWorkReport(report) {
   if (report.base !== S.version) return
+  const attention = local.workFilters.find(([v]) => v === 'attention')
+  const detected = new Set(
+    report.reviews.flatMap((r) => [r.hint?.build, ...r.jobs.map((id) => S.farm.queue.jobs[id].build)])
+  )
+  for (const row of local.workRows) row.detected = detected.has(row.k)
+  $('[data-act="workFilter attention"]').textContent =
+    attention[1] + ' · ' + local.workRows.filter(attention[2]).length
+  if (local.workFilter.phase === 'attention') filterWork()
   const pane = $('#workSchedule')
   if (pane) pane.innerHTML = schedule(report.suggestions)
 }
@@ -157,7 +165,7 @@ pages.all_production = () => {
   const picks = (local.workFilter ??= { q: '', phase: 'all', printer: '' })
   const filters = [
     ['all', 'All builds', () => true],
-    ['attention', 'Needs attention', (r) => r.attention],
+    ['attention', 'Needs attention', (r) => r.attention || r.detected],
     ['make', 'To make', (r) => r.left > 0],
     ['queue', 'Active jobs', (r) => r.queue.length > 0],
     ['draft', 'Drafts', (r) => !r.p],

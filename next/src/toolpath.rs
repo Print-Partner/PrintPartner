@@ -160,7 +160,7 @@ fn decode(bytes: &[u8], out: &mut Parsed) -> std::result::Result<(), &'static st
     }
     Ok(())
 }
-fn stem(name: &str) -> String {
+pub(crate) fn stem(name: &str) -> String {
     let base = name.rsplit('/').next().unwrap_or(name);
     let lower = base.to_lowercase();
     lower

@@ -123,6 +123,8 @@ pub fn router(host: Host) -> Router {
                     "\n",
                     include_str!("../ui/workshop.js"),
                     "\n",
+                    include_str!("../ui/recognition.js"),
+                    "\n",
                     include_str!("../ui/settings.js"),
                     "\n",
                     include_str!("../ui/integrations.js"),
@@ -210,6 +212,7 @@ pub fn router(host: Host) -> Router {
         .route("/api/photo/{printer}", post(crate::monitor::photo))
         .route("/api/targets/{job}", get(crate::devices::targets))
         .route("/api/farm", get(crate::devices::info))
+        .route("/api/observations/{id}", post(crate::recognition::review))
         .route("/api/nearby/{printer}", post(crate::devices::nearby))
         .route("/api/identify/{printer}", post(crate::devices::identify))
         .route(

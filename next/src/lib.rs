@@ -18,6 +18,7 @@ pub mod machine;
 pub mod monitor;
 pub mod planning;
 pub mod production;
+mod recognition;
 pub mod release;
 mod secrets;
 pub mod services;

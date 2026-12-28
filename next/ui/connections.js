@@ -31,6 +31,7 @@ async function refreshFarm() {
   if (existing !== epoch || !S) return
   observeStatus(local.farm, report)
   local.farm = report
+  renderObservations(report)
   for (const [k, data] of entries(report.devices)) {
     const node = $('[data-status="' + CSS.escape(k) + '"]')
     if (node) node.innerHTML = printerStatus(data, k)
@@ -219,6 +220,7 @@ function todayFarm() {
     )
     .join('')
   return (
+    '<div id="recognition"></div>' +
     (panel ? block('Printers', panel, btn('go farm', 'Open farm', 'link')) : '') +
     (problems.length
       ? block('Check the printer before continuing', problems.map(([k, j]) => queueRow(k, j)).join(''))
@@ -240,7 +242,7 @@ pages.farm = () => {
         : '',
       serviceOn('farm') ? 'Communication available' : 'Manual mode'
     ) +
-    `<div class="flow"><div class="grid">${
+    `<div class="flow"><div id="recognition"></div><div class="grid">${
       entries(S.farm.printers)
         .map(([k, p]) => printerCard(k, p))
         .join('') || empty('Add a printer for bed planning and queue tracking. Connections start off.')
@@ -576,7 +578,9 @@ Object.assign(actions, {
     await api('bed/' + id, { observed, clear: choice === 'clear' })
     await refreshFarm()
     notice(
-      choice === 'clear' ? 'Bed confirmed clear. Print progress is unchanged.' : 'Check this bed before printing.'
+      choice === 'clear'
+        ? 'Bed confirmed clear. Print progress is unchanged.'
+        : 'Check this bed before printing.'
     )
   },
   refreshPrinter: async (id) => {
@@ -685,7 +689,12 @@ Object.assign(actions, {
         '<p>Verify the actual pieces separately.</p>',
       'Record',
       (d) =>
-        farmAction({ kind: 'finish', job, failed: d.outcome === 'Failed', measured: d.grams ? +d.grams : null })
+        farmAction({
+          kind: 'finish',
+          job,
+          failed: d.outcome === 'Failed',
+          measured: d.grams ? +d.grams : null,
+        })
     ),
   recordPrint: (k) =>
     modal(
@@ -724,7 +733,12 @@ Object.assign(actions, {
   undoDismiss: (receipt) => farmAction({ kind: 'undo_dismiss', receipt }),
 })
 setInterval(() => {
-  if (me && (view === 'farm' || view === 'all_production' || view === 'today' || local.notify) && !dialog.open && !busy)
+  if (
+    me &&
+    (view === 'farm' || view === 'all_production' || view === 'today' || local.notify) &&
+    !dialog.open &&
+    !busy
+  )
     refreshFarm().catch(fail)
 }, 30000)
 
@@ -814,7 +828,8 @@ actions.sendReady = async () => {
       ['moonraker', 'prusa_link'].includes(p.driver) &&
       !jobs().some(
         ([, other]) =>
-          other.printer === j.printer && (other.phase === 'unknown' || (other.phase === 'sent' && other.start))
+          other.printer === j.printer &&
+          (other.phase === 'unknown' || (other.phase === 'sent' && other.start))
       )
     )
   })
@@ -976,7 +991,8 @@ document.addEventListener('keydown', (e) => {
     const siblings = jobs().filter(([, s]) => s.phase === 'queued' && s.printer === j.printer)
     const pos = siblings.findIndex(([k]) => k === id)
     const next = e.key === 'ArrowUp' ? pos - 1 : pos + 1
-    if (next >= 0 && next < siblings.length) action = () => actions.orderJob(id, pos, next < pos ? 'up' : 'down')
+    if (next >= 0 && next < siblings.length)
+      action = () => actions.orderJob(id, pos, next < pos ? 'up' : 'down')
   }
   if (action) {
     e.preventDefault()

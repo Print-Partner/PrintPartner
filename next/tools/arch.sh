@@ -11,24 +11,14 @@ version=$("$binary" --identity | python3 -c '
 import json, sys, re
 meta=json.load(sys.stdin)
 assert (meta["platform"],meta["architecture"],meta["channel"])==("linux","x86_64","development")
-assert re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+-dev", meta["tag"])
-print(meta["tag"][1:].replace("-dev", ".dev"))')
+assert re.fullmatch(r"desktop-v[0-9]+\.[0-9]+\.[0-9]+-dev", meta["tag"])
+print(meta["tag"].removeprefix("desktop-v").replace("-dev", ".dev"))')
 stage=$(mktemp -d)
 trap 'rm -rf -- "$stage"' EXIT
 cd "$stage"
 install -m755 "$binary" printpartner-next
 install -m644 "$license" LICENSE
-cat > com.poitee.printpartner.next.desktop <<'EOF'
-[Desktop Entry]
-Name=Print Partner Next
-Comment=Plan kits and track individual printed parts
-Type=Application
-Exec=/usr/bin/printpartner-next --desktop
-TryExec=/usr/bin/printpartner-next
-Icon=printer
-Categories=Graphics;3DGraphics;
-Terminal=false
-EOF
+install -m644 "$project/tools/com.poitee.printpartner.next.desktop" .
 desktop-file-validate com.poitee.printpartner.next.desktop
 sha=$(sha256sum printpartner-next LICENSE com.poitee.printpartner.next.desktop | cut -c1-64)
 printf 'pkgver=%s\nsha256sums=(%s)\n' "$version" "$sha" > PKGBUILD
@@ -50,4 +40,13 @@ package() {
   install -Dm644 com.poitee.printpartner.next.desktop -t "$pkgdir/usr/share/applications"
 }
 EOF
-PKGDEST="$dest" PKGEXT=.pkg.tar.zst makepkg --nodeps --nosign --noconfirm
+# makepkg records both absolute directories. Use the same private build
+# paths for each reproducibility run without leaving a shared directory.
+if command -v bwrap >/dev/null; then
+  bwrap --die-with-parent --ro-bind / / --dev /dev --proc /proc --tmpfs /tmp \
+    --bind "$stage" /tmp/printpartner-build --bind "$dest" /tmp/printpartner-out \
+    --chdir /tmp/printpartner-build -- env PKGDEST=/tmp/printpartner-out PKGEXT=.pkg.tar.zst \
+    makepkg --nodeps --nosign --noconfirm
+else
+  PKGDEST="$dest" PKGEXT=.pkg.tar.zst makepkg --nodeps --nosign --noconfirm
+fi

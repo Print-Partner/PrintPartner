@@ -1,0 +1,9 @@
+[Desktop Entry]
+Name=Print Partner Next
+Comment=Plan kits and track individual printed parts
+Type=Application
+Exec=/usr/bin/printpartner-next --desktop
+TryExec=/usr/bin/printpartner-next
+Icon=printer
+Categories=Graphics;3DGraphics;
+Terminal=false

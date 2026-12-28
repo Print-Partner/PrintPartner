@@ -36,13 +36,11 @@ run(async (p) => {
   await p.getByText('2 builds · 40 copies left to verify').waitFor()
   await click(p, 'Open plates')
   await click(p, 'Add to queue')
-  await p
-    .locator('dialog input[type=file]')
-    .setInputFiles({
-      name: 'frame.gcode',
-      mimeType: 'application/octet-stream',
-      buffer: Buffer.from('; estimated printing time (normal mode) = 12m\nG1 X10 Y20\n'),
-    })
+  await p.locator('dialog input[type=file]').setInputFiles({
+    name: 'frame.gcode',
+    mimeType: 'application/octet-stream',
+    buffer: Buffer.from('; estimated printing time (normal mode) = 12m\nG1 X10 Y20\n'),
+  })
   await p
     .locator('#preview')
     .getByText(/linked ·/)

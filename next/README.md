@@ -40,6 +40,14 @@ Connected mode remembers the address and keeps a separate browser profile per or
 
 Use Ctrl or Command + K for search, G then B for Builds, G then T for Today, G then N for all build notes, G then comma for Settings, and N for a new build. Under **History → All build notes**, search for a build or phrase. Select a build name to focus that exact note. In Bench, F fills a part, a digit picks a quantity, P opens the plate picker and Shift-click selects a range. **Help and shortcuts** is available from the header.
 
+## Plan across builds
+
+Open **All production** to see work across the workshop. Filter by printer or choose **Needs attention**. To start there each time, set **Settings → Preferences → Start page**. A printer report offers a match for review. Check the physical copies in Bench before counting them.
+
+**Export → Group by filename** sorts the chosen copies by Milo suffix or your own rules. Preview the folders, correct exceptions and save the rules for this build. Use **Settings → Slicer profiles** to sync local profiles or create a workshop process. From a plate, choose **Slice** to hand it to a desktop app or run the configured service. A finished service job can go straight to queue review.
+
+See the [production guide](docs/production.md) for setup, limits and examples. Version 0.3 upgrades the workshop to schema 3 on open. Back up the prior version and try the upgrade on a stopped copy. Earlier versions refuse the upgraded copy.
+
 ## Bring in an earlier workshop
 
 Keep the original installation and an untouched full backup. Work with a separate copy made while the previous app was stopped, or a full version 1 or 2 `.tar.gz` backup. In a fresh workshop go to **Settings → Import previous workshop** and choose the archive. Review counts and warnings before confirming. A database-only backup cannot supply your models.
@@ -97,7 +105,7 @@ Open [the local workshop](http://127.0.0.1:8181). The host requires its configur
 - Use **Farm** for manual printer profiles first. Enable communication separately under **Settings**. Review the destination, mode and file before every send. Upload only is the default. **Upload and start print** can move a real machine. A timeout means the outcome is unknown. Check the printer and its history, then reconcile. Never resend to test a connection.
 - **Inventory and notifications** supports Spoolman consumption review and optional destinations. **Delivery log** records unknown outcomes. Home Assistant and Bambu LAN connections read status. The latter requires one public printer CA certificate in PEM format, a serial and an access code. The certificate must support verification at the printer IP.
 - **Issue assistant key** creates a bearer key for `/mcp`. An authenticated assistant can stage proposals. Inspect them under **Review proposals** and authorize only the intended change. A draft still needs plan acceptance. Give the key only to a client you trust to confirm changes. A browser session alone cannot call MCP.
-- **Local slicer** uses `--desktop --slicer /absolute/path/to/executable` to open a reviewed 3MF in OrcaSlicer, Bambu Studio or PrusaSlicer. For automated slicing run the separate optional utility below and configure its loopback address and token under **Slicing**. Use a private token file of at least 32 characters. The operator chooses the executable and optional `--profile` INI. Check the resulting G-code against your machine and material. The service has no printer connection.
+- **Local slicer** uses `--desktop --slicer /absolute/path/to/executable` to open a reviewed 3MF in OrcaSlicer, Bambu Studio or PrusaSlicer. Repeat `--slicer` to choose among several installed apps. For automated slicing run the separate optional utility below and configure its loopback address and token under **Slicing**. Use a private token file of at least 32 characters. The operator chooses the executable and optional `--profile` INI. Check the resulting G-code against your machine and material. The service has no printer connection.
 - For STEP mesh previews on Linux, use `--cad /path/to/occt-prefix` with a compatible `bin/DRAWEXE`, Tcl 8.6, Open CASCADE resources, Bubblewrap, prlimit and working user namespaces. STEP navigation also works without meshing. Slicer and CAD packages are separate installations.
 
 ```sh

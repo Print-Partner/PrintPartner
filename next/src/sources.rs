@@ -25,7 +25,7 @@ pub fn repository(input: &str) -> Result<&str> {
     key(repo)?;
     Ok(name)
 }
-fn validate_ref(pin: &str) -> Result<()> {
+pub(crate) fn validate_ref(pin: &str) -> Result<()> {
     require(
         pin.len() <= 200 && pin.split('/').all(|s| key(s).is_ok()),
         "Use a branch name, release tag or commit.",

@@ -51,9 +51,12 @@ impl Folders {
                 state
                     .sources
                     .get(source)
-                    .is_some_and(|s| !s.archived && s.repository.is_empty()),
+                    .is_some_and(|s| s.repository.is_empty()),
                 "Choose an active local source ID.",
             )?;
+            if state.sources[source].archived {
+                continue;
+            }
             let path = Path::new(folder);
             require(
                 path.is_absolute() && path.symlink_metadata()?.is_dir(),
@@ -101,7 +104,7 @@ impl Folders {
     }
 }
 
-fn read(root: &Path, prefix: &str) -> Result<Blobs> {
+fn read(root: &Path, prefix: &str, prior: &std::collections::BTreeSet<&str>) -> Result<Blobs> {
     let mut raw = Map::new();
     let mut dirs = vec![root.to_owned()];
     let mut left = SOURCE_LIMIT;
@@ -134,26 +137,6 @@ fn read(root: &Path, prefix: &str) -> Result<Blobs> {
                 .unwrap_or_default()
                 .to_string_lossy()
                 .to_ascii_lowercase();
-            if !matches!(
-                extension.as_str(),
-                "stl"
-                    | "3mf"
-                    | "step"
-                    | "stp"
-                    | "md"
-                    | "txt"
-                    | "pdf"
-                    | "csv"
-                    | "json"
-                    | "yaml"
-                    | "yml"
-                    | "ini"
-                    | "png"
-                    | "jpg"
-                    | "jpeg"
-            ) {
-                continue;
-            }
             let rel = p
                 .strip_prefix(root)
                 .map_err(|_| Error::Interrupted)?
@@ -161,6 +144,35 @@ fn read(root: &Path, prefix: &str) -> Result<Blobs> {
                 .ok_or_else(|| Error::Invalid("Use UTF-8 filenames.".into()))?
                 .replace(std::path::MAIN_SEPARATOR, "/");
             let name = format!("{prefix}{rel}");
+            if !prior.contains(name.as_str())
+                && !matches!(
+                    extension.as_str(),
+                    "stl"
+                        | "3mf"
+                        | "step"
+                        | "stp"
+                        | "md"
+                        | "txt"
+                        | "pdf"
+                        | "csv"
+                        | "json"
+                        | "yaml"
+                        | "yml"
+                        | "ini"
+                        | "png"
+                        | "jpg"
+                        | "jpeg"
+                        | "obj"
+                        | "scad"
+                        | "svg"
+                        | "webp"
+                        | "gcode"
+                        | "gco"
+                        | "bgcode"
+                )
+            {
+                continue;
+            }
             files::path_ok(&name)?;
             let file = fs::File::open(&p)?;
             let meta = file.metadata()?;
@@ -206,7 +218,8 @@ fn check(host: &Host, id: &str) -> Result<Snapshot> {
     } else {
         ""
     };
-    let (files, blobs) = files::catalog(read(root, prefix)?)?;
+    let prior = previous.files.iter().map(|a| a.path.as_str()).collect();
+    let (files, blobs) = files::catalog(read(root, prefix, &prior)?)?;
     let mut old: Map<&str> = previous
         .files
         .iter()

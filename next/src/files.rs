@@ -170,6 +170,15 @@ impl Mesh {
         if triangles.is_empty() {
             return Err(bad());
         }
+        triangles.retain(|[a, b, c]| {
+            (0..3).any(|i| {
+                let j = (i + 1) % 3;
+                (b[i] - a[i]) * (c[j] - a[j]) != (c[i] - a[i]) * (b[j] - a[j])
+            })
+        });
+        if triangles.is_empty() {
+            return Err(bad());
+        }
         for tri in &triangles {
             for p in tri {
                 for i in 0..3 {
@@ -179,13 +188,6 @@ impl Mesh {
                     min[i] = min[i].min(p[i]);
                     max[i] = max[i].max(p[i]);
                 }
-            }
-            let [a, b, c] = tri;
-            if (0..3).all(|i| {
-                let j = (i + 1) % 3;
-                (b[i] - a[i]) * (c[j] - a[j]) == (c[i] - a[i]) * (b[j] - a[j])
-            }) {
-                return Err(bad());
             }
         }
         Ok(Self {

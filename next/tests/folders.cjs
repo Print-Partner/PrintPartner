@@ -33,10 +33,12 @@ run(async (p, { restart }) => {
     note = path.join(dir, 'Notes.md')
   try {
     fs.writeFileSync(doc, booklet())
+    const license = path.join(dir, 'LICENSE')
+    fs.writeFileSync(license, 'Source rights')
     await click(p, 'Library')
     await click(p, 'Add files')
     await p.locator('dialog [name=name]').fill('Brackets')
-    await p.locator('dialog [name=files]').setInputFiles(doc)
+    await p.locator('dialog [name=files]').setInputFiles([doc, license])
     await click(p, 'Save source')
     await click(p, 'Read')
     await p.locator('#pdfText').filter({ hasText: 'Select the bracket' }).waitFor()
@@ -63,7 +65,7 @@ run(async (p, { restart }) => {
     const revisions = (await state(p)).sources[id].versions
     assert.deepEqual(
       revisions.map((r) => r.files.length),
-      [1, 2]
+      [2, 3]
     )
     assert.equal(revisions[0].files[0].hash, revisions[1].files[0].hash)
     const local = await p.request.get(new URL('/api/folders', p.url()).href)

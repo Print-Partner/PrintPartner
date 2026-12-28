@@ -121,7 +121,12 @@ impl Reader<'_> {
             .objects
             .get(reference.attribute("objectid").ok_or_else(bad)?)
             .ok_or_else(bad)?;
-        let mat = compose(&matrix(reference)?, parent);
+        let mut local = matrix(reference)?;
+        let ratio = model.scale / self.models[path].scale;
+        for v in &mut local[..9] {
+            *v *= ratio;
+        }
+        let mat = compose(&local, parent);
         let mut children = obj
             .children()
             .filter(|n| matches!(n.tag_name().name(), "mesh" | "components"));
@@ -189,7 +194,34 @@ pub fn parts(name: &str, bytes: &[u8]) -> Result<Blobs> {
         count: 0,
     };
     let mut output = Map::new();
-    for (index, (path, doc)) in docs.iter().enumerate() {
+    let start = if let Some(rels) = inner.get("_rels/.rels") {
+        let rels = roxmltree::Document::parse(std::str::from_utf8(rels).map_err(|_| bad())?)
+            .map_err(|_| bad())?;
+        let mut roots = rels.descendants().filter(|n| {
+            n.tag_name().name() == "Relationship"
+                && n.attribute("Type").is_some_and(|t| t.ends_with("/3dmodel"))
+        });
+        let root = roots.next().ok_or_else(bad)?;
+        require(
+            roots.next().is_none() && root.attribute("TargetMode") != Some("External"),
+            "Choose a 3MF with a single local start model.",
+        )?;
+        root.attribute("Target")
+            .ok_or_else(bad)?
+            .trim_start_matches('/')
+            .to_owned()
+    } else if docs.contains_key("3D/3dmodel.model") {
+        "3D/3dmodel.model".to_owned()
+    } else {
+        require(docs.len() == 1, "Missing 3MF start model.")?;
+        docs.keys().next().ok_or_else(bad)?.clone()
+    };
+    {
+        let (index, (path, doc)) = docs
+            .iter()
+            .enumerate()
+            .find(|(_, (k, _))| **k == start)
+            .ok_or_else(bad)?;
         let s = reader.models[path].scale;
         for (i, item) in doc
             .descendants()
@@ -214,10 +246,30 @@ pub fn parts(name: &str, bytes: &[u8]) -> Result<Blobs> {
             )?;
             let n = ((data.len() - 84) / 50) as u32;
             data[80..84].copy_from_slice(&n.to_le_bytes());
-            output.insert(
-                format!("{name}.parts/mesh-{}-{}.stl", index + 1, i + 1),
-                data,
-            );
+            let object = item
+                .attribute("objectid")
+                .and_then(|id| reader.models[path].objects.get(id));
+            let mut title = object
+                .and_then(|n| n.attribute("name"))
+                .unwrap_or("")
+                .trim()
+                .chars()
+                .map(|c| {
+                    if c.is_alphanumeric() || " ()[]-_".contains(c) {
+                        c
+                    } else {
+                        ' '
+                    }
+                })
+                .collect::<String>();
+            title.truncate(title.floor_char_boundary(title.len().min(112)));
+            let title = title.split_whitespace().collect::<Vec<_>>().join(" ");
+            let file = if title.is_empty() {
+                format!("mesh-{}-{}", index + 1, i + 1)
+            } else {
+                format!("{title} (item {})", i + 1)
+            };
+            output.insert(format!("{name}.parts/{file}.stl"), data);
         }
     }
     require(!output.is_empty(), "The 3MF has no printable build items.")?;
@@ -227,6 +279,37 @@ pub fn parts(name: &str, bytes: &[u8]) -> Result<Blobs> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn foreign_parts_use_their_own_units_and_only_the_start_build_runs() {
+        let rels=br#"<Relationships><Relationship Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel" Target="/3D/top.model"/></Relationships>"#;
+        let top=br#"<model xmlns:p="production"><resources><object id="2"><components><component p:path="/3D/sub.model" objectid="1" transform="1 0 0 0 1 0 0 0 1 5 0 0"/></components></object></resources><build><item objectid="2"/></build></model>"#;
+        let sub=br#"<model unit="inch"><resources><object id="1"><mesh><vertices><vertex x="0" y="0" z="0"/><vertex x="1" y="0" z="0"/><vertex x="0" y="1" z="0"/></vertices><triangles><triangle v1="0" v2="1" v3="2"/></triangles></mesh></object></resources><build><item objectid="1"/></build></model>"#;
+        let bytes = files::archive(Map::from([
+            ("_rels/.rels".into(), rels.to_vec()),
+            ("3D/top.model".into(), top.to_vec()),
+            ("3D/sub.model".into(), sub.to_vec()),
+        ]))
+        .unwrap();
+        let parts = parts("part.3mf", &bytes).unwrap();
+        assert_eq!(parts.len(), 1);
+        let m = files::Mesh::stl(parts.values().next().unwrap()).unwrap();
+        assert!((m.dimensions()[0] - 25.4).abs() < 0.00001);
+        assert_eq!(m.min[0], 5.);
+    }
+    #[test]
+    fn github_archive_keeps_named_build_instances_and_their_original() {
+        let xml=br#"<model><resources><object name="Lock / pin" id="1"><mesh><vertices><vertex x="0" y="0" z="0"/><vertex x="3" y="0" z="0"/><vertex x="0" y="2" z="0"/></vertices><triangles><triangle v1="0" v2="1" v3="2"/></triangles></mesh></object></resources><build><item objectid="1"/><item objectid="1" transform="2 0 0 0 1 0 0 0 1 0 0 0"/></build></model>"#;
+        let package =
+            files::archive(Map::from([("3D/3dmodel.model".into(), xml.to_vec())])).unwrap();
+        let root =
+            files::archive(Map::from([("kit-rev1/kit.3mf".into(), package.clone())])).unwrap();
+        let (assets, blobs) = crate::sources::snapshot(&root).unwrap();
+        assert_eq!(assets.len(), 3);
+        assert_eq!(blobs[&assets[0].hash], package);
+        assert_eq!(assets[1].path, "kit.3mf.parts/Lock pin (item 1).stl");
+        assert_eq!(assets[1].dimensions, Some([3., 2., 0.]));
+        assert_eq!(assets[2].dimensions, Some([6., 2., 0.]));
+    }
     #[test]
     fn repeated_transformed_items_and_cycle_refusal() {
         let build = r#"<model unit="centimeter"><resources><object id="1"><mesh><vertices><vertex x="0" y="0" z="0"/><vertex x="3" y="0" z="0"/><vertex x="0" y="2" z="0"/></vertices><triangles><triangle v1="0" v2="1" v3="2"/></triangles></mesh></object>

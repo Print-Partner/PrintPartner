@@ -67,6 +67,26 @@ pub fn tree(raw: &[u8]) -> Result<Vec<Node>> {
         s.contains("ISO-10303-21;") && s.contains("END-ISO-10303-21;"),
         "Choose a complete ISO 10303-21 exchange file.",
     )?;
+    let mut source = String::with_capacity(s.len());
+    let mut quoted = false;
+    let mut it = s.chars().peekable();
+    while let Some(c) = it.next() {
+        if c == '/' && !quoted && it.next_if_eq(&'*').is_some() {
+            loop {
+                let ch = it.next().ok_or_else(invalid)?;
+                if ch == '*' && it.next_if_eq(&'/').is_some() {
+                    break;
+                }
+            }
+            source.push(' ');
+        } else {
+            if c == '\'' {
+                quoted = !quoted;
+            }
+            source.push(c);
+        }
+    }
+    let s = source.as_str();
     let mut products = BTreeMap::new();
     let mut formations = BTreeMap::new();
     let mut definitions = BTreeMap::new();
@@ -231,7 +251,7 @@ pub async fn display(
 }
 #[test]
 fn nested_occurrences_repeated_subassemblies_and_cycles() {
-    let text="ISO-10303-21;DATA;
+    let text="ISO-10303-21;DATA; /* Maker's drawing; #1=PRODUCT('Ignore',0); */
     #1=PRODUCT('A','Printer',$,());#2=PRODUCT('B','Bracket, left',$,());#3=PRODUCT('C','Bolt',$,());
     #4=PRODUCT_DEFINITION_FORMATION('','',#1);#5=PRODUCT_DEFINITION_FORMATION('','',#2);#6=PRODUCT_DEFINITION_FORMATION('','',#3);
     #7=PRODUCT_DEFINITION('','',#4,#20);#8=PRODUCT_DEFINITION('','',#5,#20);#9=PRODUCT_DEFINITION('','',#6,#20);

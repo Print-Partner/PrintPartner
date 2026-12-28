@@ -147,7 +147,8 @@ function platePanel(b, p, g, c) {
     g.name,
     `<p>${esc(bed.name)} · ${bed.width} × ${bed.depth} mm · ${bed.margin} mm edge</p>${plateCanvas(g, c, p)}
     <details><summary>${g.items.length} copies · ${left.length} outstanding</summary>${rows.join('')}</details>
-    <div class="row">${g.items.length ? btn('plateDownload ' + g.id, '3MF', 'outline', 'download') : ''}${editable(b) && left.length ? btn('plateCheck ' + g.id, 'Check plate', 'primary', 'checked') : ''}${g.items.length && editable(b) && enabled('slicing', true) ? slicerActions(g) : ''}</div>`
+    <div class="row">${g.items.length ? btn('plateDownload ' + g.id, '3MF', 'outline', 'download') : ''}${editable(b) && left.length ? btn('plateCheck ' + g.id, 'Check plate', 'primary', 'checked') : ''}${g.items.length && editable(b) && enabled('slicing', true) ? slicerActions(g) : ''}</div>`,
+    g.items.length ? btn('plateView ' + g.id, '3D view', 'link', 'cube') : ''
   )
 }
 sections.production = (b, p) => {
@@ -270,3 +271,118 @@ Object.assign(actions, {
     inspect(ids, null, null, null, id)
   },
 })
+
+// Read the model document from the 3MF writer. All placement and rotation
+// decisions have already been made by Rust in millimetres.
+function plateScene(xml, plate, lookup) {
+  const model = new DOMParser().parseFromString(xml, 'application/xml')
+  const objects = [...model.getElementsByTagName('object')]
+  const faces = model.getElementsByTagName('triangle').length
+  if (!faces || objects.length !== plate.items.length) throw Error('The 3D model is incomplete.')
+  const regions = [],
+    vertices = new Float32Array(faces * 9),
+    bounds = [Infinity, Infinity, -Infinity, -Infinity]
+  let offset = 0
+  for (const object of objects) {
+    const id = object.getAttribute('partnumber')
+    const color = lookup.parts.get(lookup.byId.get(id).part).color
+    regions.push({ offset, color })
+    const rows = object.getElementsByTagName('vertex')
+    const coords = new Float32Array(rows.length * 3)
+    let n = 0
+    for (const point of rows) {
+      const x = +point.getAttribute('x'),
+        y = +point.getAttribute('y')
+      bounds[0] = Math.min(bounds[0], x)
+      bounds[1] = Math.min(bounds[1], y)
+      bounds[2] = Math.max(bounds[2], x)
+      bounds[3] = Math.max(bounds[3], y)
+      coords[n++] = x
+      coords[n++] = y
+      coords[n++] = +point.getAttribute('z')
+    }
+    for (const face of object.getElementsByTagName('triangle')) {
+      for (const attr of ['v1', 'v2', 'v3']) {
+        const index = 3 * Number(face.getAttribute(attr))
+        vertices[offset++] = coords[index]
+        vertices[offset++] = coords[index + 1]
+        vertices[offset++] = coords[index + 2]
+      }
+    }
+  }
+  return { vertices, regions, bounds }
+}
+function bedGeometry(scene, bed, full) {
+  const parts = scene.vertices,
+    regions = [...scene.regions]
+  const [l, b, r, t] = scene.bounds
+  const x1 = full ? 0 : Math.max(0, l - 6),
+    y1 = full ? 0 : Math.max(0, b - 6)
+  const x2 = full ? bed.width : Math.min(bed.width, r + 6),
+    y2 = full ? bed.depth : Math.min(bed.depth, t + 6)
+  const floor = []
+  const quad = (x, y, w, h, z) => floor.push(x, y, z, w, y, z, w, h, z, x, y, z, w, h, z, x, h, z)
+  regions.push({ offset: parts.length, color: '#273651' })
+  quad(x1, y1, x2, y2, -0.1)
+  const step = Math.max(x2 - x1, y2 - y1) > 550 ? 100 : 10
+  const weight = step * 0.033
+  regions.push({ offset: parts.length + floor.length, color: '#475575' })
+  for (let x = Math.ceil(x1 / step) * step; x < x2; x += step) quad(x, y1, x + weight, y2, -0.05)
+  for (let y = Math.ceil(y1 / step) * step; y < y2; y += step) quad(x1, y, x2, y + weight, -0.05)
+  const vertices = new Float32Array(parts.length + floor.length)
+  vertices.set(parts)
+  vertices.set(floor, parts.length)
+  return { vertices, regions }
+}
+actions.plateView = async (id) => {
+  const b = S.builds[key],
+    plate = b.production.plates.find((p) => p.id === id)
+  modal(
+    plate.name + ' · 3D view',
+    `<p>${esc(plate.bed.name)} · ${plate.bed.width} × ${plate.bed.depth} mm · ${plate.items.length + ' ' + (plate.items.length === 1 ? 'copy' : 'copies')}</p>
+  <canvas class="plateView" width="1100" height="650" aria-label="3D view of ${esc(plate.name)}"></canvas>
+  <div id="angleTools" class="row"><p class="grow" role="status">Preparing the 3MF geometry…</p></div>`,
+    '',
+    null,
+    true
+  )
+  const canvas = $('dialog .plateView'),
+    tools = $('#angleTools')
+  const response = await api('export/' + key + '/plate-model', { version: S.version, plate: id }, true)
+  const xml = await response.text()
+  if (!canvas.isConnected) return
+  const scene = plateScene(xml, plate, benchData(b))
+  let full = false,
+    angle = -0.5,
+    geometry = bedGeometry(scene, plate.bed, full)
+  const paint = () => drawPart(canvas, geometry.vertices, '#273651', angle, geometry.regions)
+  tools.innerHTML =
+    '<p class="grow">Drag to rotate</p><button type="button" class="outline">Turn left</button><button type="button" class="outline">Turn right</button><button type="button" class="outline">Full bed</button>'
+  const [left, right, zoom] = tools.querySelectorAll('button')
+  left.onclick = () => {
+    angle -= Math.PI / 6
+    paint()
+  }
+  right.onclick = () => {
+    angle += Math.PI / 6
+    paint()
+  }
+  zoom.onclick = () => {
+    full = !full
+    zoom.textContent = full ? 'Fit copies' : 'Full bed'
+    geometry = bedGeometry(scene, plate.bed, full)
+    paint()
+  }
+  let frame
+  canvas.onpointerdown = (e) => canvas.setPointerCapture(e.pointerId)
+  canvas.onpointermove = (e) => {
+    if (!canvas.hasPointerCapture(e.pointerId)) return
+    angle += e.movementX / 80
+    if (!frame)
+      frame = requestAnimationFrame(() => {
+        frame = null
+        if (canvas.isConnected) paint()
+      })
+  }
+  paint()
+}

@@ -347,6 +347,9 @@ small,
   padding: 10px;
   z-index: 99;
 }
+.skip:not(:focus) {
+  clip-path: inset(50%);
+}
 .skip:focus {
   top: 6px;
 }
@@ -1095,4 +1098,16 @@ body:has(dialog[open]) {
 }
 .jobs {
   margin-bottom: 16px;
+}
+.plateView {
+  display: block;
+  width: 100%;
+  height: auto;
+  background: var(--soft);
+  border-radius: 12px;
+  touch-action: none;
+  cursor: grab;
+}
+.plateView:active {
+  cursor: grabbing;
 }

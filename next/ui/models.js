@@ -141,7 +141,7 @@ function readSTL(data) {
 
 // Orthographic projection with a depth buffer. Cache only the rendered views,
 // so inspecting a batch never needs to rasterize the whole library.
-function drawPart(canvas, v, hex, angle = -0.68) {
+function drawPart(canvas, v, hex, angle = -0.68, regions = []) {
   const w = canvas.width,
     h = canvas.height,
     ctx = canvas.getContext('2d')
@@ -175,11 +175,15 @@ function drawPart(canvas, v, hex, angle = -0.68) {
     points[i + 1] = (points[i + 1] - (top + bottom) / 2) * scale + h / 2
     points[i + 2] *= scale
   }
-  const rgb = hex
-    .slice(1)
-    .match(/../g)
-    .map((t) => parseInt(t, 16))
+  const channels = (color) =>
+    color
+      .slice(1)
+      .match(/../g)
+      .map((t) => parseInt(t, 16))
+  let rgb = channels(hex),
+    next = 0
   for (let i = 0; i < v.length; i += 9) {
+    if (i === regions[next]?.offset) rgb = channels(regions[next++].color)
     const [x, y, z, x1, y1, z1, x2, y2, z2] = points.subarray(i, i + 9)
     const dx = x1 - x,
       dy = y1 - y,
@@ -187,7 +191,9 @@ function drawPart(canvas, v, hex, angle = -0.68) {
       ey = y2 - y,
       det = dx * ey - ex * dy
     if (Math.abs(det) < 1e-10) continue
-    const [nx, ny, nz] = normal(v, i),
+    const n = normal(v, i)
+    if (!n) continue
+    const [nx, ny, nz] = n,
       r = nx * a - ny * b,
       q = nx * b + ny * a
     const light = Math.max(0, -r * 0.55 + q * 0.33 + nz * 0.86)

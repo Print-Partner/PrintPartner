@@ -14,6 +14,34 @@ run(async (p, { restart }) => {
   const prod = (await build()).production
   assert.equal(prod.plates.length, 3)
   assert.equal(prod.plates.flatMap((g) => g.items).length, 16)
+  await button(p, '3D view').first().click()
+  await button(p, 'Full bed').waitFor()
+  const scene = () =>
+    p.locator('canvas.plateView').evaluate((c) => {
+      const pixels = c.getContext('2d').getImageData(0, 0, c.width, c.height).data
+      let orange = 0,
+        mask = 0
+      for (let i = 0; i < pixels.length; i += 4) {
+        if (pixels[i] > 160 && pixels[i] > pixels[i + 1] * 1.5) orange++
+        if (pixels[i + 3]) mask++
+      }
+      return { orange, mask }
+    })
+  const close = await scene()
+  assert.ok(close.orange > 4000 && close.mask > close.orange)
+  await p.evaluate(() => scrollTo(0, 0))
+  await shot(p, 'plate-3d')
+  await click(p, 'Turn right')
+  assert.notDeepEqual(await scene(), close)
+  await click(p, 'Turn left')
+  assert.deepEqual(await scene(), close)
+  await click(p, 'Full bed')
+  const full = await scene()
+  assert.ok(full.orange < close.orange && full.mask > close.mask)
+  await click(p, 'Fit copies')
+  assert.deepEqual(await scene(), close)
+  await click(p, 'Close')
+  assert.deepEqual((await build()).production, prod)
   const data = await Promise.all([p.waitForEvent('download'), click(p, 'Download plate bundle')])
   assert.equal(data[0].suggestedFilename(), 'plates.zip')
   assert.equal(await data[0].failure(), null)

@@ -112,6 +112,17 @@ fn model_object(
     Ok(())
 }
 pub fn plate_file(plate: &Plate, build: &Build, files: &Blobs) -> Result<Vec<u8>> {
+    let model = plate_model(plate, build, files)?;
+    let types = r#"<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="model" ContentType="application/vnd.ms-package.3dmanufacturing-3dmodel+xml"/></Types>"#;
+    let rels = r#"<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Target="/3D/3dmodel.model" Id="r" Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel"/></Relationships>"#;
+    archive_xml(&[
+        ("[Content_Types].xml", types),
+        ("_rels/.rels", rels),
+        ("3D/3dmodel.model", &model),
+    ])
+}
+
+fn plate_model(plate: &Plate, build: &Build, files: &Blobs) -> Result<String> {
     require(!plate.items.is_empty(), "Add copies to this plate first.")?;
     let plan = build.accepted()?;
     let parts: Map<_> = plan.parts.iter().map(|a| (a.key.clone(), a)).collect();
@@ -120,8 +131,6 @@ pub fn plate_file(plate: &Plate, build: &Build, files: &Blobs) -> Result<Vec<u8>
         .iter()
         .map(|a| (a.id.clone(), parts[&a.part]))
         .collect();
-    let types = r#"<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="model" ContentType="application/vnd.ms-package.3dmanufacturing-3dmodel+xml"/></Types>"#;
-    let rels = r#"<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Target="/3D/3dmodel.model" Id="r" Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel"/></Relationships>"#;
     let mut model = String::from(
         r#"<?xml version="1.0" encoding="UTF-8"?><model unit="millimeter" xml:lang="en-US" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02"><resources>"#,
     );
@@ -155,11 +164,7 @@ pub fn plate_file(plate: &Plate, build: &Build, files: &Blobs) -> Result<Vec<u8>
     model.push_str("</resources><build>");
     model.push_str(&list);
     model.push_str("</build></model>");
-    archive_xml(&[
-        ("[Content_Types].xml", types),
-        ("_rels/.rels", rels),
-        ("3D/3dmodel.model", &model),
-    ])
+    Ok(model)
 }
 
 fn spreadsheet(rows: &[Vec<String>], xlsx: bool) -> Result<Vec<u8>> {
@@ -347,6 +352,14 @@ fn subset<'a>(b: &'a Build, opt: &Options) -> Result<Vec<(&'a Part, &'a Piece)>>
     )?;
     Ok(result)
 }
+fn selected_plate<'a>(b: &'a Build, opt: &Options) -> Result<&'a Plate> {
+    b.production
+        .plates
+        .iter()
+        .find(|p| Some(&p.id) == opt.plate.as_ref())
+        .ok_or_else(|| Error::Missing("Select a current plate.".into()))
+}
+
 pub fn collect(db: &Store, k: &str, opt: &Options, kind: &str) -> Result<Blobs> {
     let state = db.read();
     ensure(
@@ -357,7 +370,24 @@ pub fn collect(db: &Store, k: &str, opt: &Options, kind: &str) -> Result<Blobs> 
     let mut files = Blobs::new();
     let mut size = 0;
     if !matches!(kind, "csv" | "xlsx" | "manifest") {
-        for (part, _) in subset(b, opt)? {
+        let chosen = if matches!(kind, "plate" | "plate-model") {
+            Some(
+                selected_plate(b, opt)?
+                    .items
+                    .iter()
+                    .map(|i| i.unit.as_str())
+                    .collect::<BTreeSet<_>>(),
+            )
+        } else {
+            None
+        };
+        for (part, piece) in subset(b, opt)? {
+            if chosen
+                .as_ref()
+                .is_some_and(|ids| !ids.contains(piece.id.as_str()))
+            {
+                continue;
+            }
             if !files.contains_key(&part.hash) {
                 let value = db.file(&part.hash)?;
                 size += value.len();
@@ -419,14 +449,18 @@ pub fn generate(b: &Build, opt: &Options, kind: &str, files: &Blobs) -> Result<O
                 )
             }
         }
-        "plate" => {
-            let plate = b
-                .production
-                .plates
-                .iter()
-                .find(|p| Some(&p.id) == opt.plate.as_ref())
-                .ok_or_else(|| Error::Missing("Select a current plate.".into()))?;
-            out("plate.3mf", "model/3mf", plate_file(plate, b, files)?)
+        "plate" => out(
+            "plate.3mf",
+            "model/3mf",
+            plate_file(selected_plate(b, opt)?, b, files)?,
+        ),
+        "plate-model" => {
+            let model = plate_model(selected_plate(b, opt)?, b, files)?;
+            require(
+                model.len() <= 12 * 1024 * 1024,
+                "This plate exceeds the 3D preview limit. View its 3MF in your slicer.",
+            )?;
+            out("plate.model", "application/xml", model.into_bytes())
         }
         "plates" => {
             let mut data = Blobs::new();

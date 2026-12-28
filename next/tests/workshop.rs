@@ -546,6 +546,7 @@ fn plate_placement_is_atomic_and_all_exports_agree() {
     let bundle = unpack(&output(&s, "plates"), 1_000_000).unwrap();
     assert_eq!(bundle["plates/0001.3mf"], raw);
     let archive = unpack(&raw, 1_000_000).unwrap();
+    assert_eq!(output(&s, "plate-model"), archive["3D/3dmodel.model"]);
     let xml = std::str::from_utf8(&archive["3D/3dmodel.model"]).unwrap();
     let doc = roxmltree::Document::parse(xml).unwrap();
     let object = doc

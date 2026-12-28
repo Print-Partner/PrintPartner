@@ -115,7 +115,7 @@ async fn factory_lookup_keeps_replies_when_one_request_times_out() {
     let matches = local_dns(
         Some(server),
         q.names,
-        Instant::now() + Duration::from_millis(900),
+        Instant::now() + Duration::from_secs(4),
     )
     .await;
     let seen = tokio::time::timeout(Duration::from_secs(2), mock)

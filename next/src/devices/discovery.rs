@@ -9,7 +9,7 @@ use axum::{
 use hickory_resolver::{
     TokioResolver,
     config::{NameServerConfig, ResolveHosts, ResolverConfig},
-    net::runtime::TokioRuntimeProvider,
+    net::{NetError, runtime::TokioRuntimeProvider},
     proto::rr::RData,
     system_conf,
 };
@@ -36,6 +36,12 @@ const PRUSA_NAMES: &[&str] = &[
 
 #[derive(Clone, Copy, Debug)]
 pub struct PrinterDns(SocketAddrV4);
+
+impl std::fmt::Display for PrinterDns {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
 
 impl FromStr for PrinterDns {
     type Err = &'static str;
@@ -191,44 +197,50 @@ impl Candidates {
     }
 }
 
+// Dropping a ServiceDaemon handle alone leaves its worker and sockets alive.
+struct MdnsListener(ServiceDaemon);
+
+impl Drop for MdnsListener {
+    fn drop(&mut self) {
+        let _ = self.0.shutdown();
+    }
+}
+
 async fn announcements(kind: &'static str, end: Instant) -> Result<Candidates> {
     let problem = || Error::Conflict("Printer announcements unavailable.".into());
-    let daemon = ServiceDaemon::new().map_err(|_| problem())?;
-    let result = async {
-        daemon
-            .disable_interface(IfKind::All)
-            .map_err(|_| problem())?;
-        for a in if_addrs::get_if_addrs()? {
-            if matches!(a.ip(),IpAddr::V4(v) if v.is_private()) {
-                daemon.enable_interface(a.ip()).map_err(|_| problem())?;
-            }
-        }
-        let events = daemon.browse(kind).map_err(|_| problem())?;
-        let mut found = Candidates::default();
-        for _ in 0..256 {
-            match timeout_at(end, events.recv_async()).await {
-                Err(_) => break,
-                Ok(Err(_)) => return Err(problem()),
-                Ok(Ok(ServiceEvent::ServiceResolved(info))) => {
-                    let label = info
-                        .get_fullname()
-                        .trim_end_matches(kind)
-                        .trim_end_matches('.');
-                    for ip in info.get_addresses_v4() {
-                        found.add(ip, info.get_port(), label, false);
-                    }
+    let listener = MdnsListener(ServiceDaemon::new().map_err(|_| problem())?);
+    let daemon = &listener.0;
+    daemon
+        .disable_interface(IfKind::All)
+        .map_err(|_| problem())?;
+    let interfaces: Vec<_> = if_addrs::get_if_addrs()?
+        .into_iter()
+        .map(|a| a.ip())
+        .filter(|ip| matches!(ip, IpAddr::V4(v) if v.is_private()))
+        .collect();
+    daemon.enable_interface(interfaces).map_err(|_| problem())?;
+    let events = daemon.browse(kind).map_err(|_| problem())?;
+    let mut found = Candidates::default();
+    for _ in 0..256 {
+        match timeout_at(end, events.recv_async()).await {
+            Err(_) => break,
+            Ok(Err(_)) => return Err(problem()),
+            Ok(Ok(ServiceEvent::ServiceResolved(info))) => {
+                let label = info
+                    .get_fullname()
+                    .trim_end_matches(kind)
+                    .trim_end_matches('.');
+                for ip in info.get_addresses_v4() {
+                    found.add(ip, info.get_port(), label, false);
                 }
-                _ => {}
             }
-            if found.0.len() == LIMIT {
-                break;
-            }
+            _ => {}
         }
-        Ok(found)
+        if found.0.len() == LIMIT {
+            break;
+        }
     }
-    .await;
-    let _ = daemon.shutdown();
-    result
+    Ok(found)
 }
 
 #[derive(Default)]
@@ -267,6 +279,9 @@ async fn local_dns(server: Option<PrinterDns>, names: Vec<&str>, end: Instant) -
                 }
             }
             Ok(Some(Ok((_, Err(e))))) if e.is_no_records_found() => {}
+            Ok(Some(Ok((_, Err(NetError::Timeout))))) => {
+                found.warning = Some("Some DNS lookups timed out.");
+            }
             Ok(_) => found.warning = Some("Some DNS lookups failed."),
             Err(_) => {
                 found.warning = Some("Some DNS lookups timed out.");
@@ -324,9 +339,19 @@ pub async fn nearby(
         state.printer(&id)?.driver == driver,
         "The printer changed. Reopen its connection.",
     )?;
-    for (k, p) in &state.farm.printers {
-        if let Some(c) = found.0.get_mut(&get(&db, k)?.endpoint) {
-            c.known = Some(p.name.clone());
+    if !found.0.is_empty() {
+        let mut unavailable = false;
+        for (k, p) in &state.farm.printers {
+            let Ok(connection) = get(&db, k) else {
+                unavailable = true;
+                continue;
+            };
+            if let Some(c) = found.0.get_mut(&connection.endpoint) {
+                c.known = Some(p.name.clone());
+            }
+        }
+        if unavailable {
+            warnings.push("Some saved addresses could not be checked.");
         }
     }
     Ok(Json(Results {

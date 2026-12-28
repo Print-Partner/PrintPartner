@@ -3,8 +3,11 @@ const { run, click, button, state, assert } = require('./browser.cjs')
 const { once } = require('node:events')
 const http = require('node:http')
 const dgram = require('node:dgram')
+const fs = require('node:fs')
+const path = require('node:path')
 
-run(async (p, { restart }) => {
+run(async (p, { restart, root }) => {
+  let releaseDns, releaseStatus
   const dns = dgram.createSocket('udp4')
   const names = [],
     reads = []
@@ -28,12 +31,15 @@ run(async (p, { restart }) => {
     reply.writeUInt16BE(addresses.length, 6)
     reply.writeUInt32BE(0, 8)
     const answers = addresses.map((ip) => Buffer.from([0xc0, 0x0c, 0, 1, 0, 1, 0, 0, 0, 30, 0, 4, ...ip]))
-    dns.send(Buffer.concat([reply, ...answers]), peer.port, peer.address)
+    const send = () => dns.send(Buffer.concat([reply, ...answers]), peer.port, peer.address)
+    if (name === 'slow') releaseDns = send
+    else send()
   })
   const httpServer = http.createServer((req, res) => {
     reads.push([req.method, req.url, Boolean(req.headers.authorization || req.headers['x-api-key'])])
-    res.writeHead(401)
-    res.end()
+    const answer = () => res.writeHead(401).end()
+    if (reads.length === 1) releaseStatus = answer
+    else answer()
   })
   dns.bind(0, '127.0.0.1')
   httpServer.listen(0, '127.0.0.1')
@@ -78,31 +84,21 @@ run(async (p, { restart }) => {
     const host = p.locator('#printerHost'),
       address = p.locator('dialog [name=endpoint]'),
       results = p.locator('#foundPrinters')
-    // Delay only delivery of an actual lookup response until the input changes.
-    const gate = Promise.withResolvers()
-    const active = Promise.withResolvers()
-    await p.route(
-      '**/api/' + find,
-      async (route) => {
-        const response = await route.fetch()
-        active.resolve()
-        await gate.promise
-        await route.fulfill({ response })
-      },
-      { times: 1 }
-    )
-    await host.fill('studio')
-    await click(p, 'Find printers')
-    await active.promise
-    await host.fill('orchid')
-    gate.resolve()
-    await p.waitForFunction(() => !document.querySelector('[data-act^="nearby "]').dataset.busy)
+    const nextDns = () => once(dns, 'message', { signal: AbortSignal.timeout(4000) })
+    const slowSearch = async () => {
+      const pending = nextDns()
+      await host.fill('slow')
+      await click(p, 'Find printers')
+      await pending
+    }
+    await slowSearch()
+    await host.fill('Studio')
     assert.equal(await results.textContent(), '')
     assert.equal(await address.inputValue(), '')
-    await host.fill('Studio')
     await host.press('Enter')
     await button(p, 'Use address').waitFor()
-    assert.deepEqual(names, ['studio', 'studio'])
+    releaseDns()
+    assert.deepEqual(names, ['slow', 'studio'])
     assert.equal(await results.locator('.entry').count(), 2)
     assert.equal(await results.getByText('Local DNS', { exact: true }).count(), 2)
     await results.getByText('Already added · Iris').waitFor()
@@ -116,7 +112,10 @@ run(async (p, { restart }) => {
     await p.setViewportSize({ width: 390, height: 844 })
     assert.equal(await p.locator('dialog').evaluate((el) => el.scrollWidth === el.clientWidth), true)
     await capture('printer-dns-mobile')
+    const key = p.locator('dialog [name=secret]')
+    await key.fill(crypto.randomUUID())
     await click(p, 'Use address')
+    assert.equal(await key.inputValue(), '')
     assert.equal(await address.inputValue(), 'http://192.168.4.21')
     assert.deepEqual(await api('connect/' + id), original)
     assert.deepEqual(await state(p), before)
@@ -126,10 +125,15 @@ run(async (p, { restart }) => {
     await results.getByText(/No matching printers/).waitFor()
     assert.equal(await address.inputValue(), 'http://192.168.4.21')
     await address.fill('http://127.0.0.1:' + httpServer.address().port)
-    await p.locator('[name=secret]').fill(crypto.randomUUID())
+    await key.fill(crypto.randomUUID())
+    const firstRead = once(httpServer, 'request', { signal: AbortSignal.timeout(4000) })
+    await click(p, 'Check address')
+    await firstRead
+    await address.fill((await address.inputValue()) + '/')
     await click(p, 'Check address')
     await results.getByText(/requires a login/).waitFor()
-    assert.deepEqual(reads, [['GET', '/api/v1/status', false]])
+    releaseStatus()
+    assert.deepEqual(reads, Array(2).fill(['GET', '/api/v1/status', false]))
     await click(p, 'Cancel')
     assert.deepEqual(await api('connect/' + id), original)
     assert.deepEqual(await state(p), before)
@@ -148,9 +152,47 @@ run(async (p, { restart }) => {
         known: null,
       })
     }
-    assert.deepEqual(names, ['studio', 'studio', 'missing', 'studio', 'studio'])
+    assert.deepEqual(names, ['slow', 'studio', 'missing', 'studio', 'studio'])
+
+    // An unavailable saved connection must not hide the other suggestions.
+    const folder = path.join(root, 'secrets')
+    const files = fs.readdirSync(folder)
+    assert.equal(files.length, 1)
+    const [entry] = files
+    fs.renameSync(path.join(folder, entry), path.join(folder, 'unavailable'))
+    assert.equal((await api('connect/' + old)).unavailable, true)
+    const partial = await api(find, { hostname: 'studio' })
+    assert.equal(partial.candidates.length, 2)
+    assert.deepEqual(partial.warnings, ['Some saved addresses could not be checked.'])
+
+    const pending = nextDns()
+    const revoked = api(find, { hostname: 'slow' }, 409)
+    await pending
+    await command({ op: 'settings', settings: { integrations: [] } })
+    releaseDns()
+    assert.match((await revoked).error, /Enable Farm/)
+    await command({ op: 'settings', settings: { integrations: ['farm'] } })
+    await p.reload()
+    await click(p, 'Farm')
+    const open = () => p.locator('button[data-act="connect ' + id + '"]').click()
+    await open()
+    const closed = p.waitForEvent('requestfailed', (r) => r.url().endsWith('/api/' + find))
+    await slowSearch()
+    await click(p, 'Cancel')
+    await closed
+    await open()
+    releaseDns()
+    assert.match(await results.textContent(), /Leave blank/)
+    assert.equal(await address.inputValue(), '')
+    await slowSearch()
+    const expired = p.waitForResponse((r) => r.url().endsWith('/api/' + find))
+    await api('logout', {})
+    releaseDns()
+    assert.equal((await expired).status(), 401)
+    await button(p, 'Sign in').waitFor()
+    assert.equal(await results.count(), 0)
     console.log(
-      'PASS local DNS, private results, saved printer detection, three drivers, login challenge, no connection or queue changes'
+      'PASS local DNS, private results, saved and unavailable printers, cancellation, revoked access, three drivers, login challenge, no connection or queue changes'
     )
   } finally {
     dns.close()

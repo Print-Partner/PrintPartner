@@ -177,9 +177,9 @@ window.addEventListener('online', () => {
   if (me && offline) connect()
 })
 actions.reconnect = () => connect()
-async function api(path, body, raw = false) {
+async function api(path, body, raw = false, signal) {
   if (offline && body !== undefined) throw Error(offlineText)
-  const o = { headers: { 'x-print-partner': '1' } }
+  const o = { headers: { 'x-print-partner': '1' }, signal }
   if (body !== undefined) {
     o.method = 'POST'
     if (body instanceof FormData || body instanceof Blob || body instanceof Uint8Array) o.body = body
@@ -189,7 +189,7 @@ async function api(path, body, raw = false) {
     }
   }
   const r = await fetch('/api/' + path, o).catch((e) => {
-    if (me) disconnected(true)
+    if (me && !signal?.aborted) disconnected(true)
     throw e
   })
   if (!r.ok) {

@@ -382,6 +382,10 @@ async fn run(opts: Options) -> Done<()> {
                 settings.launch_args.push(path.clone());
             }
         }
+        if let Some(server) = opts.printer_dns {
+            settings.launch_args.push("--printer-dns".into());
+            settings.launch_args.push(server.to_string().into());
+        }
         for value in &opts.slicer {
             settings.launch_args.push("--slicer".into());
             settings.launch_args.push(value.clone());

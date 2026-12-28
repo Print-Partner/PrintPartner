@@ -63,7 +63,16 @@ async function launch(saved = false, choose = false) {
           ? saved
             ? []
             : ['--connect', remote]
-          : ['--slicer', slicer, '--slicer', prusa, '--slicer-profiles', 'prusa=' + profiles]),
+          : [
+              '--slicer',
+              slicer,
+              '--slicer',
+              prusa,
+              '--slicer-profiles',
+              'prusa=' + profiles,
+              '--printer-dns',
+              '127.0.0.1:5354',
+            ]),
     ],
     {
       env: {
@@ -388,6 +397,7 @@ async function main() {
         args.includes(slicer) &&
         args.includes(prusa) &&
         args.includes('prusa=' + profiles) &&
+        args[args.indexOf('--printer-dns') + 1] === '127.0.0.1:5354' &&
         args.includes(data)
     )
     const previous = fs.readFileSync(process.env.PP_TEST_TRAY, 'utf8')

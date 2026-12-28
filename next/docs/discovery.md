@@ -8,13 +8,13 @@
 4. Check the source and address. **Local DNS** means the name resolved. **mDNS** means the printer service was advertised. Neither proves that the machine is online now. Two printers can share a factory name. Compare the address with the printer screen before choosing **Use address**.
 5. **Check address** on PrusaLink and Moonraker requests status without using credentials. A login prompt means that a service replied. Verify the destination before entering credentials. Only **Save and enable** changes the connection. Bambu still needs its trusted certificate, serial and access code.
 
-An owner can repeat discovery if a router assigns a different address. Until you save, the previous address stays in place. An address in use by another printer shows the saved name. Close the dialog to discard an unsaved choice. No lookup starts a job.
+An owner can repeat discovery if a router assigns a different address. Until you save, the previous address stays in place. An address in use by another printer shows the saved name. If a saved connection is unavailable, discovery still shows suggestions and warns that it could not check every address. Close the dialog to discard an unsaved choice. No lookup starts a job.
 
 ## Host setup
 
 No Nmap, administrator access or separate discovery service is required. The Rust host looks up IPv4 records through its configured private or loopback DNS servers. On Linux with the systemd-resolved stub, it reads the upstream list in `/run/systemd/resolve/resolv.conf`. Only short names are queried. Search domains are omitted. Results are limited to private IPv4 addresses. DNS servers can forward requests according to their own policy.
 
-If the workshop runs in a container or on a host with several networks, select the DNS server that knows your printer names. For example, add `--printer-dns 192.168.1.1` to the host command or set `PP_NEXT_PRINTER_DNS=192.168.1.1` in the container. Use your own resolver’s private IPv4 address. An optional port follows the address. This setting affects printer discovery only. A connected desktop uses the workshop host's network.
+If the workshop runs in a container or on a host with several networks, select the DNS server that knows your printer names. For example, add `--printer-dns 192.168.1.1` to the host command or set `PP_NEXT_PRINTER_DNS=192.168.1.1` in the container. Use your own resolver’s private IPv4 address. An optional port follows the address. This setting affects printer discovery only. When you enable launch at login, the desktop keeps this DNS setting in the startup entry. A connected desktop uses the workshop host's network.
 
 If no results appear, confirm that the host can reach the printer network. A router may keep only one record per factory name, and multicast may be unavailable across network segments. You can still enter a known numeric address directly.
 

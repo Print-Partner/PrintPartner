@@ -533,7 +533,7 @@ Object.assign(actions, {
       (discover
         ? `<div class="printerSearch">
           <div class="row"><label class="field">Local hostname${bambu ? '' : ' (optional)'}<input id="printerHost" maxlength="63" autocomplete="off" spellcheck="false" placeholder="e.g. studio-printer"></label>
-          ${btn('nearby ' + id, bambu ? 'Look up name' : 'Find printers', 'outline', 'search')}</div>
+          <button type="button" class="outline" id="findPrinters">${icon('search')}${bambu ? 'Look up name' : 'Find printers'}</button></div>
           <div id="foundPrinters" role="status" class="small">${bambu ? 'Enter a short name to look up its local IP address.' : p.driver === 'prusa_link' ? 'Leave blank to check Prusa factory names and local announcements.' : 'Leave blank for announcements or enter a name to check local DNS.'}</div></div>`
         : '') +
         `<div class="row printerAddress">${field(
@@ -546,7 +546,7 @@ Object.assign(actions, {
               ? 'https://192.168.1.10:8883'
               : 'http://192.168.1.10' + (p.driver === 'moonraker' ? ':7125' : '')) +
             '"'
-        )}${discover && !bambu ? btn('identify ' + id, 'Check address') : ''}</div>` +
+        )}${discover && !bambu ? '<button type="button" class="outline" id="checkAddress">Check address</button>' : ''}</div>` +
         (p.driver === 'prusa_link'
           ? field('user', 'Digest username (leave blank for API key)', saved.user)
           : '') +
@@ -587,16 +587,28 @@ Object.assign(actions, {
     if (discover) {
       const input = $('#printerHost')
       const box = $('#foundPrinters')
+      const find = $('#findPrinters')
+      const check = $('#checkAddress')
+      let pending
       const reset = () => {
+        pending?.abort()
         box.replaceChildren()
         $('dialog #error').replaceChildren()
       }
+      const lookup = (kind) => {
+        reset()
+        pending = new AbortController()
+        printerLookup(id, kind, pending.signal).catch(fail)
+      }
+      find.onclick = () => lookup('nearby')
+      if (check) check.onclick = () => lookup('identify')
+      dialog.addEventListener('close', () => pending?.abort(), { once: true })
       input.oninput = reset
       $('dialog [name=endpoint]').oninput = reset
       input.onkeydown = (e) => {
         if (e.key === 'Enter') {
           e.preventDefault()
-          if (!e.repeat) $('dialog [data-act^="nearby "]').click()
+          if (!e.repeat) find.click()
         }
       }
     }
@@ -1112,31 +1124,29 @@ actions.camera = async (id) => {
   img.src = url
 }
 
-async function printerLookup(id, kind) {
+async function printerLookup(id, kind, signal) {
   const box = $('#foundPrinters')
   const input = $('#printerHost').value.trim()
   const searching = kind === 'nearby'
-  $('dialog #error').replaceChildren()
-  const pending = document.createTextNode(
-    searching
-      ? input
-        ? 'Looking up the local hostname…'
-        : 'Finding printers on the local network…'
-      : 'Checking the address without credentials…'
-  )
-  box.replaceChildren(pending)
+  box.textContent = searching
+    ? input
+      ? 'Looking up the local hostname…'
+      : 'Finding printers on the local network…'
+    : 'Checking the address without credentials…'
   let reply
   try {
     reply = await api(
       kind + '/' + id,
-      searching ? { hostname: input } : { endpoint: $('dialog [name=endpoint]').value }
+      searching ? { hostname: input } : { endpoint: $('dialog [name=endpoint]').value },
+      false,
+      signal
     )
   } catch (err) {
-    if (!pending.isConnected && err.status !== 401) return
+    if ((signal.aborted || !box.isConnected) && err.status !== 401) return
     box.replaceChildren()
     throw err
   }
-  if (!pending.isConnected) return
+  if (signal.aborted || !box.isConnected) return
   if (!searching) {
     box.textContent = reply.login_required
       ? 'This address answered and requires a login. Confirm the printer before entering credentials.'
@@ -1159,8 +1169,6 @@ async function printerLookup(id, kind) {
           .join('')
       : '<p>No matching printers found. Enter the local address below.</p>')
 }
-actions.identify = (id) => printerLookup(id, 'identify')
-actions.nearby = (id) => printerLookup(id, 'nearby')
 actions.chooseAddress = (endpoint) => {
   const address = $('dialog [name=endpoint]')
   if (address.value !== endpoint) $('dialog [name=secret]').value = ''

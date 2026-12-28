@@ -36,7 +36,7 @@ Ticket identifiers below trace behavior to requirements. They do not change issu
 
 ## What the evidence covers
 
-The Linux development build passed formatting, Clippy with warnings denied and 27 Rust tests. The release binaries passed 16 browser or desktop scenarios, a separate Open CASCADE run and a separate PrusaSlicer run. The connected-desktop test replaced a real container with its private volume preserved. The [workload](workload.md) separately exercises optimized builds under repeated saves and process termination.
+The Linux development build passed formatting, Clippy with warnings denied and 27 Rust tests. The release binaries passed 16 browser or desktop scenarios, a separate Open CASCADE run and a separate PrusaSlicer run. The connected-desktop test replaced a real container with its private volume preserved. The [workloads](workload.md) exercise inspections, thumbnails, plan changes and exports. Each test checks the saved state after terminating and reopening the process.
 
 The release checks used synthetic parts, private directories and loopback test servers. They do not establish historical matching accuracy on the unavailable 18 prints, production recovery, physical printer behavior, power-loss durability, assistive technology conformance or parity on real phones. The screen suite checks 16 views at widths 320, 390, 768 and 1,280 for page overflow, headings and button names. A headless Chromium process exercises the actual desktop launch path. No signed installer, native tray, macOS or Windows test is included.
 

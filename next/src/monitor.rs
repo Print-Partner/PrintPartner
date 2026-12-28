@@ -29,6 +29,12 @@ enum Condition {
     #[default]
     Unknown,
 }
+pub(crate) fn idle(s: &Value) -> bool {
+    matches!(
+        Condition::read(s),
+        Condition::Occupied | Condition::Available
+    )
+}
 impl Condition {
     fn read(s: &Value) -> Self {
         match s["state"]
@@ -126,7 +132,10 @@ impl Watch {
         }
         let from = self.sample.max(t - 86400);
         if from < t && self.sample != 0 {
-            let state = if session == self.session && t - self.sample <= 90 {
+            let state = if condition != Condition::Unknown
+                && session == self.session
+                && t - self.sample <= 90
+            {
                 self.condition
             } else {
                 Condition::Unknown
@@ -315,6 +324,22 @@ fn enabled_camera(host: &Host, k: &str) -> Result<String> {
 mod tests {
     use super::*;
     #[test]
+    fn only_confirmable_states_are_eligible_for_start() {
+        for state in [
+            "stopped",
+            "cancelled",
+            "paused",
+            "printing",
+            "unreachable",
+            "unexpected",
+        ] {
+            assert!(!idle(&json!({"state":state,"clear":true})));
+        }
+        for state in ["finish", "finished", "IDLE", "standby", "complete"] {
+            assert!(idle(&json!({"state":state})));
+        }
+    }
+    #[test]
     fn gaps_restarts_quiet_hours_and_deduplication() {
         use Condition::*;
         let mut w = Watch::default();
@@ -332,9 +357,9 @@ mod tests {
             w.totals(500),
             Map::from([
                 ("Printing".into(), 30),
-                ("Paused".into(), 60),
+                ("Paused".into(), 30),
                 ("Check the bed".into(), 20),
-                ("Unknown".into(), 86290)
+                ("Unknown".into(), 86320)
             ])
         );
         assert_eq!(w.totals(90000)["Unknown"], 86400);

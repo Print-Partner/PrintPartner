@@ -23,7 +23,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{net::IpAddr, time::Duration};
 
-#[derive(Serialize, Deserialize, Default, Clone)]
+use crate::monitor::idle;
+#[derive(Serialize, Deserialize, Default, Clone, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct Connection {
     enabled: bool,
@@ -91,6 +92,49 @@ fn live(db: &Store, k: &str) -> Result<(Printer, Connection)> {
     local_url(&c.endpoint)?;
     Ok((printer, c))
 }
+fn valid_ca(pem: &str) -> bool {
+    let Some(body) = pem
+        .trim()
+        .strip_prefix("-----BEGIN CERTIFICATE-----")
+        .and_then(|s| s.strip_suffix("-----END CERTIFICATE-----"))
+    else {
+        return false;
+    };
+    if !body
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b.is_ascii_whitespace() || b"+/=".contains(&b))
+    {
+        return false;
+    }
+    let mut data = pem.trim().as_bytes();
+    let Some(Ok(cert)) = rustls_pemfile::certs(&mut data).next() else {
+        return false;
+    };
+    tokio_rustls::rustls::RootCertStore::empty()
+        .add(cert)
+        .is_ok()
+}
+pub async fn connection_info(
+    App(host): App<Host>,
+    h: HeaderMap,
+    Path(k): Path<Id>,
+) -> Result<Json<Value>> {
+    host.owner(&h)?;
+    let db = host.store()?;
+    let driver = db.read().printer(&k)?.driver;
+    let (c, unavailable) = match get(&db, &k) {
+        Ok(c) => (c, false),
+        Err(_) => (Connection::default(), true),
+    };
+    let certificate = if driver == Driver::Bambu && valid_ca(&c.certificate) {
+        c.certificate
+    } else {
+        String::new()
+    };
+    Ok(Json(
+        json!({"endpoint":c.endpoint,"user":c.user,"serial":c.serial,"certificate":certificate,"unavailable":unavailable}),
+    ))
+}
 pub async fn configure(
     App(host): App<Host>,
     h: HeaderMap,
@@ -101,7 +145,11 @@ pub async fn configure(
     let db = host.store()?;
     let state = db.read();
     let p = state.printer(&k)?;
-    let old = get(&db, &k)?;
+    let old = match get(&db, &k) {
+        Ok(value) => value,
+        Err(_) if !c.enabled || !c.secret.is_empty() => Connection::default(),
+        Err(e) => return Err(e),
+    };
     if c.endpoint.is_empty() && !c.enabled {
         c = Connection {
             enabled: false,
@@ -123,9 +171,11 @@ pub async fn configure(
         if p.driver == Driver::Bambu {
             key(&c.serial)?;
             require(
-                !c.certificate.is_empty(),
-                "Provide the LAN printer CA certificate.",
+                valid_ca(&c.certificate),
+                "Provide one public LAN printer CA certificate in PEM format.",
             )?
+        } else {
+            c.certificate.clear();
         }
         if c.endpoint == old.endpoint && c.secret.is_empty() {
             c.secret = old.secret
@@ -148,7 +198,7 @@ pub async fn configure(
         )?;
     }
     db.set_local_secret(&format!("printer/{k}"), &serde_json::to_string(&c)?)?;
-    db.set_private(&format!("status/{k}"), "null")?;
+    crate::monitor::observe(&db, &k, &Value::Null)?;
     Ok(Json(json!({"enabled":c.enabled})))
 }
 pub async fn targets(
@@ -195,7 +245,13 @@ pub async fn info(App(host): App<Host>, h: HeaderMap) -> Result<Json<Value>> {
     let state = db.read();
     let mut devices = Map::new();
     for (k, p) in &state.farm.printers {
-        let c = get(&db, k)?;
+        let c = match get(&db, k) {
+            Ok(c) => c,
+            Err(_) => {
+                devices.insert(k.clone(),json!({"enabled":false,"configured":true,"unavailable":true,"status":null,"watch":crate::monitor::summary(&db,k,None)?}));
+                continue;
+            }
+        };
         let status = cached_status(&db, &host, k)?;
         devices.insert(k.clone(),json!({"enabled":c.enabled&&enabled(&db).is_ok(),"binding":binding(k,&c,p.driver)?,"configured":!c.endpoint.is_empty(),"status":status,"watch":crate::monitor::summary(&db,k,status.as_ref())?}));
     }
@@ -382,20 +438,26 @@ pub async fn bed(
         return Err(changed());
     }
     status["clear"] = json!(review.clear);
+    status["checked_at"] = json!(now());
     status["observed"] = json!(uuid::Uuid::new_v4());
     crate::monitor::observe(&db, &k, &status)?;
     Ok(Json(status))
 }
 async fn refresh(host: &Host, k: &str) -> Result<Value> {
-    let (p, c) = {
+    let (p, c, prior) = {
         let db = host.store()?;
-        live(&db, k)?
+        let (p, c) = live(&db, k)?;
+        (p, c, db.private(&format!("status/{k}"))?)
     };
     let result = read_status(&p, &c).await;
     let db = host.store()?;
-    let (_, current) = live(&db, k)?;
+    let (target, current) = live(&db, k)?;
     ensure(
-        binding(k, &c, p.driver)? == binding(k, &current, p.driver)?,
+        prior == db.private(&format!("status/{k}"))?,
+        "A newer status was recorded. Refresh the printer.",
+    )?;
+    ensure(
+        p.driver == target.driver && c == current,
         "Printer settings changed.",
     )?;
     let mut status = result
@@ -408,6 +470,10 @@ async fn refresh(host: &Host, k: &str) -> Result<Value> {
         idle(&status) && prev["state"] == status["state"] && prev["file"] == status["file"]
     });
     status["clear"] = json!(same.as_ref().is_some_and(|prev| prev["clear"] == true));
+    status["checked_at"] = same
+        .as_ref()
+        .map(|prev| prev["checked_at"].clone())
+        .unwrap_or_default();
     status["can_check"] = json!(idle(&status));
     status["instance"] = json!(host.instance);
     status["observed"] = same
@@ -436,9 +502,15 @@ pub async fn poll(host: Host) {
         } else {
             return;
         };
+        let mut pending = tokio::task::JoinSet::new();
         for id in printers {
-            let _status = refresh(&host, &id).await;
+            if pending.len() >= 12 {
+                pending.join_next().await;
+            }
+            let host = host.clone();
+            pending.spawn(async move { refresh(&host, &id).await });
         }
+        while pending.join_next().await.is_some() {}
         tokio::time::sleep(Duration::from_secs(30)).await
     }
 }
@@ -531,16 +603,6 @@ pub async fn stage(
     .await
     .map_err(|_| Error::Interrupted)?
 }
-fn idle(status: &Value) -> bool {
-    matches!(
-        status["state"]
-            .as_str()
-            .unwrap_or_default()
-            .to_lowercase()
-            .as_str(),
-        "ready" | "idle" | "standby" | "complete" | "finished" | "stopped"
-    )
-}
 async fn request(
     p: &Printer,
     c: &Connection,
@@ -584,6 +646,9 @@ async fn send_once(
     start: bool,
 ) -> Option<(bool, &'static str)> {
     let r = req.send().await.ok()?;
+    if r.status() == reqwest::StatusCode::REQUEST_TIMEOUT {
+        return None;
+    }
     if r.status().is_client_error() {
         return Some((false, "Printer refused upload"));
     }
@@ -610,6 +675,7 @@ async fn send_once(
 pub struct Dispatch {
     job: Id,
     base: u64,
+    observed: Option<uuid::Uuid>,
     binding: Id,
     start: bool,
     confirm: bool,
@@ -639,7 +705,7 @@ pub async fn dispatch(
         )?;
         (p, c, j.clone(), db.file(&j.file.hash)?)
     };
-    let status = read_status(&p, &c).await?;
+    let status = refresh(&host, &job.printer).await?;
     ensure(
         idle(&status),
         "Printer is busy or its readiness is unknown.",
@@ -659,7 +725,16 @@ pub async fn dispatch(
             "The connection changed before admission.",
         )?;
         if job.start {
-            db.set_private(&format!("status/{}", job.printer), "null")?;
+            let checked = cached_status(&db, &host, &job.printer)?;
+            ensure(
+                checked.as_ref().is_some_and(|v| {
+                    v["clear"] == true
+                        && idle(v)
+                        && q.observed.is_some_and(|id| v["observed"] == id.to_string())
+                }),
+                "Confirm the clear bed on this printer before starting.",
+            )?;
+            crate::monitor::observe(&db, &job.printer, &Value::Null)?;
         }
         let action = Action::Claim {
             job: q.job.clone(),

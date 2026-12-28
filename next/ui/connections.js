@@ -39,6 +39,7 @@ async function refreshFarm() {
   if (pane) pane.innerHTML = schedule(report.suggestions)
 }
 function printerStatus(d, id) {
+  if (d?.unavailable) return badge('Unlock or replace the saved connection', 'warn')
   if (!d?.enabled) return badge(d?.configured ? 'Communication off' : 'Manual')
   const s = d.status
   if (!s) return badge('Awaiting status')
@@ -48,7 +49,7 @@ function printerStatus(d, id) {
     s.bed != null ? 'Bed ' + s.bed + ' °C' : '',
     s.nozzle != null ? 'Nozzle ' + s.nozzle + ' °C' : '',
   ].filter(Boolean)
-  return `<div class="row">${d.watch.unread ? badge(d.watch.unread + ' alerts', 'warn') : ''}${badge(s.state, s.state === 'unreachable' ? 'warn' : 'ok')} ${esc(info.join(' · '))}</div><p class="small">${date(s.at * 1000)}</p>
+  return `<div class="row">${d.watch.unread ? badge(plural(d.watch.unread, 'alert'), 'warn') : ''}${badge(s.state, s.state === 'unreachable' ? 'warn' : 'ok')} ${esc(info.join(' · '))}</div><p class="small">${date(s.at * 1000)}</p>
     ${s.can_check ? `<div class="row">${badge(s.clear ? 'Ready' : 'Bed to clear', s.clear ? 'ok' : 'warn')} ${owner() ? btn('bedCheck ' + id + ' ' + s.observed + ' ' + (s.clear ? 'occupied' : 'clear'), s.clear ? 'Mark occupied' : 'Confirm clear bed', 'link') : ''}</div>` : ''}
     ${(s.slots || []).map((slot) => badge('AMS ' + slot.module + ' / ' + slot.slot + ' · ' + (slot.material || 'Unknown') + ' ' + (slot.color || ''))).join(' ')}`
 }
@@ -73,6 +74,25 @@ function printerCard(id, p) {
     buttons
   )
 }
+function queueGrid(active) {
+  if (!active.length) return empty('Add sliced files in a build’s Production tab.')
+  const opts = new Map(active.map(([, j]) => [j.build, accept(S.builds[j.build])]))
+  return (
+    select('queueFilter', 'Filter by build, kit or order', [
+      ['', 'All queued work'],
+      ...Array.from(opts, ([id, p]) => [id, [p.name, p.kit, p.order.number].filter(Boolean).join(' · ')]),
+    ]) +
+    `<div role="grid" aria-label="Print queue" aria-colcount="1">${active.map(([id, j]) => `<div role="row" data-queue-build="${j.build}"><div role="gridcell">${queueRow(id, j, true)}</div></div>`).join('')}</div>`
+  )
+}
+document.addEventListener('change', (e) => {
+  if (!e.target.matches('[name=queueFilter]')) return
+  for (const row of $$('[data-queue-build]')) {
+    row.hidden = !!e.target.value && row.dataset.queueBuild !== e.target.value
+    const choice = row.querySelector('[name=moveJob]')
+    if (row.hidden && choice) choice.checked = false
+  }
+})
 function queueRow(id, j, full = false) {
   const name = accept(S.builds[j.build]).name,
     printer = S.farm.printers[j.printer]
@@ -224,7 +244,7 @@ pages.farm = () => {
         .map(([k, p]) => printerCard(k, p))
         .join('') || empty('Add a printer for bed planning and queue tracking. Connections start off.')
     }</div>
-  <div class="split"><div class="flow">${block('Queue', active.map(([id, j]) => queueRow(id, j, true)).join('') || empty('Add sliced files in a build’s Production tab.'), owner() && rows.length ? btn('bulkMove', 'Move selected') + btn('reflow', 'Reflow') + (S.farm.undo_token ? btn('undoQueue', 'Undo', 'link', 'undo') : '') : '')}
+  <div class="split"><div class="flow">${block('Queue', queueGrid(active), owner() && rows.length ? btn('bulkMove', 'Move selected') + btn('reflow', 'Reflow') + (S.farm.undo_token ? btn('undoQueue', 'Undo', 'link', 'undo') : '') : '')}
     ${queueChanges()}
     ${block('Match prints', printList(), owner() && printRecords().length ? btn('matchGroup', 'Review matches') + btn('dismissPrints', 'Dismiss selected', 'link') : '')}
     ${block(
@@ -350,6 +370,21 @@ async function dispatch(id) {
   if (!connection.enabled) throw Error('Enable Farm and configure this printer’s connection before sending.')
   if (!['moonraker', 'prusa_link'].includes(p.driver)) throw Error('Use manual handoff for this printer.')
   if (info.base !== S.version) throw Error('Reopen the queue to review the current file and printer.')
+  if (j.start && !connection.status?.clear) {
+    const current = await api('status/' + j.printer, {})
+    if (!current.can_check) throw Error('Printer is busy or needs attention. No file sent.')
+    modal(
+      'Check the bed',
+      `<p>Check that the bed on <strong>${esc(p.name)}</strong> is empty and ready before starting ${esc(j.file.path)}.</p>`,
+      'Confirm clear bed',
+      async () => {
+        await api('bed/' + j.printer, { observed: current.observed, clear: true })
+        closeModal()
+        await dispatch(id)
+      }
+    )
+    return
+  }
   modal(
     j.start ? 'Start a physical print?' : 'Upload this file?',
     `<p><strong>${esc(j.file.path)}</strong> to ${esc(p.name)} · ${esc(p.model)} · ${p.nozzle} mm</p>
@@ -364,6 +399,7 @@ async function dispatch(id) {
           base: info.base,
           job: id,
           binding: connection.binding,
+          observed: connection.status?.observed,
           start: j.start,
           confirm: true,
         })
@@ -472,31 +508,40 @@ Object.assign(actions, {
     if (!active.delete(name)) active.add(name)
     return commit({ op: 'settings', settings: { ...S.settings, integrations: [...active] } })
   },
-  connect: (id) => {
+  connect: async (id) => {
     if (!serviceOn('farm')) {
       modal('Communication is off', btn('go settings', 'Open Settings'))
       return
     }
     const p = S.farm.printers[id]
+    const saved = await api('connect/' + id)
     modal(
       'Connect ' + p.name,
       field(
         'endpoint',
         'Local address including protocol and port',
-        '',
+        saved.endpoint,
         'url',
         'required placeholder="http://192.168.1.10:7125"'
       ) +
         (['moonraker', 'prusa_link'].includes(p.driver)
           ? `<div class="row">${btn('identify ' + id, 'Check address') + btn('nearby ' + id, 'Find advertised printers')}</div><div role="status" id="foundPrinters">No credentials are used for these checks. Choose Save and enable to connect.</div>`
           : '') +
-        (p.driver === 'prusa_link' ? field('user', 'Digest username (leave blank for API key)') : '') +
+        (p.driver === 'prusa_link'
+          ? field('user', 'Digest username (leave blank for API key)', saved.user)
+          : '') +
         (p.driver === 'home_assistant'
-          ? field('serial', 'Printer entity ID', '', 'text', 'required placeholder="sensor.printer_state"')
+          ? field(
+              'serial',
+              'Printer entity ID',
+              saved.serial,
+              'text',
+              'required placeholder="sensor.printer_state"'
+            )
           : '') +
         (p.driver === 'bambu'
-          ? field('serial', 'Serial', '', 'text', 'required') +
-            area('certificate', 'Trusted LAN CA certificate (PEM)', '', 'required')
+          ? field('serial', 'Serial', saved.serial, 'text', 'required') +
+            area('certificate', 'Trusted LAN CA certificate (PEM)', saved.certificate, 'required')
           : '') +
         field(
           'secret',
@@ -761,6 +806,8 @@ actions.sendReady = async () => {
     const p = S.farm.printers[j.printer]
     return (
       info.devices[j.printer]?.enabled &&
+      info.devices[j.printer].status?.can_check &&
+      info.devices[j.printer].status.clear &&
       !p.maintenance &&
       !p.offline &&
       ['moonraker', 'prusa_link'].includes(p.driver) &&
@@ -781,7 +828,7 @@ actions.sendReady = async () => {
     .join('')
   modal(
     'Send ready files',
-    `<p>Check each bed, material and file first. Choose up to one file per printer. A change or uncertain result stops this group.</p>${body || empty('No connected target is ready for a new request.')}`,
+    `<p>Check each bed, material and file first. Choose up to one file per printer. A change or uncertain result stops this group.</p>${body || empty('Refresh each printer and confirm a clear bed first. No connected target is ready.')}`,
     ready.length ? 'Send selected files' : '',
     async (_, f) => {
       const selected = new Set(new FormData(f).getAll('job'))
@@ -791,15 +838,26 @@ actions.sendReady = async () => {
       const report = []
       try {
         for (const [id, j] of ready.filter(([k]) => selected.has(k))) {
-          const r = await api('dispatch', {
-            base,
-            job: id,
-            start: j.start,
-            binding: info.devices[j.printer].binding,
-            confirm: true,
+          const label = S.farm.printers[j.printer].name
+          try {
+            const r = await api('dispatch', {
+              base,
+              job: id,
+              start: j.start,
+              binding: info.devices[j.printer].binding,
+              observed: info.devices[j.printer].status.observed,
+              confirm: true,
+            })
+            report.push(label + ' · ' + r.outcome)
+          } catch (e) {
+            report.push(
+              label + ' · Stopped. ' + e.message + ' Check the queue and printer before any further action.'
+            )
+            break
+          }
+          await snapshot().catch((e) => {
+            report[report.length - 1] += ' · Could not refresh. ' + e.message
           })
-          report.push(S.farm.printers[j.printer].name + ' · ' + r.outcome)
-          await snapshot()
           if (S.version !== base + 2 || S.farm.queue.jobs[id].phase !== 'sent') break
           base = S.version
         }

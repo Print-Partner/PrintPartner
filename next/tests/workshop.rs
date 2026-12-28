@@ -951,7 +951,15 @@ fn layout_retires_on_material_or_orientation_change_even_when_credits_survive() 
 
 #[test]
 fn queue_cannot_offer_the_same_remaining_grams_twice() {
-    let (_dir, mut s) = start();
+    let (dir, mut s) = start();
+    let mut plan = s.read().builds["clips"].accepted().unwrap().clone();
+    plan.parts[0].grams = None;
+    do_it(
+        &mut s,
+        "unsized",
+        json!({"op":"draft","build":"clips","plan":plan}),
+    );
+    do_it(&mut s, "resaved", json!({"op":"accept","build":"clips"}));
     do_it(
         &mut s,
         "white",
@@ -970,15 +978,16 @@ fn queue_cannot_offer_the_same_remaining_grams_twice() {
         let input = request(
             &s,
             job,
-            json!({"op":"farm","action":{"kind":"stage","build":"clips","printer":"near","file":file,"units":[unit],"minutes":10,"start":false}}),
+            json!({"op":"farm","action":{"kind":"stage","build":"clips","printer":"near","file":file,"units":[unit],"grams":30,"minutes":10,"start":false}}),
         );
-        s.commit(
-            input,
-            "maker",
-            &Blobs::from([(file.hash.clone(), bytes.to_vec())]),
-        )
-        .unwrap();
+        let mut blobs = Blobs::new();
+        if job == "a" {
+            blobs.insert(file.hash.clone(), bytes.to_vec());
+        }
+        s.commit(input, "maker", &blobs).unwrap();
     }
+    drop(s);
+    let s = Store::open(dir.path()).unwrap();
     let next = s.read().suggestions();
     assert_eq!(next["a"].reason, "Keep compatible printer");
     assert_eq!(

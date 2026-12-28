@@ -13,7 +13,9 @@ run(async (p, { restart }) => {
       ' id:0 copy 0\n; total filament used [g] = 23.4\n; synthetic metadata only\n'
   )
   let uploads = [],
-    probes = 0
+    probes = 0,
+    machine = 'IDLE',
+    timeout = false
   const printer = http.createServer(async (req, res) => {
     const parts = []
     for await (const chunk of req) parts.push(chunk)
@@ -24,12 +26,15 @@ run(async (p, { restart }) => {
       res.end(
         JSON.stringify({
           result: { status: { print_stats: { state: 'standby' }, display_status: { progress: 0 } } },
-          printer: { state: 'IDLE' },
+          printer: { state: machine },
         })
       )
     } else {
       uploads.push({ path: req.url, method: req.method, data, start: req.headers['print-after-upload'] })
-      if (uploads.length === 1) req.socket.destroy()
+      if (timeout) {
+        res.writeHead(408)
+        res.end('{}')
+      } else if (uploads.length === 1) req.socket.destroy()
       else if (uploads.length === 2) res.end(JSON.stringify({ item: { path: 'model.gcode' } }))
       else res.end('{}')
     }
@@ -88,6 +93,27 @@ run(async (p, { restart }) => {
     const m = await add('Moon', 'moonraker'),
       prusa = await add('Prusa', 'prusa_link'),
       other = await add('Mismatch', 'moonraker', 0.6)
+    const caTarget = await farm({
+      kind: 'printer',
+      printer: {
+        name: 'Status only',
+        model: 'Mock',
+        driver: 'bambu',
+        nozzle: 0.4,
+        width: 200,
+        depth: 200,
+        height: 200,
+      },
+    })
+    const caPath = 'connect/' + caTarget.id
+    const publicCa = require('node:tls').rootCertificates[0]
+    const settings = { enabled: false, endpoint, serial: 'mock', certificate: publicCa }
+    await request(caPath, { ...settings, certificate: 'invalid' }, 400)
+    await request(caPath, { ...settings, certificate: publicCa + '\n-----BEGIN PRIVATE KEY-----\n' }, 400)
+    await request(caPath, settings)
+    assert.equal((await request(caPath)).certificate, publicCa)
+    await request('connect/' + m, { enabled: true, endpoint, certificate: publicCa })
+    assert.equal((await request('connect/' + m)).certificate, '')
     const id = await queue(m, false)
     assert.equal(uploads.length, 0)
     await farm({ kind: 'move', jobs: [id], printer: other }, 409)
@@ -129,8 +155,32 @@ run(async (p, { restart }) => {
     await send(next.id, m, false, 409)
     const started = await queue(prusa, true)
     await send(started, prusa, false, 409)
+    const config = await request('connect/' + prusa)
+    assert.equal(config.endpoint, endpoint)
+    assert.equal('secret' in config, false)
+    await send(started, prusa, true, 409)
+    const info = await request('status/' + prusa, {})
+    const clear = await request('bed/' + prusa, { observed: info.observed, clear: true })
+    machine = 'STOPPED'
+    const devices = (await request('farm')).devices
+    await request(
+      'dispatch',
+      {
+        job: started,
+        binding: devices[prusa].binding,
+        start: true,
+        base: await base(),
+        confirm: true,
+        observed: clear.observed,
+      },
+      409
+    )
+    assert.equal((await request('farm')).devices[prusa].status.can_check, false)
+    machine = 'IDLE'
+    assert.equal(uploads.length, 2)
     await p.reload()
     await click(p, 'Send now')
+    await click(p.locator('dialog'), 'Confirm clear bed')
     await p.getByLabel('I checked this printer and file').check()
     await click(p, 'Hold to start print')
     await p.getByText(/Released early/).waitFor()
@@ -165,6 +215,13 @@ run(async (p, { restart }) => {
       b = await queue(m, false)
     await p.reload()
     await p.setViewportSize({ width: 390, height: 844 })
+    const grid = p.getByRole('grid', { name: 'Print queue' })
+    for (const width of [1440, 390]) {
+      await p.setViewportSize({ width, height: 844 })
+      await grid.waitFor()
+      assert.ok((await grid.getByRole('row').count()) >= 2)
+      assert.ok(await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1))
+    }
     const logCount = async () => Object.keys((await state(p)).farm.queue_records).length
     const oldCount = await logCount()
     for (const id of [a, b]) await p.locator('[data-job="' + id + '"] input[name=moveJob]').check()
@@ -184,6 +241,11 @@ run(async (p, { restart }) => {
     assert.equal(await focused(), a)
     assert.equal(await logCount(), oldCount + 3)
     assert.equal(uploads.length, 3)
+    timeout = true
+    await send(b, m)
+    await send(b, m, false, 409)
+    assert.equal((await state(p)).farm.queue.jobs[b].phase, 'unknown')
+    assert.equal(uploads.length, 4)
     console.log(
       'PASS simulated Moonraker drop, repeat and restart blocked, explicit reconciliation, successful upload-only, Prusa single start, evidence and undo. Uploads ' +
         uploads.length +

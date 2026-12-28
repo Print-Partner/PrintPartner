@@ -204,7 +204,10 @@ pub fn router(host: Host) -> Router {
         .route("/api/farm", get(crate::devices::info))
         .route("/api/nearby/{printer}", post(crate::devices::nearby))
         .route("/api/identify/{printer}", post(crate::devices::identify))
-        .route("/api/connect/{printer}", post(crate::devices::configure))
+        .route(
+            "/api/connect/{printer}",
+            get(crate::devices::connection_info).post(crate::devices::configure),
+        )
         .route("/api/status/{printer}", post(crate::devices::status))
         .route("/api/bed/{printer}", post(crate::devices::bed))
         .route(

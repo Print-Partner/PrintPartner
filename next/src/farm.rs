@@ -281,14 +281,10 @@ impl State {
         if printer.offline || printer.maintenance {
             return Err("Offline or in maintenance".into());
         }
-        if self
-            .farm
-            .queue
-            .jobs
-            .values()
-            .any(|j| j.printer == k && j.phase == Phase::Unknown)
-        {
-            return Err("Outcome unknown".into());
+        if self.farm.queue.jobs.values().any(|j| {
+            j.printer == k && (j.phase == Phase::Unknown || (j.phase == Phase::Sent && j.start))
+        }) {
+            return Err("Reconcile or finish the previous print".into());
         }
         let b = &self.builds[&job.build];
         let Some(r) = b
@@ -302,6 +298,7 @@ impl State {
             return Err("No linked copies".into());
         }
         let mut demand = Map::<f64>::new();
+        let mut unknown_weight = false;
         let mapping = self.farm.mapping.get(&job.build).and_then(|m| m.get(k));
         let by_id: std::collections::BTreeMap<_, _> = b.pieces.iter().map(|u| (&u.id, u)).collect();
         let parts: std::collections::BTreeMap<_, _> =
@@ -346,7 +343,8 @@ impl State {
                     "Wrong material or color"
                 })?;
             let id = spool_id.as_ref().ok_or("Unassigned spool")?;
-            *demand.entry(id.clone()).or_default() += part.grams.ok_or("Weight unknown")?;
+            unknown_weight |= part.grams.is_none();
+            *demand.entry(id.clone()).or_default() += part.grams.unwrap_or_default();
         }
         if let Some(grams) = job.grams
             && demand.len() == 1
@@ -354,6 +352,8 @@ impl State {
             for value in demand.values_mut() {
                 *value = grams
             }
+        } else if unknown_weight {
+            return Err("Weight unknown".into());
         }
         for (id, need) in &demand {
             let stock = self.stock.spools[id].grams.ok_or("Stock unknown")?;
@@ -516,7 +516,7 @@ fn queued(j: &Job) -> Result<()> {
     )
 }
 impl State {
-    fn valid_units(&self, build: &str, ids: &[Id]) -> Result<Id> {
+    pub(crate) fn valid_units(&self, build: &str, ids: &[Id]) -> Result<Id> {
         let b = self.build(build)?;
         let rev = b
             .revisions

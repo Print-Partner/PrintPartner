@@ -4,7 +4,7 @@ Test the hypothesis that a warm save for four copies on a 1,024-copy build can a
 
 Discard three warmups in every run. Keep twelve different inspections. Verify the returned version, marks, receipt, progress and actual transferred bytes on every iteration. Kill the host and compare the complete reopened workshop with the last full snapshot. Alternate five or more pairs under an exclusive build slot. Keep the profiling run separate. A trial failure invalidates the comparison. This workload makes no claim about real printer waits, internet transfers or a different computer.
 
-## Result on December 28, 2026
+## Version 0.1 result on December 28, 2026
 
 The delivered build met the target. Warm inspection was faster than the earlier full-refresh build of this same new application. Its median visible time was **33.30 ms**, versus 52.67 ms in the reference. A separate CPU profile and browser resource timings put most of the remaining wait in the two requested animation frames. This comparison says nothing about speed relative to the previous Print Partner product or the language studies.
 

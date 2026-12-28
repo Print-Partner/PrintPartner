@@ -1,5 +1,7 @@
 # A new local Print Partner
 
+This was the 0.1 plan. The [0.2 follow-up](continuation.md) adds an optional one-time import into a new workshop. See [current coverage](coverage.md).
+
 Build from product evidence only. Work in this independent Rust project on the research branch. Keep the installed product, application data and earlier studies separate. No migration or live printer tests. The original product and current decisions provide the requirements. The fresh Rust workbench supplies interaction examples and its new geometry renderer.
 
 ## Decisions before implementation

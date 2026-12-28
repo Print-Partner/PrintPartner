@@ -1,6 +1,6 @@
 # Completing the workshop
 
-Start from dfd6e40ac. Use the [original daily loop](../../docs/product/daily-loop.md), [storage decisions](../../docs/adr/0016-rust-owns-its-data-formats.md), [sharing rules](../../docs/network-sharing.md), the December 11 roadmap and open product requirements checked on December 28. The earlier workbench study stays open. No changes to the previous product or real installations.
+This 0.2 plan follows the [initial 0.1 plan](plan.md) at dfd6e40ac. See [the results and limits](coverage.md). Use the [original daily loop](https://github.com/Print-Partner/PrintPartner/blob/2033d3e5af1e9e8eda14967b0e9eb22c10aa1d94/docs/product/daily-loop.md), [storage decisions](https://github.com/Print-Partner/PrintPartner/blob/2033d3e5af1e9e8eda14967b0e9eb22c10aa1d94/docs/adr/0016-rust-owns-its-data-formats.md), [sharing rules](https://github.com/Print-Partner/PrintPartner/blob/2033d3e5af1e9e8eda14967b0e9eb22c10aa1d94/docs/network-sharing.md), the December 11 roadmap and open product requirements checked on December 28. The earlier workbench study stays open. No changes to the previous product or real installations.
 
 ## Data boundaries
 

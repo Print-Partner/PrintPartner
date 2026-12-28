@@ -16,5 +16,6 @@ if grep -q 'not found' "$tmp/dependencies"; then exit 1; fi
 awk '/=> \// {print $3} $1 ~ /^\// {print $1}' "$tmp/dependencies" | while read -r lib; do
     install -Dm755 "$lib" "$root$lib"
 done
-mkdir -p "$root/data"
+mkdir -p "$root/data" "$root/tmp"
+chmod 1777 "$root/tmp"
 docker build --network=none --pull=false --file Dockerfile --tag "$tag" "$tmp"

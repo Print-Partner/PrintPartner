@@ -15,7 +15,7 @@ node -e 'process.stdout.write(crypto.randomUUID())' > "$tmp/first-login"
 port=$(node -e 'const s=require("node:net").createServer();s.listen(0,"127.0.0.1",()=>{console.log(s.address().port);s.close()})')
 origin="http://127.0.0.1:$port"
 launch(){
-    docker run --detach --rm --name "$name" --publish "127.0.0.1:$port:8080" --cap-drop ALL --read-only \
+    docker run --detach --rm --name "$name" --publish "127.0.0.1:$port:8080" --cap-drop ALL --read-only --tmpfs /tmp:rw,nosuid,nodev,noexec,size=512m \
         --user "$(id -u):$(id -g)" --volume "$tmp/workshop:/data" --volume "$tmp/first-login:/bootstrap:ro" \
         --env "PP_NEXT_ORIGIN=$origin" --env PP_NEXT_PASSWORD_FILE=/bootstrap "$image" >/dev/null
     running=yes

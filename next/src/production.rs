@@ -146,11 +146,11 @@ impl Rect {
             && self.x + self.w <= b.width - b.margin + 1e-6
             && self.y + self.d <= b.depth - b.margin + 1e-6
     }
-    fn overlaps(&self, other: &Self) -> bool {
-        self.x < other.x + other.w + 1.999999
-            && other.x < self.x + self.w + 1.999999
-            && self.y < other.y + other.d + 1.999999
-            && other.y < self.y + self.d + 1.999999
+    fn overlaps(&self, other: &Self, gap: f64) -> bool {
+        self.x < other.x + other.w + gap - 1e-6
+            && other.x < self.x + self.w + gap - 1e-6
+            && self.y < other.y + other.d + gap - 1e-6
+            && other.y < self.y + self.d + gap - 1e-6
     }
 }
 struct Shape {
@@ -175,7 +175,7 @@ impl Shape {
         }
     }
 }
-fn validate(plates: &[Plate], shapes: &Map<Shape>) -> Result<()> {
+fn validate(plates: &[Plate], shapes: &Map<Shape>, gap: f64) -> Result<()> {
     require(
         plates.len() <= 5000,
         "Split this job into fewer than 5,001 plates.",
@@ -200,8 +200,12 @@ fn validate(plates: &[Plate], shapes: &Map<Shape>) -> Result<()> {
                 .ok_or_else(|| Error::Conflict("A copy is no longer on this plan.".into()))?;
             let area = shape.at(item);
             require(
-                area.inside(&p.bed) && !rects.iter().any(|r| area.overlaps(r)),
-                "Check the bed margin and leave 2 mm between pieces.",
+                area.inside(&p.bed) && !rects.iter().any(|r| area.overlaps(r, gap)),
+                if gap > 0. {
+                    "Check the bed margin and leave 2 mm between pieces."
+                } else {
+                    "Pieces overlap or extend beyond the bed margin."
+                },
             )?;
             rects.push(area)
         }
@@ -234,7 +238,7 @@ impl Shelf {
             if !r.inside(bed) {
                 return None;
             }
-            if let Some(block) = self.blocked.iter().find(|other| r.overlaps(other)) {
+            if let Some(block) = self.blocked.iter().find(|other| r.overlaps(other, 2.)) {
                 self.x = block.x + block.w + 2.;
                 self.row = self.row.max(block.d + block.y - self.y);
                 continue;
@@ -267,7 +271,7 @@ impl State {
                 );
             }
         }
-        validate(plates, &shapes)
+        validate(plates, &shapes, 0.)
     }
     pub fn layout(&mut self, k: &str, change: &Layout, seed: &str) -> Result<String> {
         let b = self.build(k)?;
@@ -476,7 +480,15 @@ impl State {
                 }
             }
         }
-        validate(&next, &shapes)?;
+        validate(
+            &next,
+            &shapes,
+            if matches!(change, Layout::Position { .. }) {
+                2.
+            } else {
+                0.
+            },
+        )?;
         ensure(next != data.plates, "No layout changes.")?;
         let message = format!("Published {} plates", next.len());
         self.active(k)?.production.publish(next, seed, &revision);

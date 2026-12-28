@@ -4,7 +4,10 @@ use std::{fs, io::Read, path::Path};
 const MAX: u64 = 1024 * 1024 * 1024;
 const DB: &str = "print-partner.db";
 fn wanted(s: &str) -> bool {
-    matches!(s, DB | "print-partner.db-wal" | "backup-metadata.json") || s.starts_with("repos/")
+    matches!(
+        s,
+        DB | "print-partner.db-wal" | "backup-metadata.json" | "custom_filaments.json"
+    ) || s.starts_with("repos/")
 }
 fn add(map: &mut Blobs, name: String, input: impl Read, size: u64) -> Result<()> {
     path_ok(&name)?;
@@ -18,24 +21,43 @@ fn add(map: &mut Blobs, name: String, input: impl Read, size: u64) -> Result<()>
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Metadata {
-    format_version: Option<u8>,
-    version: Option<String>,
+    format_version: u8,
+    version: String,
+    created_at: String,
+    app_version: String,
     scope: Option<Scope>,
 }
 #[derive(Deserialize)]
 struct Scope {
     kind: String,
+    #[serde(rename = "includedRoots")]
+    roots: Vec<String>,
 }
+const ROOTS: [&str; 11] = [
+    "repos",
+    "sources",
+    "exports",
+    "thumbs",
+    "covers",
+    "assistant-domain",
+    "manifests",
+    "custom_filaments.json",
+    "kit-catalog.json",
+    "kit-catalog.yaml",
+    "path-hints.yaml",
+];
 
 pub(super) fn archive(bytes: &[u8]) -> Result<Blobs> {
     require(
         bytes.len() as u64 <= MAX,
         "Use an archive of at most 1 GiB.",
     )?;
-    let reader = flate2::read::GzDecoder::new(bytes).take(MAX + 1);
+    let reader = flate2::bufread::GzDecoder::new(bytes).take(MAX + 1);
     let mut archive = tar::Archive::new(reader);
     let mut map = Blobs::new();
     let mut total = 0u64;
+    let mut old_root = false;
+    let mut names = std::collections::BTreeSet::new();
     for (index, item) in archive.entries()?.enumerate() {
         let mut item = item?;
         let kind = item.header().entry_type();
@@ -53,6 +75,21 @@ pub(super) fn archive(bytes: &[u8]) -> Result<Blobs> {
             continue;
         }
         path_ok(&name)?;
+        let root = name.split('/').next().ok_or(Error::Interrupted)?;
+        old_root |= ROOTS[..5].contains(&root);
+        let plain = matches!(
+            root,
+            DB | "print-partner.db-wal" | "print-partner.db-shm" | "backup-metadata.json"
+        ) || ROOTS[7..].contains(&root);
+        require(
+            if plain {
+                root == name && kind.is_file()
+            } else {
+                ROOTS[..7].contains(&root) && (kind.is_dir() || name.contains('/'))
+            },
+            "Unexpected backup entry. Use a stopped, full backup without a rollback journal.",
+        )?;
+        require(names.insert(name.clone()), "Duplicate backup path.")?;
         let size = item.size();
         require(
             size <= MAX - total && size <= 256 * 1024 * 1024,
@@ -64,18 +101,41 @@ pub(super) fn archive(bytes: &[u8]) -> Result<Blobs> {
         }
     }
     let mut rest = archive.into_inner();
-    std::io::copy(&mut rest, &mut std::io::sink())?;
+    let mut tail = [0; 8192];
+    loop {
+        let n = rest.read(&mut tail)?;
+        if n == 0 {
+            break;
+        }
+        require(
+            tail[..n].iter().all(|x| *x == 0),
+            "Unexpected data after the tar archive.",
+        )?;
+    }
+    require(
+        rest.get_ref().get_ref().is_empty(),
+        "Unexpected data after the gzip stream.",
+    )?;
     require(rest.limit() > 0, "The archive exceeds 1 GiB.")?;
     let meta = map
-        .remove("backup-metadata.json")
+        .get("backup-metadata.json")
         .ok_or_else(|| Error::Invalid("Missing Print Partner backup metadata.".into()))?;
     require(meta.len() <= 65536, "Oversize backup metadata.")?;
-    let meta: Metadata = serde_json::from_slice(&meta)?;
+    let meta: Metadata = serde_json::from_slice(meta)?;
+    require(
+        meta.version == meta.format_version.to_string()
+            && chrono::DateTime::parse_from_rfc3339(&meta.created_at).is_ok()
+            && !meta.app_version.trim().is_empty(),
+        "Invalid Print Partner backup metadata.",
+    )?;
     require(
         match meta.format_version {
-            Some(2) => meta.scope.is_some_and(|s| s.kind == "full"),
-            Some(1) => true,
-            None => meta.version.as_deref() == Some("1"),
+            2 => meta.scope.is_some_and(|s| {
+                s.kind == "full"
+                    && s.roots.len() == ROOTS.len()
+                    && ROOTS.iter().all(|root| s.roots.iter().any(|r| r == root))
+            }),
+            1 => old_root,
             _ => false,
         },
         "Use a full Print Partner v1 or v2 backup.",

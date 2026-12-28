@@ -23,7 +23,22 @@ run(async (p, { restart }) => {
     assert.deepEqual([report.revisions, report.copies, report.verified, report.plates], [1, 2, 1, 1])
     assert.equal(start('--data', root).status, 78)
     assert.equal(start('--data', f(stopped)).status, 1)
-    for (const name of ['missing', 'changed', 'bad-ids']) assert.equal(inspect(name + '.tar.gz').status, 1)
+    assert.equal(inspect('v1.tar.gz').status, 0)
+    assert.equal(report.history, 3)
+    assert.equal(inspect('matched-hash.tar.gz').status, 0)
+    for (const name of [
+      'missing',
+      'changed',
+      'bad-ids',
+      'wrong-project',
+      'unpinned',
+      'db-only',
+      'scope',
+      'plate-count',
+      'journal',
+      'trailing',
+    ])
+      assert.equal(inspect(name + '.tar.gz').status, 1)
     const folder = JSON.parse(inspect(stopped).stdout)
     assert.equal(folder.drafts, 1)
     const apply = (digest, target) => inspect(stopped, '--confirm-import', digest, '--data', f(target))
@@ -44,7 +59,13 @@ run(async (p, { restart }) => {
     await p.getByText('Tool rail', { exact: true }).first().waitFor()
     const expected = await state(p),
       b = expected.builds['42']
+    assert.equal(expected.settings.orders, true)
     assert.equal(b.revisions[0].id, '101')
+    assert.equal(b.revisions[0].plan.parts[0].color, '#125964')
+    assert.equal(b.draft.parts[0].color, '#167A6C')
+    assert.equal(b.revisions[0].plan.parts.length, 1)
+    assert.equal(expected.farm.printers['printer-p1'].width, 190)
+    assert.ok(b.notes.some((n) => n.body.includes('Copy 1')))
     assert.equal(b.draft.parts[0].quantity, 3)
     assert.equal(b.revisions[0].plan.parts[0].quantity, 2)
     assert.deepEqual(
@@ -53,7 +74,11 @@ run(async (p, { restart }) => {
     )
     const plate = b.production.plates[0]
     assert.equal(plate.id, 'tray-5')
-    assert.deepEqual(plate.items, [{ unit: b.pieces[1].id, x: 10, y: 12, angle: 0, pinned: true }])
+    assert.equal(plate.bed.printer, 'printer-p1')
+    assert.deepEqual(plate.items, [
+      { unit: b.pieces[0].id, x: 14, y: 12, angle: 90, pinned: false },
+      { unit: b.pieces[1].id, x: 10, y: 12, angle: 0, pinned: true },
+    ])
     assert.ok(b.notes[0].body.includes('Lightly sand'))
     assert.equal(expected.farm.printers['printer-p1'].offline, true)
     p = await restart()

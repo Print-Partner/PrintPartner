@@ -1,5 +1,6 @@
 //! One-way intake. Only this module knows the earlier SQLite and tar formats.
 mod input;
+mod layout;
 mod read;
 use crate::{
     backup::Append,
@@ -137,6 +138,7 @@ pub struct Transfer {
     pub report: Report,
     events: Vec<Event>,
     blobs: Blobs,
+    colours: Map<String>,
     state: State,
 }
 impl Transfer {

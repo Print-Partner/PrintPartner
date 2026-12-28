@@ -113,10 +113,10 @@ Object.assign(actions, {
         const r = await api('legacy/inspect', d.file)
         modal(
           'Review previous workshop',
-          `<p>Schema ${r.schema} · ${r.sources} sources · ${r.files} files</p>
-      <h3>${r.builds} build${r.builds === 1 ? '' : 's'} · ${r.revisions} accepted plan${r.revisions === 1 ? '' : 's'} · ${r.drafts} draft${r.drafts === 1 ? '' : 's'}</h3>
-      <p>${r.copies} copies · ${r.verified} verified · ${r.fitted} fitted · ${r.plates} plates</p>
-      <p>${r.history} records · ${r.printers} offline printer profiles</p>
+          `<p>Schema ${r.schema} · ${plural(r.sources, 'source')} · ${plural(r.files, 'file')}</p>
+      <h3>${plural(r.builds, 'build')} · ${plural(r.revisions, 'accepted plan')} · ${plural(r.drafts, 'draft')}</h3>
+      <p>${r.copies === 1 ? '1 copy' : r.copies + ' copies'} · ${r.verified} verified · ${r.fitted} fitted · ${plural(r.plates, 'plate')}</p>
+      <p>${plural(r.history, 'record')} · ${plural(r.printers, 'offline printer profile')}</p>
       ${r.warnings.map((s) => `<p class="small">${esc(s)}</p>`).join('')}
       ${S.version ? '<strong>Choose an empty workshop before importing.</strong>' : ''}`,
           S.version ? '' : 'Import into empty workshop',

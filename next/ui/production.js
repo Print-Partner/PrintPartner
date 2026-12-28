@@ -163,7 +163,7 @@ sections.production = (b, p) => {
       btn('bed empty', 'New plate', 'outline', 'plus') +
       btn('bed arrange', 'Arrange plates', 'primary', 'grid')
     : ''
-  return `<div class="row strip"><span class="grow">${prod.plates.length} plates · ${free.length} unplaced · ${entries(prod.assigned).length} assigned</span>${buttons}</div>
+  return `<div class="row strip"><span class="grow">${plural(prod.plates.length, 'plate')} · ${free.length} unplaced · ${entries(prod.assigned).length} assigned</span>${buttons}</div>
     ${typeof buildJobs === 'function' ? buildJobs(key) : ''}
     <div class="grid plates">${prod.plates.map((g) => platePanel(b, p, g, c)).join('')}</div>
     ${!prod.plates.length && prior.length ? btn('pastLayouts', 'Earlier layouts', 'link', 'clock') : ''}
@@ -264,8 +264,7 @@ Object.assign(actions, {
               ? date(S.history.find((e) => e.id === r.id).at)
               : 'Imported ' + esc(r.id)) +
               ' · ' +
-              r.plates.length +
-              ' plates'
+              plural(r.plates.length, 'plate')
           )
         )
         .join('')

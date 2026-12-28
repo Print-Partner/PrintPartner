@@ -1,13 +1,12 @@
 use super::*;
 use crate::{
     farm::{Action, Driver, Printer},
-    files::{inspect, path_ok},
-    production::{Bed, Placement, Plate},
+    files::{catalog, path_ok},
 };
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
 use sha2::{Digest, Sha256};
 
-fn exists(db: &Connection, name: &str) -> Result<bool> {
+pub(super) fn exists(db: &Connection, name: &str) -> Result<bool> {
     Ok(db.query_row(
         "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?)",
         [name],
@@ -20,6 +19,14 @@ fn column(db: &Connection, table: &str, field: &str) -> Result<bool> {
         [table, field],
         |r| r.get(0),
     )?)
+}
+// Only constant schema names from this reader may enter a projection.
+fn optional(db: &Connection, table: &str, field: &'static str) -> Result<&'static str> {
+    Ok(if column(db, table, field)? {
+        field
+    } else {
+        "NULL"
+    })
 }
 fn when(s: &str) -> i64 {
     chrono::DateTime::parse_from_rfc3339(s)
@@ -85,6 +92,22 @@ pub(super) fn workshop(mut input: Blobs) -> Result<Transfer> {
             "Use a single-owner workshop copy.",
         )?;
     }
+    t.colours = serde_json::from_str(include_str!("colours.json"))?;
+    if let Some(bytes) = input.remove("custom_filaments.json") {
+        #[derive(Deserialize)]
+        struct Swatch {
+            id: String,
+            hex: String,
+        }
+        #[derive(Deserialize)]
+        struct Catalogue {
+            filaments: Vec<Swatch>,
+        }
+        match serde_json::from_slice::<Catalogue>(&bytes) {
+            Ok(c)=>for swatch in c.filaments{t.colours.insert(swatch.id,swatch.hex.trim().to_owned());},
+            Err(_)=>t.report.warnings.push("Could not read the previous custom filament palette. Check the material assignments.".into())
+        }
+    }
     let sources = t.sources(&db, &mut input)?;
     t.printers(&db)?;
     t.builds(&db, &sources)?;
@@ -119,38 +142,49 @@ pub(super) fn workshop(mut input: Blobs) -> Result<Transfer> {
             .push("Unreferenced repository files were left in the original copy.".into())
     }
     t.report.warnings.push("Passwords, service connections, queued sends, device keys and automation stay behind. Check printer dimensions and material assignments before use.".into());
+    t.report.warnings.push("Named presets, catalog rules, unmatched prints, spool and slot links, slicer settings, exports and notes without a build stay in the original. Keep the original for these records.".into());
+    let mut unique = BTreeSet::new();
+    t.report.warnings.retain(|s| unique.insert(s.clone()));
     Ok(t)
 }
 
 #[derive(Deserialize)]
 struct Snapshot {
-    #[serde(default)]
+    version: u32,
     files: Vec<SnapshotFile>,
     #[serde(rename = "manifestDigest")]
-    digest: Option<String>,
+    digest: String,
     #[serde(rename = "upstreamRevisionKey")]
-    reference: Option<String>,
+    reference: String,
 }
 #[derive(Deserialize)]
 struct SnapshotFile {
     #[serde(alias = "relativePath", alias = "relative_path")]
     path: String,
     #[serde(alias = "sha256", alias = "contentHash")]
-    hash: Option<String>,
+    hash: String,
     #[serde(alias = "sizeBytes", alias = "size")]
-    bytes: Option<u64>,
+    bytes: u64,
 }
 type Versions = std::collections::BTreeMap<i64, Layer>;
 impl Transfer {
     fn sources(&mut self, db: &Connection, input: &mut Blobs) -> Result<Versions> {
         let mut versions = Versions::new();
-        let current = column(db, "projects", "current_source_revision_id")?;
-        let select = if current {
-            "SELECT id,name,current_source_revision_id FROM projects ORDER BY id"
-        } else {
-            "SELECT id,name,NULL FROM projects ORDER BY id"
-        };
-        let mut sources = db.prepare(select)?;
+        let columns = [
+            "current_source_revision_id",
+            "local_path",
+            "url",
+            "branch",
+            "tag",
+            "metadata_json",
+        ]
+        .into_iter()
+        .map(|f| optional(db, "projects", f))
+        .collect::<Result<Vec<_>>>()?
+        .join(",");
+        let mut sources = db.prepare(&format!(
+            "SELECT id,name,{columns} FROM projects ORDER BY id"
+        ))?;
         let mut projects = sources.query([])?;
         while let Some(row) = projects.next()? {
             let (pid, name, head) = (
@@ -158,13 +192,43 @@ impl Transfer {
                 row.get::<_, String>(1)?,
                 row.get::<_, Option<i64>>(2)?,
             );
+            require(pid > 0, "Invalid source identity.")?;
+            let local = row
+                .get::<_, Option<String>>(3)?
+                .unwrap_or_default()
+                .replace('\\', "/");
+            let url = row.get::<_, Option<String>>(4)?.unwrap_or_default();
+            let repository = if url.starts_with("https://github.com/") {
+                crate::sources::repository(&url)
+                    .unwrap_or_default()
+                    .to_owned()
+            } else {
+                String::new()
+            };
+            let pin = if repository.is_empty() {
+                String::new()
+            } else {
+                row.get::<_, Option<String>>(6)?
+                    .filter(|s| !s.is_empty())
+                    .or(row.get::<_, Option<String>>(5)?)
+                    .filter(|v| crate::sources::validate_ref(v).is_ok())
+                    .unwrap_or_else(|| "HEAD".into())
+            };
+            let category = row
+                .get::<_, Option<String>>(7)?
+                .and_then(|v| serde_json::from_str::<serde_json::Value>(&v).ok())
+                .and_then(|v| v["category"].as_str().map(str::to_owned))
+                .filter(|s| text(s, 96, "category").is_ok())
+                .unwrap_or_else(|| "Imported".into());
             let mut rows = vec![];
             if exists(db, "source_revisions")? {
                 let mut q=db.prepare("SELECT id,snapshot_locator,upstream_revision_key,manifest_digest,synced_at FROM source_revisions WHERE project_id=? ORDER BY id")?;
                 let mut revs = q.query([pid])?;
                 while let Some(r) = revs.next()? {
+                    let revision = r.get::<_, i64>(0)?;
+                    require(revision > 0, "Invalid source revision identity.")?;
                     rows.push((
-                        r.get::<_, i64>(0)?,
+                        revision,
                         r.get::<_, String>(1)?,
                         r.get::<_, String>(2)?,
                         r.get::<_, String>(3)?,
@@ -182,7 +246,13 @@ impl Transfer {
             if rows.is_empty() {
                 rows.push((
                     -pid,
-                    pid.to_string(),
+                    match local.split_once("/repos/") {
+                        Some((base, sub)) if !base.split('/').any(|s| matches!(s, ".." | ".")) => {
+                            path_ok(sub)?;
+                            sub.to_owned()
+                        }
+                        _ => pid.to_string(),
+                    },
                     "Imported snapshot".into(),
                     String::new(),
                     0,
@@ -192,17 +262,22 @@ impl Transfer {
             for (i, (rid, locator, reference, manifest, at)) in rows.into_iter().enumerate() {
                 path_ok(&locator)?;
                 require(
-                    locator.split('/').next() == Some(&pid.to_string()),
+                    rid < 0 || locator.split('/').next() == Some(&pid.to_string()),
                     "A source snapshot points outside its repository.",
                 )?;
                 let prefix = format!("repos/{locator}/");
                 let mut promised = BTreeSet::new();
                 let index = input.remove(&format!("{prefix}.printpartner-source-snapshot.json"));
+                let indexed = index.is_some();
+                if rid > 0 && !indexed {
+                    self.report.warnings.push(format!("Source {pid}, revision {rid} has no snapshot index. Check its files before production."));
+                }
                 if let Some(data) = index {
                     let snapshot: Snapshot = serde_json::from_slice(&data)?;
                     require(
-                        snapshot.digest.is_none_or(|h| h == manifest)
-                            && snapshot.reference.is_none_or(|s| s == reference),
+                        snapshot.version == 1
+                            && snapshot.digest == manifest
+                            && snapshot.reference == reference,
                         "Snapshot identity mismatch.",
                     )?;
                     for f in snapshot.files {
@@ -214,9 +289,8 @@ impl Transfer {
                             ))
                         })?;
                         ensure(
-                            f.bytes.is_none_or(|s| s == bytes.len() as u64)
-                                && f.hash
-                                    .is_none_or(|h| h.trim_start_matches("sha256:") == hash(bytes)),
+                            f.bytes == bytes.len() as u64
+                                && f.hash.trim_start_matches("sha256:") == hash(bytes),
                             "Snapshot file checksum or size mismatch.",
                         )?;
                     }
@@ -227,19 +301,23 @@ impl Transfer {
                     .take_while(|k| k.starts_with(&prefix))
                     .cloned()
                     .collect();
-                let mut files = vec![];
+                let mut raw = Blobs::new();
                 for path in names {
                     let relative = &path[prefix.len()..];
-                    if !promised.is_empty() && !promised.contains(relative)
+                    if indexed && !promised.contains(relative)
                         || relative.split('/').any(|s| s == ".git" || s == ".env")
                     {
                         continue;
                     }
                     let bytes = input.remove(&path).ok_or(Error::Interrupted)?;
-                    let asset = inspect(relative, &bytes)?;
-                    self.blobs.entry(asset.hash.clone()).or_insert(bytes);
-                    files.push(asset);
+                    raw.insert(relative.to_owned(), bytes);
                 }
+                if raw.is_empty() && rid < 0 {
+                    self.report.warnings.push(format!("Source {pid} has no local files. Unused sources without files stay in the original."));
+                    continue;
+                }
+                let (files, assets) = catalog(raw)?;
+                self.blobs.extend(assets);
                 require(
                     !files.is_empty(),
                     format!(
@@ -257,9 +335,9 @@ impl Transfer {
                     Command::Publish {
                         source: (i > 0).then_some(source.clone()),
                         name: name.clone(),
-                        category: "Imported".into(),
-                        repository: String::new(),
-                        pin: String::new(),
+                        category: category.clone(),
+                        repository: repository.clone(),
+                        pin: pin.clone(),
                         reference: format!("{rid} · {reference}"),
                         files,
                     },
@@ -280,17 +358,23 @@ impl Transfer {
         let Some(data) = setting(db, "printer.fleet")? else {
             return Ok(());
         };
+        if data.trim().is_empty() {
+            return Ok(());
+        }
         #[derive(Deserialize)]
         #[serde(untagged)]
         enum Number {
             N(f64),
             Text(String),
+            Flag(bool),
         }
         fn num(v: Option<Number>, default: u32) -> u32 {
             match v {
                 Some(Number::N(n)) => n as u32,
-                Some(Number::Text(s)) => s.parse().unwrap_or(default),
-                None => default,
+                Some(Number::Text(s)) => {
+                    s.trim().parse::<f64>().map(|n| n as u32).unwrap_or(default)
+                }
+                _ => default,
             }
         }
         #[derive(Deserialize)]
@@ -306,7 +390,13 @@ impl Transfer {
             let k = match row.id {
                 Number::N(n) => n.to_string(),
                 Number::Text(s) => s,
+                Number::Flag(b) => b.to_string(),
             };
+            let id = printer_id(&k);
+            require(
+                !self.state.farm.printers.contains_key(&id),
+                "Two previous printers share an ID. Resolve the duplicate before import.",
+            )?;
             let name = row
                 .name
                 .filter(|s| !s.is_empty())
@@ -328,7 +418,7 @@ impl Transfer {
                 offline: true,
             };
             self.push(
-                format!("printer-{k}"),
+                id,
                 0,
                 Command::Farm {
                     action: Action::Printer { id: None, printer },
@@ -339,6 +429,13 @@ impl Transfer {
     }
 }
 
+pub(super) fn printer_id(keyname: &str) -> Id {
+    if keyname.len() <= 56 && key(keyname).is_ok() {
+        format!("printer-{keyname}")
+    } else {
+        format!("device-{}", &hash(keyname.as_bytes())[..40])
+    }
+}
 enum Selection {
     Accepted(i64, Option<i64>),
     Draft(i64),
@@ -374,7 +471,15 @@ impl Transfer {
                 layouts: vec![],
                 archived,
             };
-            if let Some(head) = head {
+            if header.order != Order::default() && !self.state.settings.orders {
+                let mut settings = self.state.settings.clone();
+                settings.orders = true;
+                self.push("import-orders".into(), 0, Command::Settings { settings })?;
+                self.report.warnings.push(
+                    "Orders will be visible so you can review imported order details.".into(),
+                );
+            }
+            if exists(db, "plan_revisions")? {
                 let mut q=db.prepare("SELECT id,input_set_id,accepted_at FROM plan_revisions WHERE profile_id=? ORDER BY revision_number")?;
                 let mut revs = q.query([pid])?;
                 while let Some(row) = revs.next()? {
@@ -385,22 +490,26 @@ impl Transfer {
                         pid,
                         Selection::Accepted(id, row.get(1)?),
                         &header,
-                        id == head,
+                        Some(id) == head,
                     )?;
                     revision.at = when(&row.get::<_, String>(2)?);
                     prior.revisions.push(revision);
-                    if id == head {
+                    if Some(id) == head {
                         prior.marks = marks
                     }
                 }
                 require(
-                    prior
-                        .revisions
-                        .last()
-                        .is_some_and(|r| r.id == head.to_string()),
+                    head.is_none_or(|h| {
+                        prior
+                            .revisions
+                            .last()
+                            .is_some_and(|r| r.id == h.to_string())
+                    }),
                     "The accepted revision is not the last saved revision.",
                 )?;
-                prior.layouts = layouts(db, pid)?;
+                prior.layouts = super::layout::layouts(db, pid, &self.state, &prior.revisions)?;
+            } else {
+                require(head.is_none(), "The accepted plan history is missing.")?;
             }
             if exists(db, "plan_drafts")? {
                 let mut q =
@@ -426,8 +535,13 @@ impl Transfer {
                 }
             }
             if head.is_none() {
-                let (rev, marks) = self.plan(db, versions, pid, Selection::Flat, &header, true)?;
-                if rev.plan.parts.is_empty() {
+                let (mut rev, marks) =
+                    self.plan(db, versions, pid, Selection::Flat, &header, true)?;
+                if !prior.revisions.is_empty() {
+                    rev.id = format!("projection-{pid}");
+                    self.report.warnings.push(format!("Build {pid} has no current revision. Saved earlier plans separately and kept its current parts."));
+                }
+                if rev.plan.parts.is_empty() && prior.revisions.is_empty() {
                     if prior.draft.is_none() {
                         prior.draft = Some(rev.plan)
                     }
@@ -466,48 +580,80 @@ impl Transfer {
         let (id, sql) = match selection {
             Selection::Accepted(id, _) => (
                 id,
-                "SELECT id,projection_part_id,part_key,relative_path,filename,source_layer,coalesce(role_override,role_inferred),filament_custom_hex,quantity_effective FROM plan_revision_parts WHERE revision_id=? AND included=1 ORDER BY id",
+                "SELECT id,projection_part_id,part_key,relative_path,filename,source_layer,coalesce(role_override,role_inferred),filament_custom_hex,quantity_effective,included FROM plan_revision_parts WHERE revision_id=? ORDER BY id",
             ),
             Selection::Draft(id) => (
                 id,
-                "SELECT id,NULL,part_key,relative_path,filename,source_layer,coalesce(role_override,role_inferred),filament_custom_hex,quantity_effective FROM plan_draft_parts WHERE draft_id=? AND included=1 ORDER BY id",
+                "SELECT id,NULL,part_key,relative_path,filename,source_layer,coalesce(role_override,role_inferred),filament_custom_hex,quantity_effective,included FROM plan_draft_parts WHERE draft_id=? AND included=1 ORDER BY id",
             ),
             Selection::Flat => (
                 pid,
-                "SELECT id,id,match_key,relative_path,filename,source_layer,role,filament_custom_hex,quantity_effective FROM parts WHERE profile_id=? AND included=1 ORDER BY id",
+                "SELECT id,id,match_key,relative_path,filename,source_layer,role,filament_custom_hex,quantity_effective,included FROM parts WHERE profile_id=? AND included=1 ORDER BY id",
             ),
         };
+        let table = match selection {
+            Selection::Accepted(..) => "plan_revision_parts",
+            Selection::Flat => "parts",
+            Selection::Draft(..) => "plan_draft_parts",
+        };
+        let extras = [
+            "artifact_digest",
+            "filament_color_id",
+            "notes",
+            "spoolman_spool_id",
+        ]
+        .into_iter()
+        .map(|f| optional(db, table, f))
+        .collect::<Result<Vec<_>>>()?
+        .join(",");
+        let sql = sql.replacen(" FROM ", &format!(",{extras} FROM "), 1);
+        let mut live=db.prepare(&format!("SELECT filament_custom_hex,filament_color_id,{},{} FROM parts WHERE id=? AND profile_id=?",optional(db,"parts","notes")?,optional(db,"parts","spoolman_spool_id")?))?;
         let mut layers = vec![];
         let (param, query) = match selection {
             Selection::Accepted(_, Some(set)) => (
                 set,
-                "SELECT coalesce(source_revision_id,-source_id),coalesce(source_layer,'') FROM plan_revision_inputs WHERE input_set_id=? ORDER BY layer_order",
+                "SELECT source_revision_id,coalesce(source_layer,''),source_id FROM plan_revision_inputs WHERE input_set_id=? ORDER BY layer_order",
             ),
             Selection::Draft(d) => (
                 d,
-                "SELECT coalesce(source_revision_id,-source_id),coalesce(source_layer,'') FROM plan_draft_inputs WHERE draft_id=? ORDER BY layer_order",
+                "SELECT source_revision_id,coalesce(source_layer,''),source_id FROM plan_draft_inputs WHERE draft_id=? ORDER BY layer_order",
             ),
             _ => (
                 pid,
-                "SELECT -project_id,layer_type FROM profile_layers WHERE profile_id=? AND project_id IS NOT NULL ORDER BY layer_order",
+                "SELECT NULL,layer_type || ':' || projects.name,project_id FROM profile_layers JOIN projects ON projects.id=profile_layers.project_id WHERE profile_id=? ORDER BY layer_order",
             ),
         };
         let mut input = db.prepare(query)?;
         let mut inputs = input.query([param])?;
         while let Some(r) = inputs.next()? {
+            let revision = r.get::<_, Option<i64>>(0)?;
+            let source = r.get::<_, i64>(2)?;
+            require(
+                source > 0 && revision.is_none_or(|id| id > 0),
+                "Invalid plan source identity.",
+            )?;
             let mut l = versions
-                .get(&r.get::<_, i64>(0)?)
+                .get(&revision.unwrap_or(-source))
                 .cloned()
                 .ok_or_else(|| Error::Invalid("Unresolved source layer.".into()))?;
+            require(
+                l.source == format!("source-{source}"),
+                "A plan revision belongs to a different source.",
+            )?;
+            let needs_hash = revision.is_none()
+                && !matches!(selection, Selection::Flat)
+                && versions
+                    .iter()
+                    .any(|(&id, v)| id > 0 && v.source == l.source);
             if !layers.is_empty() {
                 l.role = "layer".into()
             }
-            layers.push((l, r.get::<_, String>(1)?));
+            layers.push((l, r.get::<_, String>(1)?, needs_hash));
         }
         let mut ids = vec![];
         let mut marks = Map::new();
         let mut projections = BTreeSet::new();
-        let mut query = db.prepare(sql)?;
+        let mut query = db.prepare(&sql)?;
         let mut parts = query.query([id])?;
         let tokens = matches!(selection, Selection::Accepted(..))
             && exists(db, "plan_revision_required_units")?;
@@ -517,15 +663,23 @@ impl Transfer {
             None
         };
         let mut mapped = std::collections::BTreeMap::new();
+        let mut identities = BTreeSet::new();
         if tokens {
             let mut q=db.prepare("SELECT revision_part_id,unit_index,required_unit_token FROM plan_revision_required_units WHERE revision_id=?")?;
             let mut units = q.query([id])?;
             while let Some(u) = units.next()? {
                 let k = (u.get::<_, i64>(0)?, u.get::<_, u32>(1)?);
+                let token = u.get::<_, String>(2)?;
                 ensure(
-                    mapped.insert(k, u.get::<_, String>(2)?).is_none(),
-                    "Duplicate copy mapping.",
+                    token.len() == 36
+                        && token.starts_with("ppu_")
+                        && token[4..]
+                            .bytes()
+                            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+                        && identities.insert(token.clone()),
+                    "Invalid or repeated saved copy token.",
                 )?;
+                ensure(mapped.insert(k, token).is_none(), "Duplicate copy mapping.")?;
             }
         }
         require(
@@ -549,9 +703,21 @@ impl Transfer {
                 amount > 0 && amount <= 10000 && ids.len() + amount as usize <= 50000,
                 "Invalid part quantity in previous workshop.",
             )?;
+            if matches!(selection, Selection::Accepted(..)) && !p.get::<_, bool>(9)? {
+                if require_token {
+                    for n in 0..amount {
+                        ensure(
+                            mapped.remove(&(pk, n)).is_some(),
+                            "Missing excluded copy token.",
+                        )?;
+                    }
+                }
+                continue;
+            }
+            let artifact = p.get::<_, Option<String>>(10)?;
             let mut candidates = vec![];
             let mut selected = vec![];
-            for (l, label) in &layers {
+            for (l, label, needs_hash) in &layers {
                 let src = self.state.version(&l.source, &l.version)?;
                 for a in &src.files {
                     if a.dimensions.is_some()
@@ -559,9 +725,9 @@ impl Transfer {
                             || (path.is_empty() && a.path == filename)
                             || a.path == format!("{path}/{filename}"))
                     {
-                        candidates.push((l, a));
+                        candidates.push((l, a, *needs_hash));
                         if label == &layer {
-                            selected.push((l, a))
+                            selected.push((l, a, *needs_hash))
                         }
                     }
                 }
@@ -577,11 +743,63 @@ impl Transfer {
                     "Build {pid}, part {pk} has missing or ambiguous geometry. Check its source revision."
                 ),
             )?;
-            let (l, a) = options[0];
+            let (l, a, needs_hash) = options[0];
+            if let Some(digest) = artifact {
+                ensure(
+                    digest.trim_start_matches("sha256:") == a.hash,
+                    "A part differs from its saved geometry. Restore the correct source revision.",
+                )?;
+            } else if needs_hash {
+                return Err(Error::Invalid(format!(
+                    "Build {pid}, part {pk} has no pinned source or geometry hash. Recover its original files before import."
+                )));
+            } else if self.state.sources[&l.source].versions.len() > 1
+                && matches!(selection, Selection::Flat)
+            {
+                self.report.warnings.push(format!("Build {pid} has parts without a recorded source hash. Check its geometry against the original."));
+            }
             let slot = p.get::<_, String>(2)?;
             let key = format!("old-{}", &hash(slot.as_bytes())[..32]);
-            let hex = p.get::<_, Option<String>>(7)?.unwrap_or_default();
-            let paint = format!("#{}", hex.trim_start_matches('#'));
+            let (mut custom, mut catalog_id, mut note, mut spool) = (
+                p.get::<_, Option<String>>(7)?,
+                p.get::<_, Option<String>>(11)?,
+                p.get::<_, Option<String>>(12)?,
+                p.get::<_, Option<String>>(13)?,
+            );
+            if progress && let Some(projected) = p.get::<_, Option<i64>>(1)? {
+                let mut values = live.query([projected, pid])?;
+                let actual = values.next()?.ok_or_else(|| {
+                    Error::Invalid("A progress link points outside this build.".into())
+                })?;
+                custom = actual.get(0)?;
+                catalog_id = actual.get(1)?;
+                note = actual.get(2)?;
+                spool = actual.get(3)?;
+            }
+            let resolved = custom.filter(|s| !s.trim().is_empty()).or_else(|| {
+                catalog_id
+                    .as_ref()
+                    .and_then(|id| self.colours.get(id))
+                    .cloned()
+            });
+            let paint = format!(
+                "#{}",
+                resolved
+                    .as_deref()
+                    .unwrap_or_default()
+                    .trim()
+                    .trim_start_matches('#')
+            );
+            if !color(&paint) && (catalog_id.is_some() || resolved.is_some()) {
+                self.report.warnings.push(format!("Build {pid}, part {pk} has an unknown filament color. Review the gray placeholder."));
+            }
+            if let Some(n) = note.filter(|s| !s.is_empty()) {
+                plan.brief.push_str(&format!("{filename} · {n}\n"));
+            }
+            if let Some(number) = spool {
+                plan.brief
+                    .push_str(&format!("{filename} · Previous spool {number}\n"));
+            }
             let name = std::path::Path::new(&a.path)
                 .file_stem()
                 .and_then(|x| x.to_str())
@@ -595,7 +813,7 @@ impl Transfer {
                 path: a.path.clone(),
                 hash: a.hash.clone(),
                 quantity: amount,
-                role: p.get(6)?,
+                role: p.get::<_, Option<String>>(6)?.unwrap_or_default(),
                 color: if color(&paint) {
                     paint
                 } else {
@@ -613,7 +831,10 @@ impl Transfer {
                     let fitted = r.get::<_, bool>(2)?;
                     require(!fitted || good, "An assembled copy was not checked off.")?;
                     if good {
-                        require(index < amount, "Progress exceeds the accepted quantity.")?;
+                        if index >= amount {
+                            self.report.warnings.push(format!("Build {pid}, part {pk} has an older checkoff beyond its current quantity. No extra credit applied."));
+                            continue;
+                        }
                         ensure(
                             done.insert(index, if fitted { Mark::Fitted } else { Mark::Verified })
                                 .is_none(),
@@ -642,7 +863,7 @@ impl Transfer {
                 "Build {pid} revision {id} has no recorded copy tokens. Assigned stable local IDs."
             ));
         }
-        plan.layers = layers.into_iter().map(|(l, _)| l).collect();
+        plan.layers = layers.into_iter().map(|(l, _, _)| l).collect();
         Ok((
             Revision {
                 id: id.to_string(),
@@ -657,7 +878,7 @@ impl Transfer {
         for (table, sql) in [
             (
                 "source_notes",
-                "SELECT id,profile_id,created_at,title || char(10) || body_markdown FROM source_notes WHERE profile_id IS NOT NULL ORDER BY id",
+                "SELECT id,profile_id,created_at,coalesce(title,'') || char(10) || coalesce(body_markdown,'') FROM source_notes WHERE profile_id IS NOT NULL ORDER BY id",
             ),
             (
                 "plan_decisions",
@@ -665,11 +886,11 @@ impl Transfer {
             ),
             (
                 "print_jobs",
-                "SELECT rowid,profile_id,at,'Previous print · ' || filename FROM print_jobs WHERE profile_id IS NOT NULL ORDER BY rowid",
+                "SELECT rowid,profile_id,at,'Previous print · ' || coalesce(filename,'Unnamed job') FROM print_jobs WHERE profile_id IS NOT NULL ORDER BY rowid",
             ),
             (
                 "print_job_parts",
-                "SELECT rowid,profile_id,at,'Checkoff · ' || match_key || ' · ' || result FROM print_job_parts WHERE profile_id IS NOT NULL ORDER BY rowid",
+                "SELECT rowid,profile_id,at,'Checkoff · ' || coalesce(match_key,'Copy ' || (unit_index+1),'Unnamed part') || ' · ' || coalesce(result,'unknown') FROM print_job_parts WHERE profile_id IS NOT NULL ORDER BY rowid",
             ),
         ] {
             if !exists(db, table)? {
@@ -680,83 +901,37 @@ impl Transfer {
             while let Some(r) = rows.next()? {
                 let k = r.get::<_, i64>(1)?.to_string();
                 let message = r.get::<_, String>(3)?;
-                self.push(
-                    format!("{table}-{}", r.get::<_, i64>(0)?),
-                    when(&r.get::<_, String>(2)?),
-                    Command::BringNote {
-                        build: k,
-                        text: message,
-                    },
-                )?;
-                self.report.history += 1;
+                if message.trim().is_empty() {
+                    continue;
+                }
+                if !self.state.builds.contains_key(&k) {
+                    self.report.warnings.push(format!(
+                        "History for a removed build ({k}) stays in the original."
+                    ));
+                    continue;
+                }
+                let mut remaining = message.as_str();
+                let mut part = 0;
+                while !remaining.trim().is_empty() {
+                    let (chunk, rest) = remaining
+                        .split_at(remaining.floor_char_boundary(16000.min(remaining.len())));
+                    remaining = rest;
+                    if chunk.trim().is_empty() {
+                        continue;
+                    }
+                    part += 1;
+                    self.push(
+                        format!("{table}-{}-{part}", r.get::<_, i64>(0)?),
+                        when(&r.get::<_, String>(2)?),
+                        Command::BringNote {
+                            build: k.clone(),
+                            text: chunk.to_owned(),
+                        },
+                    )?;
+                    self.report.history += 1;
+                }
             }
         }
         Ok(())
     }
-}
-
-fn layouts(db: &Connection, pid: i64) -> Result<Vec<Prior>> {
-    let mut records = Vec::new();
-    if !exists(db, "accepted_plate_heads")? {
-        return Ok(records);
-    }
-    let Some(head) = db
-        .query_row(
-            "SELECT current_revision_id FROM accepted_plate_heads WHERE profile_id=?",
-            [pid],
-            |r| r.get::<_, i64>(0),
-        )
-        .optional()?
-    else {
-        return Ok(records);
-    };
-    let mut q=db.prepare("SELECT id,plan_revision_id FROM accepted_plate_revisions WHERE profile_id=? ORDER BY id=?2,revision_number")?;
-    let mut revisions = q.query([pid, head])?;
-    while let Some(r) = revisions.next()? {
-        let layout = r.get::<_, i64>(0)?;
-        let mut plates = vec![];
-        let mut sq=db.prepare("SELECT plate_id,printer_name,printer_model,bed_width_um,bed_depth_um,margin_um,ordinal FROM accepted_plates WHERE revision_id=? ORDER BY ordinal")?;
-        let mut rows = sq.query([layout])?;
-        while let Some(item) = rows.next()? {
-            let plate = item.get::<_, String>(0)?;
-            let bed = Bed {
-                name: item.get(1)?,
-                model: item.get(2)?,
-                width: item.get::<_, f64>(3)? / 1000.,
-                depth: item.get::<_, f64>(4)? / 1000.,
-                margin: item.get::<_, f64>(5)? / 1000.,
-                printer: None,
-            };
-            let mut positions=db.prepare("SELECT required_unit_token,x_um,y_um,pinned FROM accepted_plate_units WHERE revision_id=? AND plate_id=? AND placement!='unplaced' ORDER BY required_unit_token")?;
-            let items = positions
-                .query_map(rusqlite::params![layout, plate], |p| {
-                    Ok(Placement {
-                        unit: p.get(0)?,
-                        x: p.get::<_, f64>(1)? / 1000.,
-                        y: p.get::<_, f64>(2)? / 1000.,
-                        angle: 0,
-                        pinned: p.get(3)?,
-                    })
-                })?
-                .collect::<rusqlite::Result<_>>()?;
-            plates.push(Plate {
-                id: plate,
-                name: format!("Plate {}", item.get::<_, u32>(6)?),
-                bed,
-                items,
-            });
-        }
-        records.push(Prior {
-            id: format!("layout-{layout}"),
-            plan: r.get::<_, i64>(1)?.to_string(),
-            plates,
-        });
-    }
-    ensure(
-        records
-            .last()
-            .is_some_and(|l| l.id == format!("layout-{head}")),
-        "Missing plate revision.",
-    )?;
-    Ok(records)
 }

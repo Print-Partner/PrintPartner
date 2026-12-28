@@ -1064,3 +1064,40 @@ fn brief_decisions_track_matching_parts_and_never_become_kit_progress() {
     let b = &state.builds["another"];
     assert!(b.working().unwrap().requirements.is_empty() && b.checklist.is_empty());
 }
+
+#[test]
+fn refuse_a_newer_crashed_writer_without_recovering_its_original_sidecars() {
+    use std::fs;
+    let dir = tempfile::tempdir().unwrap();
+    let db = rusqlite::Connection::open(dir.path().join("next.sqlite3")).unwrap();
+    db.execute_batch(
+        "PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0; PRAGMA user_version=999;",
+    )
+    .unwrap();
+    let copied = tempfile::tempdir().unwrap();
+    let files = ["next.sqlite3", "next.sqlite3-wal"];
+    for name in files {
+        fs::copy(dir.path().join(name), copied.path().join(name)).unwrap();
+    }
+    assert!(matches!(Store::open(copied.path()), Err(Error::Schema)));
+    assert!(!copied.path().join("next.sqlite3-shm").exists());
+    for name in files {
+        assert_eq!(
+            fs::read(dir.path().join(name)).unwrap(),
+            fs::read(copied.path().join(name)).unwrap()
+        );
+    }
+}
+#[test]
+fn mesh_ignores_collapsed_facets_only_when_printable_geometry_remains() {
+    let facet = "facet normal 0 0 1\nouter loop\nvertex 0 0 0\nvertex 4 0 0\nvertex 8 0 0\nendloop\nendfacet\n";
+    let empty = format!("solid test\n{facet}endsolid test\n");
+    assert!(printpartner_next::files::Mesh::stl(empty.as_bytes()).is_err());
+    let raw = format!(
+        "solid test\n{facet}{}endsolid test\n",
+        facet.replace("8 0 0", "0 4 1")
+    );
+    let parsed = printpartner_next::files::Mesh::stl(raw.as_bytes()).unwrap();
+    assert_eq!(parsed.dimensions(), [4., 4., 1.]);
+    assert_eq!(parsed.triangles.len(), 1);
+}

@@ -25,7 +25,9 @@ document.querySelector('form').onsubmit=async e=>{
  try{
  const r=await fetch('/choose',{method:'POST',headers:{'content-type':'application/json','x-print-partner':'1'},body:JSON.stringify(address)})
  if(!r.ok)throw Error(r.status===400?'Use one HTTPS or loopback origin without a path or credentials.':r.status===500?'The address could not be saved.':'Nothing answered at '+address+'. Check the host and try again.')
- location.replace(await r.json())
+ const target=await r.json()
+ if(target)location.replace(target)
+ else message.textContent='Opening the selected workshop…'
  }catch(err){message.textContent=err.message;button.disabled=false}
 }
 </script></html>

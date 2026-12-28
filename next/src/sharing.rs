@@ -29,8 +29,10 @@ use tokio_rustls::{TlsAcceptor, rustls::ServerConfig};
 pub struct Desktop {
     listener: Mutex<Option<Active>>,
     tls: Option<TlsAcceptor>,
+    local_trust: Vec<reqwest::Certificate>,
     pub window: tokio::sync::watch::Sender<String>,
     pub root: std::path::PathBuf,
+    pub launch_args: Vec<std::path::PathBuf>,
     pub background: std::sync::atomic::AtomicBool,
     pub tray: std::sync::atomic::AtomicBool,
 }
@@ -74,9 +76,13 @@ fn pem(path: &Path) -> Result<Vec<u8>> {
 }
 impl Desktop {
     pub fn new(tls: Option<(&Path, &Path)>) -> Result<Self> {
+        let mut local_trust = Vec::new();
         let tls = if let Some((cert, key)) = tls {
             let chain = rustls_pemfile::certs(&mut pem(cert)?.as_slice())
                 .collect::<std::io::Result<Vec<_>>>()?;
+            for item in &chain {
+                local_trust.push(reqwest::Certificate::from_der(item.as_ref())?);
+            }
             let key = rustls_pemfile::private_key(&mut pem(key)?.as_slice())?
                 .ok_or_else(|| Error::Invalid("Missing TLS private key.".into()))?;
             let server = ServerConfig::builder_with_provider(
@@ -94,13 +100,23 @@ impl Desktop {
             None
         };
         Ok(Self {
+            local_trust,
             tls,
             root: Default::default(),
+            launch_args: vec![],
             background: Default::default(),
             listener: Mutex::new(None),
             tray: Default::default(),
             window: tokio::sync::watch::channel(String::new()).0,
         })
+    }
+    fn self_check_client(&self) -> Result<reqwest::Client> {
+        Ok(reqwest::Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(std::time::Duration::from_secs(5))
+            .tls_certs_merge(self.local_trust.clone())
+            .build()?)
     }
     async fn set(&self, host: &Host, config: Choice) -> Result<()> {
         let mut guard = self.listener.lock().await;
@@ -113,6 +129,11 @@ impl Desktop {
                 active.close().await
             }
             return saved.map_err(|_|Error::Conflict("Sharing stopped. Its saved choice could not be changed. It may resume after restart.".into()));
+        }
+        if guard.as_ref().is_some_and(|a| a.task.is_finished())
+            && let Some(old) = guard.take()
+        {
+            old.close().await;
         }
         if let Some(active) = guard.as_ref() {
             return ensure(
@@ -253,7 +274,22 @@ async fn listen(
     } else {
         None
     };
-    let origin = format!("{}://{addr}", if tls.is_some() { "https" } else { "http" });
+    let scheme = if tls.is_some() { "https" } else { "http" };
+    let origin = reqwest::Url::parse(&format!("{scheme}://{addr}"))
+        .map_err(|_| Error::Interrupted)?
+        .origin()
+        .ascii_serialization();
+    if config.advertise {
+        host.alias = Some(
+            reqwest::Url::parse(&format!(
+                "{scheme}://printpartner-next.local:{}",
+                addr.port()
+            ))
+            .map_err(|_| Error::Interrupted)?
+            .origin()
+            .ascii_serialization(),
+        );
+    }
     host.origin = origin.clone();
     host.desktop = None;
     host.native = None;
@@ -267,7 +303,7 @@ async fn listen(
                 _=&mut shutdown=>break,
                 Some(_)=connections.join_next(),if !connections.is_empty()=>{},
                 accepted=socket.accept()=>{
-                    let Ok((stream,peer))=accepted else{break};
+                    let Ok((stream,peer))=accepted else{tokio::time::sleep(std::time::Duration::from_millis(200)).await;continue};
                     if !permitted(peer.ip(),ip)||connections.len()>=64 {continue}
                     let app=app.clone();let tls=tls.clone();
                     connections.spawn(async move{
@@ -315,7 +351,8 @@ pub async fn check(App(host): App<Host>, h: HeaderMap) -> Result<Json<Value>> {
         .address()
         .await
         .ok_or_else(|| Error::Conflict("Sharing is off.".into()))?;
-    let result = crate::sources::client(5)?
+    let result = ctrl
+        .self_check_client()?
         .get(format!("{origin}/health"))
         .send()
         .await?;
@@ -430,7 +467,7 @@ mod tests {
                 ..Default::default()
             },
             Ipv4Addr::LOCALHOST,
-            d.tls,
+            d.tls.clone(),
         )
         .await
         .unwrap();
@@ -443,12 +480,7 @@ mod tests {
                 .await
                 .is_err()
         );
-        let ca = reqwest::Certificate::from_pem(issued.cert.pem().as_bytes()).unwrap();
-        let c = reqwest::Client::builder()
-            .no_proxy()
-            .tls_certs_only([ca])
-            .build()
-            .unwrap();
+        let c = d.self_check_client().unwrap();
         assert_eq!(
             c.get(url).send().await.unwrap().text().await.unwrap(),
             "Print Partner ready"

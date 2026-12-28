@@ -11,6 +11,39 @@ pub type Blobs = Map<Vec<u8>>;
 pub fn hash(bytes: &[u8]) -> String {
     hex::encode(Sha256::digest(bytes))
 }
+// Reading a live WAL via SQLite can create or repair shared memory even when
+// the connection is read-only. Recover sidecars on a disposable copy first.
+fn check_version(dir: &Path, path: &Path) -> Result<()> {
+    use std::{fs, io::Read};
+    let sidecars = ["next.sqlite3-wal", "next.sqlite3-journal"];
+    let mut active = Vec::new();
+    for name in sidecars {
+        let p = dir.join(name);
+        if p.try_exists()? && p.metadata()?.len() > 0 {
+            active.push((p, name));
+        }
+    }
+    let version = if !active.is_empty() {
+        let tmp = tempfile::tempdir_in(dir)?;
+        let db = tmp.path().join("next.sqlite3");
+        fs::copy(path, &db)?;
+        for (source, name) in active {
+            fs::copy(source, tmp.path().join(name))?;
+        }
+        Connection::open(db)?.query_row("PRAGMA user_version", [], |r| r.get::<_, u32>(0))?
+    } else if path.try_exists()? && path.metadata()?.len() > 0 {
+        let mut header = [0; 64];
+        fs::File::open(path)?.read_exact(&mut header)?;
+        u32::from_be_bytes([header[60], header[61], header[62], header[63]])
+    } else {
+        return Ok(());
+    };
+    if version > crate::release::SCHEMA {
+        return Err(Error::Schema);
+    }
+    Ok(())
+}
+
 pub struct Store {
     pub(crate) db: Connection,
     pub(crate) state: Arc<State>,
@@ -18,10 +51,17 @@ pub struct Store {
     _lock: std::fs::File,
 }
 impl Store {
+    pub fn window_port(&self) -> Result<Option<u16>> {
+        Ok(self.private("window_port")?.and_then(|v| v.parse().ok()))
+    }
+    pub fn remember_window_port(&self, port: u16) -> Result<()> {
+        self.set_private("window_port", &port.to_string())
+    }
     pub fn open(dir: &Path) -> Result<Self> {
         ensure(
             !dir.join("print-partner.db").try_exists()?
-                && !dir.join(".desktop-lease").try_exists()?,
+                && !dir.join(".desktop-lease").try_exists()?
+                && !dir.join(".pp-rust-owned.json").try_exists()?,
             "Choose a separate directory. Use Import for an earlier workshop.",
         )?;
         std::fs::create_dir_all(dir)?;
@@ -34,11 +74,17 @@ impl Store {
         lock.try_lock().map_err(|_| {
             Error::Conflict("Another Print Partner process is using this directory.".into())
         })?;
-        let db = Connection::open(dir.join("next.sqlite3"))?;
+        let path = dir.join("next.sqlite3");
+        check_version(dir, &path)?;
+        let db = Connection::open(path)?;
         let version: u32 = db.query_row("pragma user_version", [], |r| r.get(0))?;
-        if version > 2 {
+        if version > crate::release::SCHEMA {
             return Err(Error::Schema);
         }
+        ensure(
+            db.query_row("PRAGMA quick_check(1)", [], |row| row.get::<_, String>(0))? == "ok",
+            "The database failed its integrity check. Use a separate backup.",
+        )?;
         db.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON;
         BEGIN IMMEDIATE;
         CREATE TABLE IF NOT EXISTS journal(version INTEGER PRIMARY KEY,id TEXT UNIQUE NOT NULL,event BLOB NOT NULL,digest TEXT NOT NULL,receipt TEXT NOT NULL) STRICT;
@@ -47,9 +93,7 @@ impl Store {
         CREATE TABLE IF NOT EXISTS preview(id TEXT PRIMARY KEY,stl BLOB NOT NULL,glb BLOB NOT NULL) STRICT;
         CREATE TABLE IF NOT EXISTS outbox(id TEXT PRIMARY KEY,service TEXT NOT NULL,account TEXT NOT NULL,burst TEXT NOT NULL,details TEXT NOT NULL,status TEXT NOT NULL,at INTEGER NOT NULL) STRICT;
         CREATE INDEX IF NOT EXISTS outbox_pending ON outbox(status,at);
-        UPDATE outbox SET status='unknown' WHERE status='sending';
-
-        COMMIT;")?;
+        UPDATE outbox SET status='unknown' WHERE status='sending';")?;
         db.execute(
             "INSERT OR IGNORE INTO private VALUES('library',?)",
             [uuid::Uuid::new_v4().to_string()],
@@ -76,7 +120,7 @@ impl Store {
                 )?;
             }
         }
-        let missing: Vec<_> = state
+        let missing: std::collections::BTreeSet<_> = state
             .sources
             .values()
             .flat_map(|s| &s.versions)
@@ -104,9 +148,10 @@ impl Store {
             )?
         }
         drop(find);
-        if version < 2 {
-            db.pragma_update(None, "user_version", 2)?;
+        if version < crate::release::SCHEMA {
+            db.pragma_update(None, "user_version", crate::release::SCHEMA)?;
         }
+        db.execute_batch("COMMIT;")?;
         Ok(Self {
             db,
             state: Arc::new(state),
@@ -158,6 +203,17 @@ impl Store {
             )?;
             return Ok(serde_json::from_str(&receipt)?);
         }
+        // Admission rules can tighten without invalidating older journal receipts.
+        if let crate::command::Command::Farm {
+            action: crate::farm::Action::Requeue { job, .. },
+        } = &e.input.command
+        {
+            let j = self.state.job(job)?;
+            ensure(
+                self.state.valid_units(&j.build, &j.units)? == j.plan,
+                "This plan changed. Stage a new file.",
+            )?;
+        }
         let mut next = (*self.state).clone();
         next.apply(&e)?;
         {
@@ -175,10 +231,11 @@ impl Store {
                 } else {
                     ensure(
                         tx.query_row("SELECT body FROM assets WHERE hash=?", [&a.hash], |row| {
-                            row.get::<_, i64>(0)
+                            let bytes = row.get_ref(0)?.as_blob()?;
+                            Ok(bytes.len() as u64 == a.bytes && hash(bytes) == a.hash)
                         })
                         .optional()?
-                            == Some(i64::try_from(a.bytes).map_err(|_| Error::Interrupted)?),
+                            == Some(true),
                         "A source file is missing.",
                     )?;
                 }

@@ -25,6 +25,7 @@ pub struct Host {
     db: Arc<Mutex<Store>>,
     changes: watch::Sender<u64>,
     pub origin: String,
+    pub(crate) alias: Option<String>,
     pub(crate) instance: uuid::Uuid,
     pub desktop: Option<Arc<crate::sharing::Desktop>>,
     pub folders: crate::folders::Folders,
@@ -41,6 +42,7 @@ impl Host {
             db: Arc::new(Mutex::new(db)),
             changes,
             origin,
+            alias: None,
             cad: None,
             desktop: None,
             folders: Default::default(),
@@ -137,6 +139,10 @@ pub fn router(host: Host) -> Router {
             "/api/legacy/{action}",
             post(crate::legacy::import).layer(DefaultBodyLimit::max(1024 * 1024 * 1024)),
         )
+        .route(
+            "/health/version",
+            get(|| async { Json(crate::release::identity()) }),
+        )
         .route("/health", get(|| async { "Print Partner ready" }))
         .route("/api/login", post(login))
         .route("/api/session", get(session))
@@ -148,7 +154,7 @@ pub fn router(host: Host) -> Router {
             "/api/desktop",
             get(crate::launcher::info).post(crate::launcher::update),
         )
-        .route("/api/window", get(window_events))
+        .route("/api/window", get(window_events).post(window_reply))
         .route("/api/browser", post(crate::launcher::open))
         .route("/api/redeem", post(redeem))
         .route("/api/sharing/check", post(crate::sharing::check))
@@ -268,14 +274,16 @@ fn script(data: &'static str) -> impl IntoResponse {
 }
 async fn boundary(App(host): App<Host>, req: HttpRequest, next: Next) -> Result<Response> {
     let h = req.headers();
-    let expected = host
-        .origin
-        .split_once("://")
-        .map(|(_, n)| n)
+    let authority = h
+        .get("host")
+        .and_then(|v| v.to_str().ok())
+        .ok_or(Error::Forbidden)?;
+    let expected = std::iter::once(host.origin.as_str())
+        .chain(host.alias.as_deref())
+        .find(|v| v.split_once("://").is_some_and(|(_, a)| a == authority))
         .ok_or(Error::Forbidden)?;
     let entry = req.method() == "GET" && req.uri().path() == "/";
-    if h.get("host").and_then(|v| v.to_str().ok()) != Some(expected)
-        || !entry && h.get("origin").is_some_and(|v| v != host.origin.as_str())
+    if !entry && h.get("origin").is_some_and(|v| v != expected)
         || !entry && h.get("sec-fetch-site").is_some_and(|v| v == "cross-site")
     {
         return Err(Error::Forbidden);
@@ -306,9 +314,10 @@ fn session_cookie(secret: &str, https: bool) -> String {
 }
 async fn login(App(host): App<Host>, Json(input): Json<SignIn>) -> Result<Response> {
     let tls = host.origin.starts_with("https:");
-    let secret = tokio::task::spawn_blocking(move || host.store()?.login(input))
-        .await
-        .map_err(|_| Error::Interrupted)??;
+    let secret =
+        tokio::task::spawn_blocking(move || host.store()?.login(input, host.desktop.is_some()))
+            .await
+            .map_err(|_| Error::Interrupted)??;
     Ok((
         [(header::SET_COOKIE, session_cookie(&secret, tls))],
         Json(json!({"ok":true})),
@@ -322,6 +331,23 @@ async fn redeem(App(host): App<Host>, Json(ticket): Json<String>) -> Result<Resp
         Json(json!({"ok":true})),
     )
         .into_response())
+}
+async fn window_reply(
+    App(host): App<Host>,
+    h: HeaderMap,
+    Json((ticket, ready)): Json<(String, bool)>,
+) -> Result<Json<bool>> {
+    host.owner(&h)?;
+    let d = host.desktop.as_ref().ok_or(Error::Forbidden)?;
+    let accepted = d.window.send_if_modified(|current| {
+        if current != &ticket || !ticket.starts_with("close-") {
+            return false;
+        }
+        *current = if ready { "approved" } else { "blocked" }.into();
+        true
+    });
+    ensure(accepted, "The window request expired. Try again.")?;
+    Ok(Json(ready))
 }
 async fn window_events(App(host): App<Host>, h: HeaderMap) -> Result<Response> {
     host.owner(&h)?;
@@ -703,8 +729,17 @@ async fn restore(
     body: Bytes,
 ) -> Result<Json<crate::backup::Overview>> {
     host.owner(&h)?;
+    let _permit = host
+        .rendering
+        .clone()
+        .try_acquire_owned()
+        .map_err(|_| Error::Conflict("Another file operation is running.".into()))?;
     tokio::task::spawn_blocking(move || {
-        let result = host.store()?.restore(&body, &digest)?;
+        let mut store = host.store()?;
+        if store.device(&h)?.access != crate::auth::Access::Owner {
+            return Err(Error::Forbidden);
+        }
+        let result = store.restore(&body, &digest)?;
         host.signal(result.events);
         Ok(Json(result))
     })

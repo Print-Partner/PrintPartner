@@ -38,18 +38,24 @@ fn startup_path() -> Result<PathBuf> {
         home("APPDATA")?.join("Microsoft/Windows/Start Menu/Programs/Startup/PrintPartnerNext.cmd")
     );
 }
-fn startup_data(exe: &Path, dir: &Path) -> Result<String> {
+fn startup_data(exe: &Path, dir: &Path, extra: &[std::path::PathBuf]) -> Result<String> {
     let safe = |path: &Path| {
         path.to_str().filter(|s|!s.contains(['\r','\n','"','`','$','%','!'])).map(str::to_owned).ok_or_else(||Error::Invalid("Move the application and workshop to plain paths before enabling launch at login.".into()))
     };
     let (binary, data) = (safe(exe)?, safe(dir)?);
+    let config = extra.iter().map(|p| safe(p)).collect::<Result<Vec<_>>>()?;
+    #[cfg(not(target_os = "macos"))]
+    let args = config
+        .iter()
+        .map(|s| format!(" \"{s}\""))
+        .collect::<String>();
     #[cfg(target_os = "linux")]
     return Ok(format!(
-        "[Desktop Entry]\nType=Application\nName=Print Partner Next\nExec=\"{binary}\" --desktop --data \"{data}\"\nTerminal=false\n"
+        "[Desktop Entry]\nType=Application\nName=Print Partner Next\nExec=\"{binary}\" --desktop --login-launch --data \"{data}\"{args}\nTerminal=false\n"
     ));
     #[cfg(windows)]
     return Ok(format!(
-        "@rem com.poitee.printpartner.next\r\n@start \"\" \"{binary}\" --desktop --data \"{data}\"\r\n"
+        "@rem com.poitee.printpartner.next\r\n@start \"\" \"{binary}\" --desktop --login-launch --data \"{data}\"{args}\r\n"
     ));
     #[cfg(target_os = "macos")]
     {
@@ -58,18 +64,31 @@ fn startup_data(exe: &Path, dir: &Path) -> Result<String> {
                 .replace('<', "&lt;")
                 .replace('>', "&gt;")
         };
+        let args = config
+            .into_iter()
+            .map(|s| format!("<string>{}</string>", esc(s)))
+            .collect::<String>();
         Ok(format!(
-            "<plist version=\"1.0\"><dict><key>Label</key><string>com.poitee.printpartner.next</string><key>ProgramArguments</key><array><string>{}</string><string>--desktop</string><string>--data</string><string>{}</string></array><key>RunAtLoad</key><true/></dict></plist>",
+            "<plist version=\"1.0\"><dict><key>Label</key><string>com.poitee.printpartner.next</string><key>ProgramArguments</key><array><string>{}</string><string>--desktop</string><string>--login-launch</string><string>--data</string><string>{}</string>{args}</array><key>RunAtLoad</key><true/></dict></plist>",
             esc(binary),
             esc(data)
         ))
     }
 }
-fn registration(path: &Path, dir: &Path, enabled: bool) -> Result<()> {
-    let content = startup_data(&std::env::current_exe()?, dir)?;
+fn registration(
+    path: &Path,
+    dir: &Path,
+    extra: &[std::path::PathBuf],
+    enabled: bool,
+) -> Result<()> {
+    let content = startup_data(&std::env::current_exe()?, dir, extra)?;
     if path.try_exists()? {
+        let same = fs::read_to_string(path)? == content;
+        if !enabled && !same {
+            return Ok(());
+        }
         ensure(
-            fs::read_to_string(path)? == content,
+            same,
             "A different installation owns this login entry. Manage it in system settings.",
         )?;
         if !enabled {
@@ -95,8 +114,12 @@ pub struct Settings {
 }
 pub async fn info(App(host): App<Host>, h: HeaderMap) -> Result<Json<Value>> {
     let d = controls(&host, &h)?;
+    let file = startup_path()?;
+    let registered = file.try_exists()?
+        && fs::read_to_string(file)?
+            == startup_data(&std::env::current_exe()?, &d.root, &d.launch_args)?;
     Ok(Json(
-        json!({"login":startup_path()?.try_exists()?,"background":d.background.load(Ordering::Relaxed),"tray":d.tray.load(Ordering::Relaxed)}),
+        json!({"login":registered,"background":d.background.load(Ordering::Relaxed),"tray":d.tray.load(Ordering::Relaxed)}),
     ))
 }
 pub async fn update(
@@ -109,7 +132,7 @@ pub async fn update(
         !s.background || d.tray.load(Ordering::Relaxed),
         "No system tray is connected.",
     )?;
-    registration(&startup_path()?, &d.root, s.login)?;
+    registration(&startup_path()?, &d.root, &d.launch_args, s.login)?;
     host.store()?.set_private(
         "desktop_background",
         if s.background { "on" } else { "off" },
@@ -206,9 +229,13 @@ mod tests {
         assert!(redeem(&host, &t).is_ok());
         assert!(redeem(&host, &t).is_err());
         let entry = dir.path().join("login");
-        registration(&entry, dir.path(), true).unwrap();
+        registration(&entry, dir.path(), &[], true).unwrap();
         assert!(fs::read_to_string(&entry).unwrap().contains("--desktop"));
-        registration(&entry, dir.path(), false).unwrap();
+        let other = dir.path().join("other");
+        registration(&entry, &other, &[], false).unwrap();
+        assert!(registration(&entry, &other, &[], true).is_err());
+        assert!(entry.exists());
+        registration(&entry, dir.path(), &[], false).unwrap();
         assert!(!entry.exists());
     }
 }

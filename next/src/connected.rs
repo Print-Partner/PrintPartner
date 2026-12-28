@@ -139,32 +139,69 @@ pub async fn launch(
     let expected = tcp.local_addr()?.to_string();
     let entry = Url::parse(&format!("http://{expected}"))?;
     let dir = root.to_path_buf();
+    let (send, mut choice) = tokio::sync::watch::channel::<Option<Url>>(None);
+    let from = addr.clone();
     let app = Router::new()
         .route("/", get(move || async move { Html(html) }))
         .route(
             "/choose",
-            post(move |h: HeaderMap, Json(value): Json<String>| async move {
-                if h.get("host").and_then(|v| v.to_str().ok()) != Some(&expected)
-                    || h.get("origin").and_then(|v| v.to_str().ok())
-                        != Some(&format!("http://{expected}"))
-                    || !h.contains_key("x-print-partner")
-                {
-                    return Err(StatusCode::FORBIDDEN);
+            post(move |h: HeaderMap, Json(value): Json<String>| {
+                let send = send.clone();
+                let from = from.clone();
+                let dir = dir.clone();
+                let expected = expected.clone();
+                async move {
+                    if h.get("host").and_then(|v| v.to_str().ok()) != Some(&expected)
+                        || h.get("origin").and_then(|v| v.to_str().ok())
+                            != Some(&format!("http://{expected}"))
+                        || !h.contains_key("x-print-partner")
+                    {
+                        return Err(StatusCode::FORBIDDEN);
+                    }
+                    let next = target(&value).ok_or(StatusCode::BAD_REQUEST)?;
+                    if !ready(&next).await {
+                        return Err(StatusCode::SERVICE_UNAVAILABLE);
+                    }
+                    let origin = next.origin().ascii_serialization();
+                    save(&dir, Some(&origin)).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+                    let same = from == origin;
+                    send.send(Some(next)).map_err(|_| StatusCode::GONE)?;
+                    Ok(Json(if same { Some(origin) } else { None }))
                 }
-                let next = target(&value).ok_or(StatusCode::BAD_REQUEST)?;
-                if !ready(&next).await {
-                    return Err(StatusCode::SERVICE_UNAVAILABLE);
-                }
-                let origin = next.origin().ascii_serialization();
-                save(&dir, Some(&origin)).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-                Ok(Json(origin))
             }),
         );
-    let mut window = browser(&folder, &entry, program)?;
-    axum::serve(tcp, app)
-        .with_graceful_shutdown(async move {
-            let _ = tokio::task::spawn_blocking(move || window.wait()).await;
-        })
-        .await?;
+    let mut window = browser(&folder, &entry, program.clone())?;
+    let (stop, wait) = tokio::sync::oneshot::channel();
+    let server = tokio::spawn(async move {
+        axum::serve(tcp, app)
+            .with_graceful_shutdown(async move {
+                let _ = wait.await;
+            })
+            .await
+    });
+    loop {
+        tokio::select! {
+            result=choice.changed()=>{result?;break;}
+            _=tokio::time::sleep(std::time::Duration::from_millis(150))=>{if window.try_wait()?.is_some(){break;}}
+            _=tokio::signal::ctrl_c()=>{window.kill()?;window.wait()?;break;}
+        }
+    }
+    let _ = stop.send(());
+    server.await??;
+    let Some(chosen) = choice.borrow().clone() else {
+        return Ok(true);
+    };
+    let destination = profile(root, &chosen);
+    if destination != folder {
+        if window.try_wait()?.is_none() {
+            window.kill()?;
+        }
+        window.wait()?;
+        fs::create_dir_all(&destination)?;
+        window = browser(&destination, &chosen, program)?;
+    }
+    if !window.wait()?.success() {
+        return Err("The connected window stopped unexpectedly.".into());
+    }
     Ok(true)
 }

@@ -87,8 +87,24 @@ impl Store {
         self.secrets.desktop = true;
         Ok(())
     }
+    fn connection_marker(&self, name: &str) -> Result<(String, Option<String>)> {
+        let digest = hash(name.as_bytes());
+        let kind = if self.secrets.desktop {
+            "desktop"
+        } else {
+            "file"
+        };
+        let key = format!("connection/{kind}/{digest}");
+        let mark = match self.private(&key)? {
+            Some(m) => Some(m),
+            None => self
+                .private(&format!("connection/{digest}"))?
+                .filter(|m| m.starts_with(&format!("{kind}/"))),
+        };
+        Ok((key, mark))
+    }
     pub(crate) fn local_secret(&self, name: &str) -> Result<Option<String>> {
-        let Some(marker) = self.private(&format!("connection/{}", hash(name.as_bytes())))? else {
+        let Some(marker) = self.connection_marker(name)?.1 else {
             return Ok(None);
         };
         let (kind, id) = marker.split_once('/').ok_or(Error::Interrupted)?;
@@ -136,13 +152,13 @@ impl Store {
     }
     pub(crate) fn set_local_secret(&self, name: &str, value: &str) -> Result<()> {
         require(value.len() <= 1024 * 1024, "Connection details too long.")?;
-        let marker = format!("connection/{}", hash(name.as_bytes()));
+        let (marker, current) = self.connection_marker(name)?;
         let kind = if self.secrets.desktop {
             "desktop"
         } else {
             "file"
         };
-        let id = match self.private(&marker)? {
+        let id = match current {
             Some(old) => {
                 let id = old.strip_prefix(&format!("{kind}/")).ok_or_else(|| {
                     Error::Conflict("Set this connection from the original host.".into())
@@ -197,6 +213,32 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn hosts_only_resolve_their_own_connections() {
+        let d = tempfile::tempdir().unwrap();
+        let mut s = Store::open(d.path()).unwrap();
+        s.set_local_secret("farm", "fixture").unwrap();
+        s.set_private(
+            &format!("connection/{}", hash(b"other")),
+            &format!("desktop/{}", Uuid::new_v4()),
+        )
+        .unwrap();
+        assert_eq!(s.local_secret("other").unwrap(), None);
+        s.set_local_secret("other", "isolated").unwrap();
+        assert_eq!(
+            s.local_secret("other").unwrap().as_deref(),
+            Some("isolated")
+        );
+        s.desktop_secrets().unwrap();
+        assert!(s.local_secret("farm").unwrap().is_none());
+        assert!(
+            s.connection_marker("other")
+                .unwrap()
+                .1
+                .unwrap()
+                .starts_with("desktop/")
+        );
+    }
     #[test]
     fn connections_survive_restart_but_never_follow_a_restore() {
         let d = tempfile::tempdir().unwrap();

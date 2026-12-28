@@ -337,6 +337,7 @@ function clearSession() {
 }
 async function start() {
   if (browserTicket) {
+    sessionStorage.setItem('openedOutsideApp', 'yes')
     const token = browserTicket
     browserTicket = null
     try {
@@ -355,13 +356,26 @@ async function start() {
     login(result.setup)
     return
   }
-  if (local.desktop && owner()) {
+  await snapshot()
+  const [name, k, t] = location.hash.slice(1).split('/')
+  route(name || S.settings.home || 'builds', k, t, true)
+  if (local.desktop && owner() && !sessionStorage.getItem('openedOutsideApp')) {
     desktopEvents?.close()
     desktopEvents = new EventSource('/api/window')
     desktopEvents.onmessage = (e) => {
-      if (e.data === 'hide' || e.data === 'quit') {
-        if (!busy && !dialog.open && !local.edits) window.close()
-        else notice('Finish the current edit before closing.')
+      if (e.data.startsWith('close-')) {
+        const ready = !busy && !dialog.open && !local.edits
+        if (ready) document.body.inert = true
+        else fail(Error('Finish the current edit before closing.'))
+        api('window', [e.data, ready]).catch((err) => {
+          document.body.inert = false
+          fail(err)
+        })
+        return
+      }
+      if (e.data === 'approved' || e.data === 'blocked') return
+      if (e.data === 'expired') {
+        document.body.inert = false
         return
       }
       window.focus()
@@ -371,9 +385,6 @@ async function start() {
       if (e.data === 'startup') actions.startup().catch(fail)
     }
   }
-  await snapshot()
-  const [name, k, t] = location.hash.slice(1).split('/')
-  route(name || S.settings.home || 'builds', k, t, true)
   connect()
 }
 function pendingUpdate() {

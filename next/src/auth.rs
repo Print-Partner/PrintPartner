@@ -151,9 +151,9 @@ impl Store {
         )?;
         Ok(code)
     }
-    fn begin_attempt(&self, current: i64) -> Result<()> {
+    fn begin_attempt(&self, current: i64, counter: &str) -> Result<()> {
         let (since, attempts): (i64, i64) = self
-            .private("attempts")?
+            .private(counter)?
             .and_then(|v| serde_json::from_str(&v).ok())
             .unwrap_or((current, 0));
         let (start, count) = if current - since >= 60 {
@@ -162,13 +162,13 @@ impl Store {
             (since, attempts)
         };
         ensure(count < 8, "Too many attempts. Wait one minute.")?;
-        self.set_private("attempts", &serde_json::to_string(&(start, count + 1))?)
+        self.set_private(counter, &serde_json::to_string(&(start, count + 1))?)
     }
     pub fn change_password(&mut self, h: &HeaderMap, change: PasswordChange) -> Result<()> {
         if self.device(h)?.access != Access::Owner {
             return Err(Error::Forbidden);
         }
-        self.begin_attempt(now())?;
+        self.begin_attempt(now(), "password_attempts")?;
         let digest = self.private("password")?.ok_or(Error::Unauthorized)?;
         verify_password(&change.current, &digest).map_err(|e| match e {
             Error::Unauthorized => Error::Invalid("Check your current password.".into()),
@@ -184,14 +184,19 @@ impl Store {
             "UPDATE private SET value=? WHERE key='password'",
             [new_digest],
         )?;
-        tx.execute("DELETE FROM private WHERE key LIKE 'session/%' OR key IN ('attempts','pending_pair','start','browser_open')", [])?;
+        tx.execute("DELETE FROM private WHERE key LIKE 'session/%' OR key IN ('attempts','desktop_attempts','password_attempts','pending_pair','start','browser_open')", [])?;
         tx.commit()?;
         Ok(())
     }
-    pub fn login(&self, input: SignIn) -> Result<String> {
+    pub fn login(&self, input: SignIn, desktop: bool) -> Result<String> {
         text(&input.name, 64, "a device name")?;
         let current = now();
-        self.begin_attempt(current)?;
+        let counter = if desktop {
+            "desktop_attempts"
+        } else {
+            "attempts"
+        };
+        self.begin_attempt(current, counter)?;
         let access = match self.private("password")? {
             None => {
                 let setup = input.setup.ok_or(Error::Unauthorized)?;
@@ -222,7 +227,7 @@ impl Store {
             }
         };
         self.db
-            .execute("DELETE FROM private WHERE key='attempts'", [])?;
+            .execute("DELETE FROM private WHERE key=?", [counter])?;
         self.issue(&input.name, access)
     }
     pub fn device(&self, headers: &HeaderMap) -> Result<Device> {

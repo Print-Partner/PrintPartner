@@ -78,7 +78,7 @@ pub async fn manage(
     controller: Arc<Desktop>,
     url: Url,
     program: Option<PathBuf>,
-    initial: std::process::Child,
+    initial: Option<std::process::Child>,
 ) {
     let root = &controller.root;
     let (tx, mut events) = mpsc::unbounded_channel::<&'static str>();
@@ -89,13 +89,21 @@ pub async fn manage(
         controller.tray.store(tray.is_ok(), Ordering::Relaxed);
         tray.ok()
     };
-    let mut child = Some(initial);
-    let mut hidden = false;
+    let mut child = initial;
+    if child.is_none() && !controller.tray.load(Ordering::Relaxed) {
+        match browser(root, &url, program.clone()) {
+            Ok(p) => child = Some(p),
+            Err(e) => {
+                eprintln!("Cannot open the desktop window. {e}");
+                return;
+            }
+        }
+    }
     let mut clock = tokio::time::interval(Duration::from_millis(400));
     let signal = root.join("activate-window");
     loop {
         let action = tokio::select! {
-            _=tokio::signal::ctrl_c()=>"quit",
+            _=tokio::signal::ctrl_c()=>"stop",
             Some(event)=events.recv()=>event,
             _=clock.tick()=>{
                 if let Some(process)=child.as_mut(){
@@ -104,7 +112,7 @@ pub async fn manage(
                         Ok(Some(exit))=>{
                             if !exit.success(){eprintln!("Desktop window stopped unexpectedly.")}
                             child=None;
-                            if !controller.tray.load(Ordering::Relaxed)||(!hidden&&!controller.background.load(Ordering::Relaxed)){break}
+                            if !controller.tray.load(Ordering::Relaxed)||!controller.background.load(Ordering::Relaxed){break}
                         }
                         Err(e)=>{eprintln!("Window unavailable. {e}");break}
                     }
@@ -112,8 +120,52 @@ pub async fn manage(
                 if signal.is_file()&&fs::remove_file(&signal).is_ok(){"show"}else{continue}
             }
         };
-        if action == "quit" {
-            controller.window.send_replace("quit".into());
+        if matches!(action, "quit" | "stop" | "hide") {
+            if child.is_some() && action != "stop" && controller.window.receiver_count() > 0 {
+                let mut answer = controller.window.subscribe();
+                controller
+                    .window
+                    .send_replace(format!("close-{}", uuid::Uuid::new_v4()));
+                let allowed = tokio::time::timeout(Duration::from_secs(3), async {
+                    answer
+                        .wait_for(|s| matches!(s.as_str(), "approved" | "blocked"))
+                        .await
+                        .is_ok_and(|v| v.as_str() == "approved")
+                })
+                .await
+                .unwrap_or(false);
+                if !allowed {
+                    controller.window.send_replace("expired".into());
+                    continue;
+                }
+            }
+            if let Some(mut process) = child.take() {
+                // Chromium does not let scripts close a navigated app window.
+                // Close only this instance after the editor has acknowledged.
+                #[cfg(target_os = "linux")]
+                if process.try_wait().is_ok_and(|v| v.is_none())
+                    && let Some(pid) = rustix::process::Pid::from_raw(process.id() as i32)
+                    && rustix::process::kill_process(pid, rustix::process::Signal::TERM).is_ok()
+                {
+                    for _ in 0..30 {
+                        if process.try_wait().ok().flatten().is_some() {
+                            break;
+                        }
+                        tokio::time::sleep(Duration::from_millis(70)).await;
+                    }
+                }
+                if process.try_wait().ok().flatten().is_none()
+                    && let Err(e) = process.kill()
+                {
+                    eprintln!("Could not close desktop window. {e}");
+                }
+                if let Err(e) = process.wait() {
+                    eprintln!("Could not reap desktop window. {e}");
+                }
+            }
+            if action == "hide" {
+                continue;
+            }
             break;
         }
         if action == "data" {
@@ -122,11 +174,7 @@ pub async fn manage(
             }
             continue;
         }
-        hidden = action == "hide";
         if child.is_none() {
-            if hidden {
-                continue;
-            }
             match browser(root, &url, program.clone()) {
                 Ok(p) => child = Some(p),
                 Err(e) => {

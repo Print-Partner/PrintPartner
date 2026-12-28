@@ -20,6 +20,9 @@ use std::{
     about = "Print Partner • local kit planning, production and assembly"
 )]
 struct Options {
+    /// Print package identity and supported workshop schemas, then exit
+    #[arg(long)]
+    identity: bool,
     /// Independent workshop directory, never the previous application's directory
     #[arg(long, env = "PP_NEXT_DATA")]
     data: Option<PathBuf>,
@@ -44,7 +47,7 @@ struct Options {
     #[arg(long,requires_all=["import_legacy","data"])]
     confirm_import: Option<String>,
     /// Optional absolute desktop slicer executable for opening a reviewed 3MF
-    #[arg(long)]
+    #[arg(long, requires = "desktop", conflicts_with = "share")]
     slicer: Option<PathBuf>,
     /// Enable isolated STEP mesh previews with this Open CASCADE prefix (Linux)
     #[arg(long, env = "PP_NEXT_CAD")]
@@ -55,6 +58,9 @@ struct Options {
     /// Launch a dedicated Chromium window alongside the local host
     #[arg(long)]
     desktop: bool,
+    /// Start in the tray if available and background monitoring was enabled
+    #[arg(long, requires="desktop",conflicts_with_all=["connect","choose"])]
+    login_launch: bool,
     #[arg(long,requires="desktop",conflicts_with_all=["share","public_origin","password_file","restore","slicer","cad"])]
     connect: Option<String>,
     /// Open the address chooser for a connected desktop
@@ -136,6 +142,10 @@ fn browser(dir: &Path, url: &Url, path: Option<PathBuf>) -> Done<std::process::C
     Err("Set --browser to your Chromium executable or run without --desktop.".into())
 }
 async fn run(opts: Options) -> Done<()> {
+    if opts.identity {
+        println!("{}", printpartner_next::release::identity());
+        return Ok(());
+    }
     let transfer = if let Some(ref source) = opts.import_legacy {
         let transfer = printpartner_next::legacy::Transfer::inspect_file(source)?;
         let Some(ref digest) = opts.confirm_import else {
@@ -204,13 +214,23 @@ async fn run(opts: Options) -> Done<()> {
     {
         return Ok(());
     }
-    let mut db = Store::open(&dir)?;
     if let Some(transfer) = transfer {
+        let stage = tempfile::tempdir_in(&dir)?;
+        let mut db = Store::open(stage.path())?;
         let report =
             transfer.commit(&mut db, opts.confirm_import.as_deref().unwrap_or_default())?;
+        drop(db);
+        let database = stage.path().join("next.sqlite3");
+        if stage.path().join("next.sqlite3-wal").try_exists()? {
+            return Err("Unable to checkpoint the imported workshop.".into());
+        }
+        fs::hard_link(database, dir.join("next.sqlite3"))?;
+        #[cfg(unix)]
+        fs::File::open(&dir)?.sync_all()?;
         println!("{}", serde_json::to_string_pretty(&report)?);
         return Ok(());
     }
+    let mut db = Store::open(&dir)?;
     if opts.desktop {
         db.desktop_secrets()?;
     }
@@ -230,7 +250,22 @@ async fn run(opts: Options) -> Done<()> {
     if !opts.listen.ip().is_loopback() && !(opts.share && opts.public_origin.is_some()) {
         return Err("A network bind requires --share and --public-origin.".into());
     }
-    let tcp = tokio::net::TcpListener::bind(opts.listen).await?;
+    let remember = opts.desktop && opts.listen.port() == 0 && opts.listen.ip().is_loopback();
+    let prior = if remember { db.window_port()? } else { None };
+    let tcp = if let Some(port) = prior {
+        match tokio::net::TcpListener::bind((opts.listen.ip(), port)).await {
+            Ok(tcp) => tcp,
+            Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => {
+                tokio::net::TcpListener::bind(opts.listen).await?
+            }
+            Err(e) => return Err(e.into()),
+        }
+    } else {
+        tokio::net::TcpListener::bind(opts.listen).await?
+    };
+    if remember {
+        db.remember_window_port(tcp.local_addr()?.port())?;
+    }
     let public = opts
         .public_origin
         .unwrap_or(format!("http://{}", tcp.local_addr()?));
@@ -250,7 +285,7 @@ async fn run(opts: Options) -> Done<()> {
     let setup = db.start_login(pwd.as_deref().map(str::trim_end))?;
     let link = page(&dir, &origin, setup.as_deref())?;
     let mut host = Host::new(db, origin.clone());
-    if let Some(prefix) = opts.cad {
+    if let Some(prefix) = &opts.cad {
         let root = prefix.canonicalize()?;
         if !root.join("bin/DRAWEXE").is_file()
             || !Path::new("/usr/bin/bwrap").is_file()
@@ -263,9 +298,9 @@ async fn run(opts: Options) -> Done<()> {
         }
         host.cad = Some(root)
     }
-    if let Some(path) = opts.slicer {
+    if let Some(path) = &opts.slicer {
         host.native = Some(std::sync::Arc::new(
-            printpartner_next::slicing::Native::open(&path, &dir)?,
+            printpartner_next::slicing::Native::open(path, &dir)?,
         ));
     }
     if opts.desktop {
@@ -275,6 +310,22 @@ async fn run(opts: Options) -> Done<()> {
         let tls = opts.lan_cert.as_deref().zip(opts.lan_key.as_deref());
         let mut settings = printpartner_next::sharing::Desktop::new(tls)?;
         settings.root = dir.clone();
+        for (flag, value) in [
+            ("--cad", &opts.cad),
+            ("--slicer", &opts.slicer),
+            ("--browser", &opts.browser),
+            ("--lan-cert", &opts.lan_cert),
+            ("--lan-key", &opts.lan_key),
+        ] {
+            if let Some(path) = value {
+                settings.launch_args.push(flag.into());
+                settings.launch_args.push(path.clone());
+            }
+        }
+        for value in &opts.watch {
+            settings.launch_args.push("--watch".into());
+            settings.launch_args.push(value.into());
+        }
         settings.background_preference(&host)?;
         let desktop = std::sync::Arc::new(settings);
         host.desktop = Some(desktop.clone());
@@ -292,7 +343,16 @@ async fn run(opts: Options) -> Done<()> {
     tokio::spawn(printpartner_next::devices::poll(host.clone()));
     let window = if let Some(desktop) = host.desktop.clone() {
         let url = Url::from_file_path(&link).map_err(|_| "Choose an absolute path.")?;
-        let child = browser(&dir, &url, opts.browser.clone())?;
+        let hidden = opts.login_launch
+            && setup.is_none()
+            && desktop
+                .background
+                .load(std::sync::atomic::Ordering::Relaxed);
+        let child = if hidden {
+            None
+        } else {
+            Some(browser(&dir, &url, opts.browser.clone())?)
+        };
         Some(tokio::spawn(window::manage(
             desktop,
             url,
@@ -307,25 +367,47 @@ async fn run(opts: Options) -> Done<()> {
         println!("First run. Open {} to set a password.", link.display())
     }
     let controls = host.desktop.clone();
-    axum::serve(tcp, router(host))
-        .with_graceful_shutdown(async move {
-            if let Some(task) = window {
-                if task.await.is_err() {
-                    eprintln!("The desktop window closed unexpectedly.")
-                }
-            } else {
-                let _ = tokio::signal::ctrl_c().await;
+    let (closed, done) = tokio::sync::oneshot::channel();
+    let service = axum::serve(tcp, router(host)).with_graceful_shutdown(async move {
+        if let Some(task) = window {
+            if task.await.is_err() {
+                eprintln!("The desktop window closed unexpectedly.")
             }
-            if let Some(desktop) = controls {
-                desktop.shutdown().await
-            }
-        })
-        .await?;
+        } else {
+            let _ = tokio::signal::ctrl_c().await;
+        }
+        if let Some(desktop) = controls {
+            desktop.shutdown().await
+        }
+        let _ = closed.send(());
+    });
+    // Event streams in other browsers can remain open indefinitely.
+    let serving = std::future::IntoFuture::into_future(service);
+    tokio::pin!(serving);
+    tokio::select! {
+        result=&mut serving=>result?,
+        _=done=>if let Ok(result)=tokio::time::timeout(std::time::Duration::from_secs(2),serving).await{result?;}
+    }
     Ok(())
 }
 #[tokio::main]
 async fn main() {
-    if let Err(e) = run(Options::parse()).await {
+    let opts = Options::parse();
+    #[cfg(target_os = "macos")]
+    let opts = if std::env::args_os().len() == 1
+        && std::env::current_exe()
+            .ok()
+            .and_then(|p| p.file_name().map(|s| s == "Print Partner"))
+            .unwrap_or(false)
+    {
+        Options {
+            desktop: true,
+            ..opts
+        }
+    } else {
+        opts
+    };
+    if let Err(e) = run(opts).await {
         eprintln!("Print Partner could not start. {e}");
         std::process::exit(
             if matches!(

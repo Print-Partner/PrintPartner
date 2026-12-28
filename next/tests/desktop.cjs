@@ -10,7 +10,7 @@ const delay = (ms) => new Promise((r) => setTimeout(r, ms))
 const binary =
   process.env.PP_BINARY || path.join(process.env.CARGO_TARGET_DIR || 'target', 'debug/printpartner-next')
 const base = fs.mkdtempSync(path.join(os.tmpdir(), 'pp-window-'))
-const data = path.join(base, 'desktop')
+let data = path.join(base, 'desktop')
 const wrapper = path.join(base, 'browser')
 const slicer = path.join(base, 'OrcaSlicer')
 const password = crypto.randomUUID()
@@ -27,8 +27,16 @@ fs.writeFileSync(
 fs.writeFileSync(slicer, '#!/bin/sh\n[ "$#" = 1 ] && [ -f "$1" ] && printf "accepted\\n" >>"$1.seen"\n', {
   mode: 0o700,
 })
+const external = path.join(base, 'external.html')
+if (process.env.PP_TEST_TRAY) {
+  fs.writeFileSync(path.join(base, 'gio'), '#!/bin/sh\n[ "$1" = open ] && cp -- "$2" "$PP_TEST_OPEN"\n', {
+    mode: 0o700,
+  })
+  process.env.PATH = base + path.delimiter + process.env.PATH
+  process.env.PP_TEST_OPEN = external
+}
 let child, browser
-async function launch(saved = false) {
+async function launch(saved = false, choose = false) {
   child = spawn(
     binary,
     [
@@ -37,7 +45,7 @@ async function launch(saved = false) {
       wrapper,
       '--data',
       data,
-      ...(remote ? (saved ? [] : ['--connect', remote]) : ['--slicer', slicer]),
+      ...(choose ? ['--choose'] : remote ? (saved ? [] : ['--connect', remote]) : ['--slicer', slicer]),
     ],
     {
       env: {
@@ -48,9 +56,15 @@ async function launch(saved = false) {
       stdio: ['ignore', 'ignore', 'inherit'],
     }
   )
-  const profile = remote
-    ? path.join(data, 'connected', require('node:crypto').createHash('sha256').update(remote).digest('hex'))
-    : data
+  return attached(choose)
+}
+async function attached(choose) {
+  browser = null
+  const profile = choose
+    ? path.join(data, 'connected/choose')
+    : remote
+      ? path.join(data, 'connected', require('node:crypto').createHash('sha256').update(remote).digest('hex'))
+      : data
   const debug = path.join(profile, 'window', 'DevToolsActivePort')
   for (let i = 0; i < 125; i++) {
     if (child.exitCode != null) throw Error('Desktop exited')
@@ -70,7 +84,7 @@ async function launch(saved = false) {
   for (let i = 0; i < 120; i++) {
     const p = ctx
       .pages()
-      .find((p) => p.url().startsWith(offline ? 'http://127.0.0.1:' : remote || 'http://127.0.0.1:'))
+      .find((p) => p.url().startsWith(choose || offline ? 'http://127.0.0.1:' : remote || 'http://127.0.0.1:'))
     if (p) {
       p.setDefaultTimeout(6000)
       return p
@@ -108,7 +122,22 @@ async function remoteHost() {
 }
 async function main() {
   if (ownRemote) await remoteHost()
-  let p = await launch()
+  let p = await launch(false, ownRemote)
+  if (ownRemote) {
+    const chooser = p.url()
+    await p.getByLabel('Workshop address').fill(remote)
+    await click(p, 'Connect')
+    p = await attached(false)
+    await assert.rejects(fetch(chooser))
+  }
+  if (!remote) {
+    await p.locator('[name=password]').waitFor()
+    child.kill('SIGINT')
+    for (let i = 0; i < 100 && child.exitCode == null; i++) await delay(60)
+    assert.equal(child.exitCode, 0)
+    assert.equal(browser.isConnected(), false)
+    p = await launch()
+  }
   if (remote) {
     assert.equal(fs.existsSync(path.join(data, 'next.sqlite3')), false)
     await p
@@ -164,11 +193,127 @@ async function main() {
     assert.equal(fs.readFileSync(path.join(staging, file + '.seen'), 'utf8'), 'accepted\n')
     assert.equal(fs.readFileSync(path.join(staging, file)).subarray(0, 2).toString(), 'PK')
   }
+  if (process.env.PP_TEST_TRAY) {
+    const tray = (label) =>
+      require('node:child_process').execFileSync('python3', [path.join(__dirname, 'tray.py'), '--click', label])
+    await click(p, 'Close')
+    tray('Open in browser')
+    for (let i = 0; i < 100 && !fs.existsSync(external); i++) await delay(50)
+    assert.ok(fs.existsSync(external))
+    const link = require('node:url').pathToFileURL(external).href
+    const normal = await chromium.launch({ executablePath: process.env.PP_CHROME || '/opt/google/chrome/chrome' })
+    try {
+      const first = await normal.newPage()
+      await first.goto(link)
+      await first.getByText('Kestrel CoreXY', { exact: true }).first().waitFor({ timeout: 5000 })
+      assert.equal(new URL(first.url()).hash.includes('open='), false)
+      const other = await normal.newPage()
+      await other.goto(link)
+      await other.getByRole('button', { name: 'Sign in', exact: true }).waitFor({ timeout: 5000 })
+      assert.equal((await other.request.get(new URL('/api/state', other.url()).href)).status(), 401)
+    } finally {
+      await normal.close()
+    }
+    const closed = once(browser, 'disconnected')
+    tray('Hide to tray')
+    await Promise.race([closed, delay(4400)])
+    assert.ok(!browser.isConnected(), 'app window did not hide')
+    assert.equal(child.exitCode, null)
+    tray('Launch options…')
+    p = await attached()
+    await p.getByLabel('Keep monitoring after closing the window').waitFor()
+    tray('Quit Print Partner')
+    await p.getByText('Finish the current edit before closing.').waitFor()
+    await p.getByLabel('Keep monitoring after closing the window').check()
+    await p.getByLabel('Launch this workshop at login').check()
+    await click(p, 'Save options')
+    await p.getByText('Launch options saved.').waitFor()
+    await delay(300)
+    tray('Quit Print Partner')
+    for (let i = 0; i < 100 && child.exitCode == null; i++) await delay(60)
+    assert.equal(child.exitCode, 0)
+    assert.equal(browser.isConnected(), false)
+    const login = path.join(base, 'config/autostart/com.poitee.printpartner.next.desktop')
+    const args = JSON.parse(
+      require('node:child_process').execFileSync('python3', [
+        '-c',
+        'import json,sys,shlex;print(json.dumps(shlex.split(next(s[5:] for s in open(sys.argv[1]) if s.startswith("Exec=")))))',
+        login,
+      ])
+    )
+    assert.ok(
+      args.includes('--login-launch') && args.includes(wrapper) && args.includes(slicer) && args.includes(data)
+    )
+    const previous = fs.readFileSync(process.env.PP_TEST_TRAY, 'utf8')
+    child = spawn(args.shift(), args, {
+      env: {
+        ...process.env,
+        XDG_CONFIG_HOME: path.join(base, 'config'),
+        PP_CHROME: process.env.PP_CHROME || '/opt/google/chrome/chrome',
+      },
+      stdio: ['ignore', 'pipe', 'inherit'],
+    })
+    await once(child.stdout, 'data')
+    for (let i = 0; i < 60 && fs.readFileSync(process.env.PP_TEST_TRAY, 'utf8') === previous; i++) await delay(50)
+    assert.notEqual(fs.readFileSync(process.env.PP_TEST_TRAY, 'utf8'), previous)
+    await delay(640)
+    assert.equal(fs.readFileSync('/proc/' + child.pid + '/task/' + child.pid + '/children', 'utf8').trim(), '')
+    tray('Show Print Partner')
+    p = await attached()
+    await click(p, 'Kestrel CoreXY')
+    await p.getByText('8 of 24 verified').waitFor()
+    tray('Quit Print Partner')
+    for (let i = 0; i < 100 && child.exitCode == null; i++) await delay(60)
+    assert.equal(child.exitCode, 0)
+    console.log(
+      'PASS private D-Bus tray registration, single-use browser sign-in, hide, Launch options, edit protection, quit, login entry, background start and reopen'
+    )
+    return
+  }
+  const firstOrigin = new URL(p.url()).origin
   await close()
   p = await launch(true)
+  assert.equal(new URL(p.url()).origin, firstOrigin)
   await click(p, 'Kestrel CoreXY')
   await p.getByText('8 of 24 verified').waitFor()
   await close()
+  if (!remote) {
+    data = path.join(base, 'import')
+    const scratch = path.join(base, 'fixture')
+    require('node:child_process').execFileSync('python3', [
+      path.join(process.env.PP_TEST_DIR || __dirname, 'legacy-fixture.py'),
+      scratch,
+    ])
+    p = await launch()
+    await p.locator('[name=password]').fill(password)
+    await click(p, 'Create workshop')
+    await click(p, 'Settings')
+    await click(p, 'Import previous workshop')
+    const choose = async (n) =>
+      p.locator('dialog input[type=file]').setInputFiles(path.join(scratch, n + '.tar.gz'))
+    await choose('missing')
+    await click(p, 'Inspect copy')
+    await p.getByText(/missing a promised file/).waitFor()
+    assert.equal(await p.getByRole('button', { name: 'Import into empty workshop' }).count(), 0)
+    await choose('good')
+    await click(p, 'Inspect copy')
+    await p.getByText('1 build · 1 accepted plan · 1 draft').waitFor()
+    await click(p, 'Import into empty workshop')
+    await p.getByText('Tool rail', { exact: true }).first().waitFor()
+    await close()
+    p = await launch()
+    await p.getByText('Tool rail', { exact: true }).first().waitFor()
+    const state = (await (await p.request.get(new URL('/api/state', p.url()).href)).json()).state
+    assert.deepEqual(
+      state.builds['42'].pieces.map((x) => x.mark),
+      ['fitted', 'open']
+    )
+    assert.equal(state.builds['42'].production.plates[0].items[0].angle, 90)
+    await close()
+    console.log(
+      'PASS packaged desktop refused the incomplete source and reopened an imported workshop with a rotated plate'
+    )
+  }
   if (ownRemote) {
     service.kill('SIGKILL')
     await once(service, 'exit')

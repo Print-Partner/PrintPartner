@@ -14,8 +14,8 @@ const password = require('node:crypto').randomUUID()
 const dir = process.env.PP_EVIDENCE
 const errors = []
 let service, url
-async function start(args = []) {
-  service = spawn(binary, ['--data', root, ...args], { stdio: ['ignore', 'pipe', 'inherit'] })
+async function start(args = [], program = binary) {
+  service = spawn(program, ['--data', root, ...args], { stdio: ['ignore', 'pipe', 'inherit'] })
   await Promise.race([
     once(service.stdout, 'data').then(([b]) => {
       url = b.toString().split('\n')[0].split(' ').at(-1)
@@ -60,7 +60,7 @@ async function open(context, first) {
   return p
 }
 const state = (p) => p.evaluate(async () => (await (await fetch('/api/state')).json()).state)
-async function run(test) {
+async function run(test, firstProgram = binary) {
   const browser = await chromium.launch({
     executablePath: process.env.PP_CHROME || '/opt/google/chrome/chrome',
     args: [
@@ -73,7 +73,7 @@ async function run(test) {
   })
   let page
   try {
-    await start()
+    await start([], firstProgram)
     const context = await browser.newContext({ viewport: { width: 1440, height: 960 } })
     page = await open(context, true)
     await test(page, {
@@ -87,6 +87,8 @@ async function run(test) {
         await page.reload()
         return page
       },
+      root,
+      stop,
       other: async () => open(await browser.newContext(), false),
       password,
     })

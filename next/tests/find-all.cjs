@@ -147,11 +147,19 @@ run(async (p, { restart }) => {
     assert.ok(await dialog.evaluate((d) => d.scrollWidth <= d.clientWidth))
     await field('nozzle').fill('0.6')
     const volume = dialog.getByLabel('Planning volume')
-    await volume.selectOption('single')
+    assert.deepEqual(await volume.locator('option').allTextContents(), [
+      'Dual nozzle',
+      'Single nozzle',
+      'Custom dimensions',
+    ])
+    await volume.selectOption({ label: 'Single nozzle' })
     assert.deepEqual(await size(), ['325', '320', '325', '0.6'])
+    await dialog.evaluate((d) => (d.scrollTop = d.scrollHeight))
+    await field('height').click({ trial: true })
+    await shot('h2d-single-narrow')
     await field('width').fill('310')
     assert.equal(await volume.inputValue(), 'custom')
-    await volume.selectOption('dual')
+    await volume.selectOption({ label: 'Dual nozzle' })
     assert.deepEqual(await size(), ['300', '320', '320', '0.6'])
     await p.setViewportSize({ width: 1440, height: 960 })
     await shot('h2d-review')

@@ -43,6 +43,23 @@ Check the machine running the workshop. A desktop connected to a remote workshop
 2. On the host, check inbound **UDP 1990 and 2021** for the printer subnet on its LAN interface. A successful socket bind does not prove that announcements reach it. Keep other interfaces and networks outside that allowance. Discovery requires no inbound TCP port or router port forwarding.
 3. Repeat **Find all printers** and wait for the Bambu group to finish. Compare the listed address with the printer. If broadcasts cannot reach the host, use **Enter name or address**. An address alone does not establish identity, status or readiness.
 
+### Bambu discovery in Docker on Linux
+
+Try the desktop launcher on the same host first. If it sees the printer and the [standard Docker setup](../README.md#docker-on-the-same-computer) does not, the container bridge may be keeping LAN announcements out. To keep network isolation, use **Enter name or address** in the container.
+
+For automatic discovery with a trusted local image, Docker Engine on Linux can use the host network. This gives the container access to the host's network interfaces. Keep the workshop web listener on loopback. Stop the previous container before opening the same workshop.
+
+1. In the [Docker command](../README.md#docker-on-the-same-computer), replace the entire `-p 127.0.0.1:8181:8080` line with these options. Set the DNS address to the private resolver that knows your printer names.
+
+   ```sh
+   --network host --entrypoint /printpartner-next \
+   -e PP_NEXT_LISTEN=127.0.0.1:8181 \
+   -e PP_NEXT_PRINTER_DNS=192.168.1.1 \
+   ```
+
+2. Keep `PP_NEXT_ORIGIN=http://127.0.0.1:8181` and the data mount. Use the initialization password file only on first launch. If you change the port, change it in both listen and origin settings. The image normally listens on all container interfaces, so always supply the loopback override with host networking.
+3. Open the local workshop and choose **Farm → Find all printers**. Look for **Bambu SSDP**. If the other groups report that local DNS is unavailable, check the resolver address. A container can see the systemd stub address without access to the host's upstream resolver file. Add any [optional printer names](#host-setup) on the container.
+
 ## What a status check reads
 
 The host accepts a numeric local HTTP or HTTPS address with no path, credentials, query or fragment. The editor validates it locally. A separate **Check address** request has a six-second limit. It follows no redirects, sends no stored key and makes no changes to the profile, queue or status history.

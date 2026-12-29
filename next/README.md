@@ -100,6 +100,8 @@ docker run --rm --read-only --cap-drop ALL --user "$(id -u):$(id -g)" \
 
 Open [the local workshop](http://127.0.0.1:8181). The host requires its configured Host and origin. Keep any remote deployment behind an owner-managed HTTPS proxy that preserves Host and streams events. For example, keep a loopback listener on the host, supply `--share --public-origin https://workshop.example` and configure the proxy separately. No remote access or proxy is set up by this project.
 
+If local DNS finds printers but Bambu LAN stays empty in the container, see [Bambu discovery in Docker on Linux](docs/discovery.md#bambu-discovery-in-docker-on-linux). The desktop launcher can also listen on the LAN directly.
+
 ## Optional tools
 
 - To [find printers on your network](docs/discovery.md), enable Farm in **Settings** and choose **Farm → Find all printers**. PrusaLink, Klipper with Moonraker, and Bambu LAN run together. Use **Find by name or address** for a single device. For a discovered H2D, choose the dual- or single-nozzle planning volume. Confirm the usable dimensions and nozzle diameter, then use **Save address only** to keep communication off. Existing printers have the same search under **Connection**.

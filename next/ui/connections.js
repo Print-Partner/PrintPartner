@@ -287,10 +287,7 @@ function printerEditor(id, setup) {
           )) +
       (volumes
         ? `<label class="field">Planning volume<select id="planningVolume">${opts(
-            volumes.map(({ id, label, width, depth, height }) => [
-              id,
-              `${label} · ${width} × ${depth} × ${height} mm`,
-            ]),
+            volumes.map(({ id, label }) => [id, label]),
             volumes[0].id
           )}<option value="custom" disabled>Custom dimensions</option></select></label>`
         : '') +

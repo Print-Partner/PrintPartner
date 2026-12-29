@@ -62,6 +62,10 @@ The [historical daily loop](https://github.com/Print-Partner/PrintPartner/blob/2
 
 ## What the evidence covers
 
+Next 0.3.5 keeps nozzle choices short on narrow screens. The [Farm test](../tests/find-all.cjs) selects each option by its visible label at 320 pixels, checks all three dimensions and preserves a manually entered nozzle diameter. The stored profile and schema are unchanged.
+
+The Linux desktop found the same five entries before and after restart. In separate tests of the 0.3.4 image, the Docker bridge returned four DNS names and missed the H2D. With host networking the H2D appeared, but local DNS was unavailable until we supplied the LAN resolver. [Docker setup for discovery](discovery.md#bambu-discovery-in-docker-on-linux) keeps the web listener on loopback.
+
 Next 0.3.4 on x86-64 Linux passed 47 Rust tests and 38 optimized browser and integration checks with no skips. The separate [isolated discovery test](../tests/find-all.cjs) saved a simulated H2D with an edited depth. After restart the profile retained its dimensions, communication stayed off and the queue was unchanged. Disposable upgrades from 0.1.0, 0.2.1 and 0.3.3 and replacement of a 0.3.3 container preserved workshop data. The database remains at schema 3.
 
 On the workshop LAN, the [combined search](discovery.md) found a physical Bambu Lab H2D from its UDP 2021 announcements, two PrusaLink names and two configured Moonraker names from local DNS. The owner could review both H2D planning volumes. Canceling left the disposable workshop unchanged. The live test sent no status request, sign-in or job to a printer.

@@ -46,7 +46,7 @@ Open **All production** to see work across the workshop. Filter by printer or ch
 
 **Export → Group by filename** sorts the chosen copies by Milo suffix or your own rules. Preview the folders, correct exceptions and save the rules for this build. Use **Settings → Slicer profiles** to sync local profiles or create a workshop process. From a plate, choose **Slice** to hand it to a desktop app or run the configured service. A finished service job can go straight to queue review.
 
-See the [production guide](docs/production.md) for setup, limits and examples. Version 0.3 upgrades the workshop to schema 3 on open. Back up the prior version and try the upgrade on a stopped copy. Earlier versions refuse the upgraded copy.
+See the [production guide](docs/production.md) for setup, limits and examples. Version 0.4 upgrades the workshop to schema 4 on open. Back up the prior version and try the upgrade on a stopped copy. Earlier versions refuse the upgraded copy.
 
 ## Bring in an earlier workshop
 
@@ -105,6 +105,7 @@ If local DNS finds printers but Bambu LAN stays empty in the container, see [Bam
 ## Optional tools
 
 - To [find printers on your network](docs/discovery.md), enable Farm in **Settings** and choose **Farm → Find all printers**. PrusaLink, Klipper with Moonraker, and Bambu LAN run together. Use **Find by name or address** for a single device. For a discovered H2D, choose the dual- or single-nozzle planning volume. Confirm the usable dimensions and nozzle diameter, then use **Save address only** to keep communication off. Existing printers have the same search under **Connection**.
+- [Daily work and Farm](docs/farm.md) explains next steps, room layouts, maintenance reminders, the activity report, printer alerts and private camera snapshots.
 - Use **Farm** for manual printer profiles first. Enable communication separately under **Settings**. Review the destination, mode and file before every send. Upload only is the default. **Upload and start print** can move a real machine. A timeout means the outcome is unknown. Check the printer and its history, then reconcile. Never resend to test a connection.
 - **Inventory and notifications** supports Spoolman consumption review and optional destinations. **Delivery log** records unknown outcomes. Home Assistant and Bambu LAN connections read status. The latter requires one public printer CA certificate in PEM format, a serial and an access code. The certificate must support verification at the printer IP.
 - **Issue assistant key** creates a bearer key for `/mcp`. An authenticated assistant can stage proposals. Inspect them under **Review proposals** and authorize only the intended change. A draft still needs plan acceptance. Give the key only to a client you trust to confirm changes. A browser session alone cannot call MCP.

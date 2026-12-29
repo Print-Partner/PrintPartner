@@ -1,7 +1,7 @@
 'use strict'
 const { run, button, click, shot, state, assert } = require('./browser.cjs')
 const fs = require('node:fs')
-run(async (p, { restart }) => {
+run(async (p, { root, stop, restart }) => {
   const input = (name) => p.locator('dialog [name=' + name + ']')
   const add = async (name) => {
     await click(p, 'Add printer')
@@ -133,9 +133,79 @@ run(async (p, { restart }) => {
     )
   }
   await narrow()
-  await shot(p, 'activity-report')
   await click(p, 'Back to farm')
+  await click(p, 'Edit =Test,"quoted"')
+  await input('name').fill('Saffron')
+  await click(p, 'Save printer')
+  await p.getByRole('heading', { name: 'Saffron' }).waitFor()
+  await click(p, 'Activity report')
+  await p.locator('[data-report]').first().waitFor()
+  // Load compacted history into this stopped disposable host. No live printer or time travel.
+  const restoredCycle = expected.reminders[id][task].cycle
+  const otherId = Object.keys(expected.positions).find((k) => k !== id)
+  await stop()
+  require('node:child_process').execFileSync('python3', [
+    '-c',
+    `
+import sys,json,sqlite3,time
+db=sqlite3.connect(sys.argv[1])
+def readings(k,start,hours,meters=None):
+    at=int(time.time())-start*3600
+    row=dict(sample=0,session='prior',condition='unknown',last_known=None,day=[],alerts=[])
+    for label,duration in hours:
+        end=at+duration*3600
+        row['day'].append(dict(start=at,end=end,state=label))
+        at=end
+    row['sample']=at
+    if meters is not None: row['meters']=meters
+    db.execute("INSERT INTO private VALUES(?,?)",("observations/"+k,json.dumps(row)))
+readings(sys.argv[2],23,[("busy",8),("available",2),("occupied",1),("available",4),("fault",1)],{sys.argv[4]:180005})
+readings(sys.argv[3],20,[("busy",5),("paused",1),("busy",7),("occupied",5)])
+db.commit()
+db.close()
+`,
+    require('node:path').join(root, 'next.sqlite3'),
+    id,
+    otherId,
+    restoredCycle,
+  ])
+  p = await restart()
+  await p.locator('[data-report]').first().waitFor()
+  const report = await (await p.request.get(new URL('/api/activity?range=day', p.url()).href)).json()
+  assert.deepEqual(report.devices[id], {
+    ready: false,
+    waiting: false,
+    seconds: {
+      printing: 28800,
+      ready: 21600,
+      occupied: 3600,
+      paused: 0,
+      fault: 3600,
+      unknown: 28800,
+      longest_ready: 14400,
+    },
+  })
+  assert.equal(report.devices[otherId].seconds.printing, 43200)
+  await click(p, 'Utilization')
+  assert.ok((await p.locator('[data-report] th').first().innerText()).startsWith('Indigo'))
+  const iris = p.locator('[data-report="' + id + '"]')
+  assert.deepEqual(await iris.locator('td').allTextContents(), [
+    '50%',
+    '8 h 0 min',
+    '6 h 0 min',
+    '4 h 0 min',
+    '8 h 0 min',
+    '66.7%',
+  ])
+  await shot(p, 'activity-report')
+  await p.setViewportSize({ width: 390, height: 880 })
+  await shot(p, 'activity-phone')
+  await p.setViewportSize({ width: 1280, height: 920 })
+  await click(p, 'Back to farm')
+  await p.getByText('Service overdue · 2', { exact: true }).waitFor()
   await service('Iris')
+  await p.getByText('Overdue', { exact: true }).waitFor()
+  await p.getByText(/50 h 0 min of 50 h/).waitFor()
   await click(p, 'Stop reminder')
   await click(p, 'Stop reminder')
   await p.getByText(/Stopped reminder/).waitFor()

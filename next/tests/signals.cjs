@@ -5,8 +5,20 @@ const http = require('node:http')
 run(async (p, { restart }) => {
   let reading = { state: 'standby' },
     job = 'ATTENTION'
-  const writes = []
+  const writes = [],
+    messages = []
   const server = http.createServer((req, res) => {
+    if (req.method === 'POST' && req.url === '/events') {
+      let payload = ''
+      req.on('data', (chunk) => {
+        payload += chunk
+      })
+      req.on('end', () => {
+        messages.push(JSON.parse(payload))
+        res.end('{}')
+      })
+      return
+    }
     if (req.method !== 'GET') writes.push(req.method)
     res.setHeader('content-type', 'application/json')
     if (req.url === '/api/v1/status')
@@ -90,6 +102,11 @@ run(async (p, { restart }) => {
     await update(profile)
     assert.equal((await report()).waiting, true)
     const prior = await state(p)
+    await api('services/webhook', {
+      enabled: true,
+      endpoint: 'http://127.0.0.1:' + server.address().port + '/events',
+      events: ['attention'],
+    })
     reading = { state: 'error', message: 'Filament runout at test fixture, private detail' }
     await sample()
     await sample()
@@ -103,6 +120,11 @@ run(async (p, { restart }) => {
     })
     assert.equal((await alerts(moon)).length, 1)
     assert.ok(!JSON.stringify(await api('farm')).includes('private detail'))
+    for (let i = 0; i < 75 && !messages.length; i++) await require('node:timers/promises').setTimeout(80)
+    assert.equal(messages.length, 1)
+    assert.deepEqual(Object.keys(messages[0]).sort(), ['at', 'event', 'version'])
+    assert.equal(messages[0].event, 'attention')
+    await api('services/webhook', { enabled: false })
     reading = null
     await sample()
     assert.deepEqual(await alerts(moon), [fault])
@@ -113,6 +135,25 @@ run(async (p, { restart }) => {
     const detail = await api('status/' + mini, {})
     assert.equal(detail.signals[0].kind, 'attention')
     assert.equal((await alerts(mini))[0].signal.source, 'PrusaLink')
+    await p.evaluate(() => {
+      window.alertsShown = []
+      window.Notification = class {
+        static permission = 'granted'
+        static async requestPermission() {
+          return this.permission
+        }
+        constructor(_, data) {
+          this.body = data.body
+          alertsShown.push(this)
+        }
+        close() {
+          this.closed = true
+        }
+      }
+    })
+    await click(p, 'Settings')
+    await click(p, 'Enable bed alerts')
+    await button(p, 'Disable bed alerts').waitFor()
     await click(p, 'Farm')
     await p.getByText(/Filament ran out/).waitFor()
     await p.getByText(/Check the printer · PrusaLink/).waitFor()
@@ -131,6 +172,17 @@ run(async (p, { restart }) => {
       (await alerts(mini)).map((a) => a.signal.kind),
       ['cleared', 'attention']
     )
+    await click(p, 'Builds')
+    await click(p, 'Farm')
+    await p.waitForFunction(() => alertsShown.length >= 2)
+    assert.deepEqual((await p.evaluate(() => alertsShown.map((n) => n.body))).sort(), [
+      'Mini · Cleared · Check the printer',
+      'Orchid · Cleared · Filament ran out',
+    ])
+    await p.evaluate(() => alertsShown[0].onclick())
+    await p.getByRole('heading', { name: 'Today', exact: true }).waitFor()
+    assert.equal(messages.length, 1)
+    assert.equal((await api('services')).history.filter((n) => n.service === 'webhook').length, 1)
     assert.deepEqual(await state(p), prior)
     assert.deepEqual(writes, [])
     console.log(

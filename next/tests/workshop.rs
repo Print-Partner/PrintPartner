@@ -950,6 +950,44 @@ fn layout_retires_on_material_or_orientation_change_even_when_credits_survive() 
 }
 
 #[test]
+fn daily_action_priority_follows_the_build_through_completion() {
+    use NextStep::*;
+    let (_dir, mut s) = start();
+    assert_eq!(Build::default().next_step(true), Review);
+    assert_eq!(s.read().builds["clips"].next_step(true), Choose(4));
+    batches(&mut s);
+    let mut b = (*s.read().builds["clips"]).clone();
+    b.add_tasks("last", &["Bag clips".into()]).unwrap();
+    b.pieces[0].mark = Mark::Verified;
+    assert_eq!(b.next_step(true), Check(3));
+    b.pieces[1].pending = true;
+    assert_eq!(b.next_step(true), Assign(1));
+    b.pieces[2].mark = Mark::Retry;
+    assert_eq!(b.next_step(true), Reprint(1));
+    b.revisions[0].plan.pending.push("Color".into());
+    b.revisions[0].plan.order.hold = true;
+    assert_eq!(b.next_step(false), Decisions(1));
+    assert_eq!(b.next_step(true), Hold);
+    b.draft = Some(b.revisions[0].plan.clone());
+    assert_eq!(b.next_step(true), Review);
+    b.archived = true;
+    assert_eq!(b.next_step(true), Archived);
+
+    let mut finished = (*s.read().builds["clips"]).clone();
+    finished.add_tasks("final", &["Bag clips".into()]).unwrap();
+    for unit in &mut finished.pieces {
+        unit.mark = Mark::Verified;
+    }
+    assert_eq!(finished.next_step(true), Fit(4));
+    for unit in &mut finished.pieces {
+        unit.mark = Mark::Fitted;
+    }
+    assert_eq!(finished.next_step(true), Checklist(1));
+    finished.checklist[0].done = true;
+    assert_eq!(finished.next_step(true), Complete);
+}
+
+#[test]
 fn queue_cannot_offer_the_same_remaining_grams_twice() {
     let (dir, mut s) = start();
     let mut plan = s.read().builds["clips"].accepted().unwrap().clone();

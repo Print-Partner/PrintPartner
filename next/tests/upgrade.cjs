@@ -14,6 +14,78 @@ run(async (p, { restart, stop, root }) => {
   await click(p, 'Arrange plates')
   await click(p, 'Arrange')
   await p.locator('.bed').first().waitFor()
+  const legacy =
+    execFileSync(previous, ['--version'], { encoding: 'utf8' }).trim() === 'printpartner-next 0.1.0'
+  const prior = legacy ? { schema: 1 } : JSON.parse(execFileSync(previous, ['--identity']))
+  const api = async (path, data) => {
+    const r = await p.request.fetch(new URL('/api/' + path, p.url()).href, {
+      method: data ? 'POST' : 'GET',
+      headers: { 'x-print-partner': '1' },
+      data,
+    })
+    assert.equal(r.status(), 200, path)
+    return r.json()
+  }
+  let watch
+  if (prior.version === '0.3.5') {
+    let printer = 'printing'
+    const server = require('node:http').createServer((req, res) => {
+      assert.equal(req.method, 'GET')
+      res.setHeader('content-type', 'application/json')
+      res.end(
+        JSON.stringify(
+          req.url === '/api/v1/spool'
+            ? [
+                {
+                  id: 9,
+                  filament: { name: 'Legacy', color_hex: 'ef5926', material: 'ABS' },
+                  remaining_weight: 91,
+                },
+              ]
+            : { result: { status: { print_stats: { state: printer } } } }
+        )
+      )
+    })
+    server.listen(0, '127.0.0.1')
+    await require('node:events').once(server, 'listening')
+    const endpoint = 'http://127.0.0.1:' + server.address().port
+    try {
+      const command = async (command) =>
+        api('command', { command, base: (await state(p)).version, request: crypto.randomUUID() })
+      await command({ op: 'settings', settings: { integrations: ['farm'] } })
+      const { id } = await command({
+        op: 'farm',
+        action: {
+          kind: 'printer',
+          printer: {
+            name: 'Ember',
+            driver: 'moonraker',
+            model: 'Mock',
+            nozzle: 0.4,
+            width: 250,
+            depth: 250,
+            height: 250,
+          },
+        },
+      })
+      await api('connect/' + id, { enabled: true, endpoint })
+      await api('status/' + id, {})
+      printer = 'standby'
+      await api('status/' + id, {})
+      await api('connect/' + id, { enabled: false })
+      const { alerts } = await api('watch/' + id)
+      assert.deepEqual(
+        alerts.map((a) => a.message),
+        ['Check the bed']
+      )
+      watch = { id, alerts }
+      await api('services/spoolman', { enabled: true, endpoint })
+      await api('spoolman', {})
+    } finally {
+      server.closeAllConnections()
+      server.close()
+    }
+  }
   const before = await state(p)
   assert.equal(Object.values(before.builds)[0].pieces.length, 24)
   await click(p, 'Settings')
@@ -28,6 +100,19 @@ run(async (p, { restart, stop, root }) => {
   assert.deepEqual(after.builds, before.builds)
   assert.deepEqual(after.history, before.history)
   assert.deepEqual(after.sources, before.sources)
+  if (watch) {
+    assert.deepEqual(after.stock, before.stock)
+    assert.deepEqual(
+      (await api('watch/' + watch.id)).alerts,
+      watch.alerts.map((a) => ({ ...a, signal: null }))
+    )
+    const monitor = (await api('farm')).devices[watch.id].watch
+    assert.deepEqual([monitor.signals, monitor.service, monitor.unread], [[], {}, 1])
+    assert.equal((await api('state')).stock_account, '')
+    await click(p, 'Stock')
+    await p.getByText('Last recorded · 91 g', { exact: true }).waitFor()
+    await click(p, 'Settings')
+  }
   const info = JSON.parse(execFileSync(next, ['--identity']))
   assert.deepEqual(await (await p.request.get(new URL('/health/version', p.url()).href)).json(), info)
   assert.equal(info.schema, 4)
@@ -40,9 +125,6 @@ run(async (p, { restart, stop, root }) => {
   })
   assert.equal(restore.status, 0)
   await stop()
-  const legacy =
-    execFileSync(previous, ['--version'], { encoding: 'utf8' }).trim() === 'printpartner-next 0.1.0'
-  const prior = legacy ? { schema: 1 } : JSON.parse(execFileSync(previous, ['--identity']))
   const digest = (file) =>
     require('node:crypto').createHash('sha256').update(fs.readFileSync(file)).digest('hex')
   const snapshot = () =>
@@ -98,6 +180,7 @@ db.commit()`,
   console.log(
     'PASS previous binary to ' +
       info.version +
-      ' with plates, copy IDs, journal and sources intact, recovery, downgrade and same-size corruption refusals'
+      ' with plates, copy IDs, journal and sources intact, recovery, downgrade and same-size corruption refusals' +
+      (watch ? ', 0.3.5 alert and historical inventory' : '')
   )
 }, previous)

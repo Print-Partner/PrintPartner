@@ -76,6 +76,9 @@ impl Condition {
                 Self::Paused
             };
         }
+        if s["job_detail_unavailable"] == true {
+            return Self::Unknown;
+        }
         match s["state"]
             .as_str()
             .unwrap_or_default()
@@ -110,7 +113,7 @@ impl Condition {
     }
 }
 #[derive(Default, Serialize, Deserialize)]
-struct Watch {
+pub(crate) struct Watch {
     sample: i64,
     session: String,
     condition: Condition,
@@ -163,7 +166,7 @@ fn silent(period: Option<[u32; 2]>, hour: u32) -> bool {
     })
 }
 impl Watch {
-    fn load(db: &Store, k: &str) -> Result<Self> {
+    pub(crate) fn load(db: &Store, k: &str) -> Result<Self> {
         Ok(db
             .private(&format!("observations/{k}"))?
             .map(|s| serde_json::from_str(&s))
@@ -256,8 +259,17 @@ impl Watch {
     fn progress(&self, r: &crate::farm::Reminder, t: i64) -> Value {
         let seconds = self.meters.get(&r.cycle).copied().unwrap_or_default();
         let limit = i64::from(r.hours) * 3600;
-        let deadline = r.days.map(|d| r.since / 1000 + i64::from(d) * DAY);
-        json!({"seconds":seconds,"deadline":deadline,"due":seconds>=limit || deadline.is_some_and(|d|t>=d),"overdue":seconds>limit || deadline.is_some_and(|d|t>d)})
+        let date = |ms| {
+            chrono::DateTime::from_timestamp_millis(ms)
+                .map(|d| d.with_timezone(&chrono::Local).date_naive())
+        };
+        let deadline = r
+            .days
+            .and_then(|d| date(r.since)?.checked_add_days(chrono::Days::new(u64::from(d))));
+        let calendar = deadline.zip(date(t.saturating_mul(1000)));
+        json!({"seconds":seconds,"deadline":deadline.map(|d|d.to_string()),
+            "due":seconds>=limit || calendar.is_some_and(|(d,today)|today>=d),
+            "overdue":seconds>limit || calendar.is_some_and(|(d,today)|today>d)})
     }
     fn activity(&self, t: i64, period: Period) -> Activity {
         let duration = period.seconds();
@@ -303,36 +315,42 @@ impl Watch {
 pub fn activity(db: &Store, k: &str, t: i64, period: Period) -> Result<Activity> {
     Ok(Watch::load(db, k)?.activity(t, period))
 }
-pub fn observe(db: &Store, k: &str, status: &Value) -> Result<()> {
-    let mut w = Watch::load(db, k)?;
-    let quiet = silent(options(db, k)?.quiet, chrono::Local::now().hour());
-    let t = now();
-    let tx = db.db.unchecked_transaction()?;
-    crate::recognition::observe(db, k, status)?;
-    let from = w.sample;
-    let mut events = w.transitions(t, status, quiet)?;
-    if let Some(alert) = w.sample(
-        t,
-        status["instance"].as_str().unwrap_or_default(),
-        Condition::read(status),
-        quiet,
-    ) {
-        events.push(alert.id);
+impl Watch {
+    pub(crate) fn record(mut self, db: &Store, k: &str, status: &Value) -> Result<()> {
+        // An explicit connection reset ends tracking without claiming a recovery.
+        if status.is_null() {
+            self.active.clear();
+            self.last_known = None;
+        }
+        let quiet = silent(options(db, k)?.quiet, chrono::Local::now().hour());
+        let t = now();
+        let tx = db.db.unchecked_transaction()?;
+        crate::recognition::observe(db, k, status)?;
+        let from = self.sample;
+        let mut events = self.transitions(t, status, quiet)?;
+        if let Some(alert) = self.sample(
+            t,
+            status["instance"].as_str().unwrap_or_default(),
+            Condition::read(status),
+            quiet,
+        ) {
+            events.push(alert.id);
+        }
+        for id in events.into_iter().filter(|_| !quiet) {
+            crate::services::notify(
+                &tx,
+                "attention",
+                &id.to_string(),
+                db.read().version,
+                t * 1000,
+            )?;
+        }
+        self.count_usage(from, t, db.read().farm.reminders.get(k));
+        db.set_private(&format!("observations/{k}"), &serde_json::to_string(&self)?)?;
+        db.set_private(&format!("status/{k}"), &serde_json::to_string(status)?)?;
+        tx.commit()?;
+        Ok(())
     }
-    for id in events.into_iter().filter(|_| !quiet) {
-        crate::services::notify(
-            &tx,
-            "attention",
-            &id.to_string(),
-            db.read().version,
-            t * 1000,
-        )?;
-    }
-    w.count_usage(from, t, db.read().farm.reminders.get(k));
-    db.set_private(&format!("observations/{k}"), &serde_json::to_string(&w)?)?;
-    db.set_private(&format!("status/{k}"), &serde_json::to_string(status)?)?;
-    tx.commit()?;
-    Ok(())
 }
 pub fn summary(db: &Store, k: &str, s: Option<&Value>) -> Result<Value> {
     let w = Watch::load(db, k)?;
@@ -511,6 +529,8 @@ mod tests {
         assert_eq!(w.progress(&task, 3690)["seconds"], 3589);
         assert_eq!(w.progress(&task, 3690)["due"], false);
         assert_eq!(w.progress(&task, 100 + DAY * 2)["due"], true);
+        assert_eq!(w.progress(&task, 101 + DAY * 2)["overdue"], false);
+        assert_eq!(w.progress(&task, 101 + DAY * 3)["overdue"], true);
         let mut w: Watch = serde_json::from_slice(&serde_json::to_vec(&w).unwrap()).unwrap();
         read(&mut w, 3700, "b", &tasks);
         read(&mut w, 3711, "b", &tasks);
@@ -542,6 +562,9 @@ mod tests {
         ] {
             assert!(!idle(&json!({"state":state,"clear":true})));
         }
+        assert!(!idle(
+            &json!({"state":"FINISHED","job_detail_unavailable":true,"clear":true})
+        ));
         for state in ["finish", "finished", "IDLE", "standby", "complete"] {
             assert!(idle(&json!({"state":state})));
         }

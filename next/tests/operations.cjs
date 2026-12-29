@@ -197,6 +197,16 @@ db.close()
     '8 h 0 min',
     '66.7%',
   ])
+  const [download] = await Promise.all([p.waitForEvent('download'), click(p, 'Export CSV')])
+  const printed = fs
+    .readFileSync(await download.path(), 'utf8')
+    .split('\r\n')
+    .find((row) => row.startsWith('"Iris",'))
+  assert.ok(
+    printed.endsWith(
+      ',"86400","28800","21600","14400","3600","0","3600","28800","66.6667","50.0000","false","false"'
+    )
+  )
   await shot(p, 'activity-report')
   await p.setViewportSize({ width: 390, height: 880 })
   await shot(p, 'activity-phone')

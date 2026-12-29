@@ -4,6 +4,7 @@ const { once } = require('node:events')
 const http = require('node:http')
 run(async (p, { restart }) => {
   let reading = { state: 'standby' },
+    printerState = 'PRINTING',
     job = 'ATTENTION'
   const writes = [],
     messages = []
@@ -23,8 +24,9 @@ run(async (p, { restart }) => {
     res.setHeader('content-type', 'application/json')
     if (req.url === '/api/v1/status')
       return res.end(
-        JSON.stringify({ printer: { state: 'PRINTING' }, job: { id: 4, filename: 'test.gcode' } })
+        JSON.stringify({ printer: { state: printerState }, job: { id: 4, filename: 'test.gcode' } })
       )
+    if (req.url === '/api/v1/job' && !job) return res.writeHead(503).end('{}')
     if (req.url === '/api/v1/job') return res.end(JSON.stringify({ id: 4, state: job }))
     if (!reading) {
       res.writeHead(503)
@@ -158,6 +160,11 @@ run(async (p, { restart }) => {
     await p.getByText(/Filament ran out/).waitFor()
     await p.getByText(/Check the printer · PrusaLink/).waitFor()
     await shot(p, 'device-alerts')
+    await api('services/webhook', {
+      enabled: true,
+      endpoint: 'http://127.0.0.1:' + server.address().port + '/events',
+      events: ['attention'],
+    })
     reading = { state: 'standby' }
     await sample()
     await sample()
@@ -166,6 +173,22 @@ run(async (p, { restart }) => {
       ['cleared', 'failure']
     )
     assert.equal((await report()).ready, false)
+    printerState = 'FINISHED'
+    job = null
+    const gap = await api('status/' + mini, {})
+    assert.equal(gap.can_check, false)
+    await api('bed/' + mini, { observed: gap.observed, clear: true }, 409)
+    assert.deepEqual(gap.signals, detail.signals)
+    assert.deepEqual(
+      (await api('farm')).reviews.filter((r) => r.printer === mini),
+      []
+    )
+    assert.equal((await api('activity?range=day')).devices[mini].ready, false)
+    assert.deepEqual(
+      (await alerts(mini)).map((a) => a.signal?.kind),
+      ['attention']
+    )
+    printerState = 'PRINTING'
     job = 'PRINTING'
     await api('status/' + mini, {})
     assert.deepEqual(
@@ -183,10 +206,30 @@ run(async (p, { restart }) => {
     await p.getByRole('heading', { name: 'Today', exact: true }).waitFor()
     assert.equal(messages.length, 1)
     assert.equal((await api('services')).history.filter((n) => n.service === 'webhook').length, 1)
+    await api('services/webhook', { enabled: false })
+    printerState = job = 'FINISHED'
+    const finish = await api('status/' + mini, {})
+    assert.equal(finish.can_check, true)
+    await api('status/' + mini, {})
+    const closed = (await api('farm')).reviews.filter((r) => r.printer === mini)
+    assert.deepEqual(
+      closed.map((r) => [r.outcome, r.file, r.recorded]),
+      [['complete', 'test.gcode', false]]
+    )
+    reading = { state: 'paused' }
+    await sample()
+    const beforeReset = await alerts(moon)
+    assert.equal(beforeReset[0].signal.kind, 'attention')
+    await api('connect/' + moon, { enabled: false })
+    assert.deepEqual((await api('farm')).devices[moon].watch.signals, [])
+    await api('connect/' + moon, { enabled: true, endpoint: 'http://127.0.0.1:' + server.address().port })
+    reading = { state: 'standby' }
+    await sample()
+    assert.deepEqual(await alerts(moon), beforeReset)
     assert.deepEqual(await state(p), prior)
     assert.deepEqual(writes, [])
     console.log(
-      'PASS clear-bed queue match with loaded spool, missing stock and maintenance, printer errors, job attention, reconnect deduplication and recovery without credit'
+      'PASS clear-bed queue match with loaded spool, missing stock and maintenance, printer errors, sparse job attention, bed rejection, rebind and recovery without credit'
     )
   } finally {
     server.closeAllConnections()

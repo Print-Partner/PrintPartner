@@ -113,13 +113,37 @@ pub(crate) fn bambu(p: &Value) -> Vec<Signal> {
             record(Source::Hms, code)
         }
     }
-    if signals.is_empty() {
-        return state(Source::Bambu, &p["gcode_state"], &Value::Null);
-    }
+    signals.extend(state(Source::Bambu, &p["gcode_state"], &Value::Null));
     signals
 }
 
 impl Watch {
+    // Resolve missing fields before any consumer decides whether the printer is idle.
+    pub(crate) fn resolve(&self, status: &mut Value) -> Result<()> {
+        if status["hms_reported"] != false
+            && status["error_reported"] != false
+            && status["job_detail_unavailable"] != true
+        {
+            return Ok(());
+        }
+        let mut signals = status["signals"].as_array().cloned().unwrap_or_default();
+        for signal in self.active.values() {
+            let omitted = match signal.source {
+                Source::Hms => status["hms_reported"] == false,
+                Source::PrintError => status["error_reported"] == false,
+                Source::PrusaLink => status["job_detail_unavailable"] == true,
+                _ => false,
+            };
+            if omitted {
+                let value = serde_json::to_value(signal)?;
+                if !signals.contains(&value) {
+                    signals.push(value);
+                }
+            }
+        }
+        status["signals"] = Value::Array(signals);
+        Ok(())
+    }
     pub(super) fn transitions(
         &mut self,
         t: i64,
@@ -134,18 +158,6 @@ impl Watch {
             for raw in signals {
                 let signal: Signal = serde_json::from_value(raw.clone())?;
                 current.insert(format!("{:?}/{}", signal.source, signal.code), signal);
-            }
-        }
-        // Sparse MQTT reports and a missing job response cannot resolve an incident.
-        for (key, signal) in &self.active {
-            let omitted = match signal.source {
-                Source::Hms => status["hms_reported"] == false,
-                Source::PrintError => status["error_reported"] == false,
-                Source::PrusaLink => status["job_detail_unavailable"] == true,
-                _ => false,
-            };
-            if omitted {
-                current.entry(key.clone()).or_insert_with(|| signal.clone());
             }
         }
         let mut ids = vec![];
@@ -173,7 +185,9 @@ impl Watch {
                     message,
                     signal: Some(signal),
                 });
-                ids.push(id);
+                if !cleared {
+                    ids.push(id);
+                }
             }
         }
         self.alerts.truncate(80);
@@ -195,20 +209,26 @@ mod tests {
         assert_eq!(w.alerts[0].message, "Spaghetti detected");
         assert_eq!(w.alerts[0].signal.as_ref().unwrap().kind, Kind::Failure);
         let mut w: Watch = serde_json::from_slice(&serde_json::to_vec(&w).unwrap()).unwrap();
-        for sample in [
-            &status,
-            &json!({"state":"unreachable"}),
-            &json!({"state":"IDLE","hms_reported":false}),
-        ] {
+        for sample in [&status, &json!({"state":"unreachable"})] {
             assert!(w.transitions(20, sample, false).unwrap().is_empty());
         }
+        for state in ["RUNNING", "FINISH", "IDLE"] {
+            let mut report = json!({"state":state,"hms_reported":false,"signals":[]});
+            w.resolve(&mut report).unwrap();
+            assert!(!idle(&report));
+            assert_eq!(Condition::read(&report), Condition::Fault);
+            assert!(w.transitions(20, &report, false).unwrap().is_empty());
+            w.sample(20, "device", Condition::read(&report), false);
+        }
+        assert_eq!(w.active.len(), 1);
         let other = bambu(&json!({"hms":[{"code":"ABCD-0102"}],"print_error":1234}));
         assert_eq!(
             w.transitions(30, &json!({"state":"FAILED","signals":other}), true)
                 .unwrap()
                 .len(),
-            3
+            2
         );
+        assert_eq!(w.alerts.len(), 4);
         assert_eq!(w.alerts[2].signal.as_ref().unwrap().kind, Kind::Cleared);
         assert!(
             w.alerts
@@ -219,8 +239,33 @@ mod tests {
             w.transitions(40, &json!({"state":"IDLE","signals":[]}), false)
                 .unwrap()
                 .len(),
-            2
+            0
         );
+        assert_eq!(w.alerts.len(), 6);
         assert!(w.active.is_empty());
+    }
+    #[test]
+    fn paused_with_a_fault_does_not_end_the_pause() {
+        let mut watch = Watch::default();
+        for (t, p, count, condition) in [
+            (1, json!({"print_error":0}), 1, Condition::Paused),
+            (2, json!({"print_error":1234}), 2, Condition::Fault),
+            (3, json!({}), 2, Condition::Fault),
+            (4, json!({"print_error":0}), 3, Condition::Paused),
+        ] {
+            let mut p = p;
+            p["gcode_state"] = json!("PAUSE");
+            let mut report = json!({"state":"PAUSE","signals":bambu(&p),"error_reported":!p["print_error"].is_null()});
+            watch.resolve(&mut report).unwrap();
+            watch.transitions(t, &report, false).unwrap();
+            assert_eq!(Condition::read(&report), condition);
+            assert_eq!(watch.alerts.len(), count);
+        }
+        assert_eq!(watch.alerts[0].signal.as_ref().unwrap().kind, Kind::Cleared);
+        assert_eq!(
+            watch.alerts[0].signal.as_ref().unwrap().source,
+            Source::PrintError
+        );
+        assert_eq!(watch.alerts[2].message, "Print paused");
     }
 }

@@ -3,7 +3,7 @@ const { run, state, click, button, assert, shot } = require('./browser.cjs')
 const http = require('node:http'),
   { once } = require('node:events')
 const { setTimeout: delay } = require('node:timers/promises')
-run(async (p, { restart, host }) => {
+run(async (p, { restart, host, other }) => {
   await click(p, 'Try the example')
   await button(p, 'Check pieces').waitFor()
   const s = await state(p),
@@ -13,7 +13,8 @@ run(async (p, { restart, host }) => {
   const token = crypto.randomUUID()
   const notices = [],
     charges = []
-  let inventoryOffline = false
+  let inventoryOffline = false,
+    unavailable = !process.env.PP_SOAK_SECONDS
   let reads = 0
   const simulator = http.createServer(async (req, res) => {
     const chunks = []
@@ -57,6 +58,7 @@ run(async (p, { restart, host }) => {
         )
         return
       case '/api/v1/spool/31':
+        if (unavailable) return res.writeHead(503).end('{}')
         res.end(JSON.stringify(spool))
         return
       case '/api/v1/spool/31/use':
@@ -146,17 +148,114 @@ run(async (p, { restart, host }) => {
     await command({ op: 'accept', build })
     const balance = async () => (await api('state')).estimates[build].pinned[id].stock
     assert.equal(await balance(), 120.5)
+    let reviewStock
+    if (!process.env.PP_SOAK_SECONDS) {
+      const { key } = await api('assistant-key', {})
+      const tool = async (name, args = {}) => {
+        const r = await p.request.post(new URL('/mcp', p.url()).href, {
+          headers: { authorization: 'Bearer ' + key },
+          data: { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } },
+        })
+        assert.equal(r.status(), 200)
+        const { result } = await r.json()
+        assert.equal(result.isError, false)
+        return result.structuredContent.result
+      }
+      const local = (
+        await command({
+          op: 'stock',
+          change: {
+            kind: 'spool',
+            spool: { label: 'Local', material: 'ABS', color: '#' + color, grams: 200 },
+          },
+        })
+      ).id
+      const profile = (await state(p)).farm.printers[printer]
+      await command({
+        op: 'farm',
+        action: { kind: 'printer', id: printer, printer: { ...profile, slots: { 1: id } } },
+      })
+      const second = (
+        await command({
+          op: 'farm',
+          action: { kind: 'printer', printer: { ...profile, name: 'Local bed', slots: { 1: local } } },
+        })
+      ).id
+      const stage = async (target, index) => {
+        const unit = s.builds[build].pieces[index].id
+        const file = {
+          name: 'part-' + index + '.gcode',
+          mimeType: 'text/plain',
+          buffer: Buffer.from('; printing object bracket__' + unit + ' id:0\n'),
+        }
+        const meta = {
+          build,
+          base: (await state(p)).version,
+          printer: target,
+          request: crypto.randomUUID(),
+          minutes: 20,
+          start: false,
+        }
+        const upload = async (mode, binding) => {
+          const r = await p.request.post(new URL('/api/toolpath/' + mode, p.url()).href, {
+            headers: { 'x-print-partner': '1' },
+            multipart: { file, meta: JSON.stringify({ ...meta, binding }) },
+          })
+          assert.equal(r.status(), 200)
+          return r.json()
+        }
+        const { report } = await upload('preview')
+        assert.deepEqual(report.units, [unit])
+        await upload('stage', report.binding)
+        return meta.request
+      }
+      const free = await stage(printer, 6),
+        stuck = await stage(printer, 2),
+        move = await stage(second, 3)
+      reviewStock = async (current) => {
+        const grams = current ? 120.5 : null
+        assert.equal((await tool('list_stock')).spools[id].grams, grams)
+        assert.equal((await tool('get_plan_review', { build })).estimate.pinned[id].stock, grams)
+        assert.equal((await api('review', { build, plan, resolve: {} })).estimate.pinned[id].stock, grams)
+        const schedule = (await api('farm')).suggestions
+        assert.equal(schedule[free].printer, null)
+        assert.equal(schedule[stuck].offset, 20)
+        assert.equal(schedule[move].printer, current ? printer : null)
+        const match = (await api('targets/' + move)).targets.find((t) => t.printer === printer)
+        assert.equal(match.reason, current ? 'Matched material, color, slot and weight' : 'Stock unknown')
+        if (!current) {
+          assert.equal(schedule[free].reason, 'Refresh inventory before moving this job')
+          const base = (await state(p)).version
+          await api(
+            'command',
+            {
+              request: crypto.randomUUID(),
+              base,
+              command: { op: 'farm', action: { kind: 'reflow', moves: { [move]: printer } } },
+            },
+            409
+          )
+          assert.equal((await state(p)).version, base)
+        }
+      }
+      await reviewStock(true)
+    }
+    const watcher = await other()
+    await click(watcher, 'Stock')
+    const label = watcher.getByText('Last recorded · 120.5 g', { exact: true })
+    await watcher.getByText('Copper #31', { exact: true }).waitFor()
+    assert.equal(await label.count(), 0)
     inventoryOffline = true
     await api('spoolman', {}, 502)
     assert.equal(await balance(), null)
     assert.equal((await state(p)).stock.spools[id].grams, 120.5)
-    await p.reload()
-    await click(p, 'Stock')
-    await p.getByText('Last recorded · 120.5 g', { exact: true }).waitFor()
-    await shot(p, 'stale-inventory')
+    await label.waitFor({ timeout: 4000 })
+    await shot(watcher, 'stale-inventory')
+    if (reviewStock) await reviewStock(false)
     inventoryOffline = false
     await api('spoolman', {})
     assert.equal(await balance(), 120.5)
+    await label.waitFor({ state: 'hidden', timeout: 4000 })
     const units = s.builds[build].pieces.slice(0, 2).map((v) => v.id)
     const evidence = (
       await command({
@@ -170,11 +269,24 @@ run(async (p, { restart, host }) => {
       change: { kind: 'inspect', evidence, good: [units[0]], retry: [units[1]] },
     }
     const burst = await command(inspect)
+    if (unavailable) {
+      const failed = (rows) => rows.find((r) => r.service === 'spoolman' && r.status === 'failed')
+      const attempt = failed(await wait(failed))
+      assert.equal(await balance(), null)
+      await label.waitFor({ timeout: 4000 })
+      assert.deepEqual(charges, [])
+      unavailable = false
+      await api('spoolman', {})
+      await label.waitFor({ state: 'hidden', timeout: 4000 })
+      await api('deliveries/' + attempt.id + '/retry', {})
+    }
     const rows = await wait(
       (rows) => rows.some((r) => r.status === 'unknown') && rows.some((r) => r.status === 'applied')
     )
     const row = rows.find((r) => r.status === 'unknown')
     assert.equal(row.details.before, 120.5)
+    await label.waitFor({ timeout: 4000 })
+    await watcher.close()
     assert.equal(await balance(), null)
     assert.deepEqual(charges, [['PUT', { use_weight: 10 }]])
     assert.equal(notices.length, 1)
@@ -210,9 +322,10 @@ run(async (p, { restart, host }) => {
     await api('services/spoolman', { enabled: false })
     assert.equal(await balance(), null)
     await api('spoolman', {}, 409)
-    assert.equal(reads, 5)
+    assert.equal(reads, process.env.PP_SOAK_SECONDS ? 5 : 6)
     console.log(
-      'PASS Spoolman refresh, unknown stock, exactly one usage across restart and undo, redacted webhook, Home Assistant status and disabled service'
+      'PASS Spoolman refresh, open-window stock invalidation, exactly one usage across restart and undo, redacted webhook and Home Assistant' +
+        (reviewStock ? ', failed preflight, stale routing, MCP and estimates' : '')
     )
   } finally {
     simulator.closeAllConnections()

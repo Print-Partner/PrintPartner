@@ -314,12 +314,60 @@ impl Store {
             Append::Inspection { key, digest } => {
                 tx.execute("INSERT INTO private VALUES(?,?)", params![key, digest])?;
             }
-            Append::Sync => {}
+            Append::Sync => {
+                if events
+                    .iter()
+                    .any(|e| matches!(e.input.command, crate::command::Command::Inventory { .. }))
+                {
+                    tx.execute("DELETE FROM private WHERE key='spool-reading'", [])?;
+                }
+            }
         }
         tx.commit()?;
         self.state = std::sync::Arc::new(state);
         Ok(())
     }
+}
+
+#[test]
+fn inventory_from_another_host_requires_a_local_read() {
+    use crate::command::{Command, Request};
+    let dir = tempfile::tempdir().unwrap();
+    let mut db = Store::open(dir.path()).unwrap();
+    let account = "a".repeat(64);
+    let id = format!("sm-{account}-12");
+    let reading = |base: u64, grams| Request {
+        request: format!("read-{base}"),
+        base,
+        command: Command::Inventory {
+            provider: account.clone(),
+            spools: vec![crate::stock::Spool {
+                provider: account.clone(),
+                remote: "12".into(),
+                label: "Copper".into(),
+                material: "ABS".into(),
+                color: "#ef5926".into(),
+                grams: Some(grams),
+            }],
+        },
+    };
+    db.commit(reading(0, 93.), "owner", &Blobs::new()).unwrap();
+    assert_eq!(
+        db.planning_stock().unwrap().0.stock.spools[&id].grams,
+        Some(93.)
+    );
+    db.append_all(
+        &[Event {
+            input: reading(1, 86.),
+            actor: "owner".into(),
+            at: chrono::Utc::now().timestamp_millis(),
+        }],
+        &Blobs::new(),
+        Append::Sync,
+    )
+    .unwrap();
+    assert_eq!(db.read().stock.spools[&id].grams, Some(86.));
+    assert_eq!(db.planning_stock().unwrap().0.stock.spools[&id].grams, None);
 }
 
 #[test]

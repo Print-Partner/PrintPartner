@@ -221,7 +221,7 @@ impl Store {
         ) = (routing, &e.input.command)
             && !Arc::ptr_eq(&current, &self.state)
         {
-            let valid = current.suggestions();
+            let valid = current.route_suggestions(Some(&self.state.suggestions()));
             ensure(
                 moves.iter().all(|(job, target)| {
                     valid

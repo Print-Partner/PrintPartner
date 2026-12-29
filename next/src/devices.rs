@@ -218,7 +218,7 @@ pub async fn configure(
         )?;
     }
     db.set_local_secret(&format!("printer/{k}"), &serde_json::to_string(&c)?)?;
-    crate::monitor::observe(&db, &k, &Value::Null)?;
+    crate::monitor::Watch::load(&db, &k)?.record(&db, &k, &Value::Null)?;
     Ok(Json(json!({"enabled":c.enabled})))
 }
 pub async fn targets(
@@ -275,17 +275,9 @@ pub async fn info(App(host): App<Host>, h: HeaderMap) -> Result<Json<Value>> {
         let status = cached_status(&db, &host, k)?;
         devices.insert(k.clone(),json!({"enabled":c.enabled&&enabled(&db).is_ok(),"binding":binding(k,&c,p.driver)?,"configured":!c.endpoint.is_empty(),"status":status,"watch":crate::monitor::summary(&db,k,status.as_ref())?}));
     }
-    let mut suggestions = state.suggestions();
     let stored = db.read();
-    if !std::sync::Arc::ptr_eq(&state, &stored) {
-        let saved = stored.suggestions();
-        for (id, item) in &mut suggestions {
-            if item.printer != saved[id].printer {
-                item.printer = None;
-                item.reason = "Refresh inventory before moving this job".into();
-            }
-        }
-    }
+    let saved = (!std::sync::Arc::ptr_eq(&state, &stored)).then(|| stored.suggestions());
+    let suggestions = state.route_suggestions(saved.as_ref());
     Ok(Json(
         json!({"devices":devices,"base":state.version,"suggestions":suggestions,"reviews":if owner {crate::recognition::pending(&db)?}else{vec![]}}),
     ))
@@ -542,7 +534,12 @@ async fn read_status(p: &Printer, c: &Connection) -> Result<Value> {
         }
         let mut signals = signals::state(Source::PrusaLink, state, &Value::Null);
         let detail = signals::state(Source::PrusaLink, &job_state, &Value::Null);
-        if !detail.is_empty() && job_state != *state {
+        if !detail.is_empty()
+            && !job_state
+                .as_str()
+                .unwrap_or_default()
+                .eq_ignore_ascii_case(state.as_str().unwrap_or_default())
+        {
             signals.extend(detail);
         }
         json!({"state":state,"file":file,"job_detail_unavailable":unavailable,"signals":signals,"percent":raw["job"]["progress"],"nozzle":raw["printer"]["temp_nozzle"],"bed":raw["printer"]["temp_bed"]})
@@ -593,7 +590,7 @@ pub async fn bed(
     status["clear"] = json!(review.clear);
     status["checked_at"] = json!(now());
     status["observed"] = json!(uuid::Uuid::new_v4());
-    crate::monitor::observe(&db, &k, &status)?;
+    crate::monitor::Watch::load(&db, &k)?.record(&db, &k, &status)?;
     Ok(Json(status))
 }
 async fn refresh(host: &Host, k: &str) -> Result<Value> {
@@ -617,6 +614,8 @@ async fn refresh(host: &Host, k: &str) -> Result<Value> {
         .as_ref()
         .cloned()
         .unwrap_or_else(|_| json!({"state":"unreachable"}));
+    let watch = crate::monitor::Watch::load(&db, k)?;
+    watch.resolve(&mut status)?;
     let previous = cached_status(&db, host, k)?;
     // A different job, a failed read or an interruption invalidates physical confirmation.
     let same = previous.filter(|prev| {
@@ -634,7 +633,7 @@ async fn refresh(host: &Host, k: &str) -> Result<Value> {
         .map(|prev| prev["observed"].clone())
         .unwrap_or_else(|| json!(uuid::Uuid::new_v4()));
     status["at"] = json!(now());
-    crate::monitor::observe(&db, k, &status)?;
+    watch.record(&db, k, &status)?;
     result?;
     Ok(status)
 }
@@ -888,7 +887,11 @@ pub async fn dispatch(
                 }),
                 "Confirm the clear bed on this printer before starting.",
             )?;
-            crate::monitor::observe(&db, &job.printer, &Value::Null)?;
+            crate::monitor::Watch::load(&db, &job.printer)?.record(
+                &db,
+                &job.printer,
+                &Value::Null,
+            )?;
         }
         let action = Action::Claim {
             job: q.job.clone(),

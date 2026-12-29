@@ -479,8 +479,15 @@ async fn assistant_key(App(host): App<Host>, h: HeaderMap) -> Result<Json<Value>
 async fn stream(App(host): App<Host>, h: HeaderMap) -> Result<Response> {
     host.reader(&h)?;
     let stream = WatchStream::new(host.changes.subscribe())
-        .take_while(move |_| host.reader(&h).is_ok())
-        .map(|v| Ok::<_, Infallible>(Notice::default().data(v.to_string())));
+        .map(move |v| -> Result<Notice> {
+            host.reader(&h)?;
+            // Inventory freshness can change without advancing the workshop journal.
+            let account = host.store()?.stock_account()?;
+            Ok(Notice::default()
+                .id(format!("stock/{account}"))
+                .data(v.to_string()))
+        })
+        .take_while(Result::is_ok);
     Ok(Sse::new(stream)
         .keep_alive(KeepAlive::default())
         .into_response())

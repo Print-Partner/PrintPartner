@@ -420,6 +420,9 @@ impl State {
             .collect()
     }
     pub fn suggestions(&self) -> Map<Suggestion> {
+        self.route_suggestions(None)
+    }
+    pub(crate) fn route_suggestions(&self, saved: Option<&Map<Suggestion>>) -> Map<Suggestion> {
         let mut load: Map<u64> = self.farm.printers.keys().map(|k| (k.clone(), 0)).collect();
         let mut allocated = Map::new();
         for j in self
@@ -450,6 +453,12 @@ impl State {
                     .min_by_key(|(k, n)| (**n, k.as_str() != j.printer))
                     .map(|(k, _)| k.clone())
             };
+            // Charge time and material to the printer on which the job can actually run.
+            let mut to = to.filter(|k| *k != j.printer);
+            let blocked = saved.is_some_and(|plan| plan[id].printer != to);
+            if blocked {
+                to = None;
+            }
             let selected = to.as_ref().unwrap_or(&j.printer);
             let reason = match self.demand(j, selected, &allocated) {
                 Err(issue) => {
@@ -476,8 +485,12 @@ impl State {
             out.insert(
                 id.clone(),
                 Suggestion {
-                    printer: to.filter(|k| *k != j.printer),
-                    reason,
+                    printer: to,
+                    reason: if blocked {
+                        "Refresh inventory before moving this job".into()
+                    } else {
+                        reason
+                    },
                     offset: *time,
                     minutes: j.minutes,
                 },

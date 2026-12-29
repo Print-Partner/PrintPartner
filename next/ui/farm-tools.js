@@ -31,7 +31,7 @@ function reminderRecord(id, k, r) {
   return `<article class="entry"><div class="row"><strong class="grow">${esc(r.task)}</strong>${mark}</div>
  <p>${reading ? elapsed(reading.seconds) : 'Awaiting readings'} of ${r.hours} h${r.days ? ' · every ' + plural(r.days, 'day') : ''}</p>
  <progress aria-label="${esc(r.task)} hours" value="${reading?.seconds || 0}" max="${r.hours * 3600}"></progress>
- <p class="small">Since ${date(r.since)}${reading?.deadline ? ' · Due ' + date(reading.deadline * 1000) : ''}</p>
+ <p class="small">Since ${date(r.since)}${reading?.deadline ? ' · Due ' + esc(reading.deadline) : ''}</p>
  <div class="row">${btn('serviceDone ' + id + ' ' + k, 'Mark done', 'outline', 'checked') + btn('retireReminder ' + id + ' ' + k, 'Stop reminder', 'link')}</div></article>`
 }
 actions.maintenance = (id) => {
@@ -191,6 +191,7 @@ function shelfTarget(e) {
 document.addEventListener('dragover', shelfTarget)
 document.addEventListener('drop', (e) => {
   const target = shelfTarget(e)
-  if (target) act(target, () => placePrinter(movingShelf, +target.dataset.cell || null))
+  const id = movingShelf
   movingShelf = null
+  if (target) act(target, () => placePrinter(id, +target.dataset.cell || null))
 })

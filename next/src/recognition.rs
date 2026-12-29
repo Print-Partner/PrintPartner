@@ -170,6 +170,11 @@ pub fn observe(db: &Store, k: &str, status: &Value) -> Result<()> {
         "ready" | "idle" | "standby" => Some(Outcome::Uncertain),
         _ => return Ok(()), // A failed read says nothing about the job.
     };
+    if matches!(outcome, Some(Outcome::Complete | Outcome::Uncertain))
+        && !crate::monitor::idle(status)
+    {
+        return Ok(());
+    }
     let key = format!("print-cursor/{k}");
     let mut c: Cursor = db
         .private(&key)?

@@ -121,7 +121,7 @@ pub async fn configure(
         s = Service::default()
     }
     if name == "spoolman" {
-        db.set_private("spool-reading", "")?;
+        db.invalidate_inventory(&host, "")?;
     }
     db.set_local_secret(&slot(&name), &serde_json::to_string(&s)?)?;
     db.set_private(&slot(&name), &meta.to_string())?;
@@ -164,13 +164,21 @@ struct Filament {
     color_hex: Option<String>,
 }
 impl Store {
+    fn invalidate_inventory(&self, host: &Host, reading: &str) -> Result<()> {
+        self.set_private("spool-reading", reading)?;
+        host.signal(self.read().version);
+        Ok(())
+    }
+    pub(crate) fn stock_account(&self) -> Result<String> {
+        Ok(self
+            .private("spool-reading")?
+            .and_then(|s| s.strip_prefix("current/").map(str::to_owned))
+            .unwrap_or_default())
+    }
     /// Keep recorded balances in the workshop, even when this host has no current reading.
     pub(crate) fn planning_stock(&self) -> Result<(std::sync::Arc<State>, String)> {
         let mut state = self.read();
-        let account = self
-            .private("spool-reading")?
-            .and_then(|s| s.strip_prefix("current/").map(str::to_owned))
-            .unwrap_or_default();
+        let account = self.stock_account()?;
         let stale =
             |s: &Spool| !s.provider.is_empty() && s.provider != account && s.grams.is_some();
         if state.stock.spools.values().any(stale) {
@@ -237,7 +245,7 @@ pub async fn refresh(App(host): App<Host>, h: HeaderMap) -> Result<Json<Value>> 
             "Finish the current deduction before refreshing.",
         )?;
         // A failed read must not leave the previous balance available for routing.
-        db.set_private("spool-reading", &request_id)?;
+        db.invalidate_inventory(&host, &request_id)?;
         (c, db.read().version)
     };
     let request = auth(client(8)?.get(format!("{}/api/v1/spool", c.endpoint)), &c);
@@ -451,12 +459,16 @@ fn next(db: &Store) -> Result<Option<Delivery>> {
 async fn deliver(host: &Host, d: &mut Delivery) -> Result<()> {
     let c = {
         let db = host.store()?;
-        config(&db, &d.name)?
+        let c = config(&db, &d.name)?;
+        ensure(
+            d.account == provider(&c.endpoint),
+            "This delivery belongs to a different service.",
+        )?;
+        if d.name == "spoolman" {
+            db.invalidate_inventory(host, "")?;
+        }
+        c
     };
-    ensure(
-        d.account == provider(&c.endpoint),
-        "This delivery belongs to a different service.",
-    )?;
     let http = client(8)?;
     let req=match d.name.as_str(){
         "spoolman"=>{
@@ -479,7 +491,8 @@ async fn deliver(host: &Host, d: &mut Delivery) -> Result<()> {
             "The service changed during preparation.",
         )?;
         if d.name == "spoolman" {
-            db.set_private("spool-reading", "")?;
+            // A parallel refresh may have completed during the preflight read.
+            db.invalidate_inventory(host, "")?;
         }
         let n = db.db.execute(
             "UPDATE outbox SET status='sending', details=? WHERE id=? AND status='pending'",

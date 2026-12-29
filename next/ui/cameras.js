@@ -70,6 +70,7 @@ async function readCameras(session) {
         const tile = tiles.shift(),
           id = tile.dataset.camera
         const note = tile.querySelector('[data-feed-note]')
+        const previous = note.textContent
         let url
         try {
           note.textContent = 'Reading snapshot…'
@@ -79,7 +80,11 @@ async function readCameras(session) {
           frame.alt = 'Enlarge ' + S.farm.printers[id].name
           frame.src = url
           await frame.decode()
-          if (session !== cameraSession || cameraReason(id) || !tile.isConnected || dialog.open) continue
+          if (session !== cameraSession || cameraReason(id) || !tile.isConnected) continue
+          if (dialog.open) {
+            note.textContent = previous
+            continue
+          }
           const button = document.createElement('button')
           button.type = 'button'
           button.dataset.act = 'enlarge ' + id

@@ -24,12 +24,28 @@ const driverLabel = {
   bambu: 'Bambu LAN status',
   home_assistant: 'Home Assistant status',
 }
+function farmUnavailable(reason) {
+  const panel = $('#activityResults') || $('#cameraControls')
+  if (!panel) return
+  local.activityRequest = null
+  if ($('#exportActivity')) $('#exportActivity').disabled = true
+  stopCameras()
+  for (const tile of $$('#cameraGrid [data-camera]')) resetTile(tile, reason)
+  panel.innerHTML = empty(reason, offline ? '' : btn('reload', 'Refresh workshop'))
+}
 async function refreshFarm() {
-  if (offline) return
-  const existing = epoch,
+  if (offline) return farmUnavailable('Workshop offline')
+  const existing = epoch
+  let report
+  try {
     report = await api('farm')
-  if (existing !== epoch || !S) return
-  if (report.base !== S.version) return
+  } catch (err) {
+    if (existing !== epoch || offline || !S) return
+    farmUnavailable('Printer status unavailable.')
+    throw err
+  }
+  if (existing !== epoch || !S || offline) return
+  if (report.base !== S.version) return farmUnavailable('The workshop changed.')
   observeStatus(local.farm, report)
   local.farm = report
   renderObservations(report)
@@ -73,7 +89,7 @@ function liveReading(d, id) {
     s.bed != null ? 'Bed ' + s.bed + ' °C' : '',
     s.nozzle != null ? 'Nozzle ' + s.nozzle + ' °C' : '',
   ].filter(Boolean)
-  return `<div class="row">${d.watch.unread ? badge(plural(d.watch.unread, 'alert'), 'warn') : ''}${badge(s.state, s.state === 'unreachable' || d.watch.signals.length ? 'warn' : 'ok')} ${esc(info.join(' · '))}</div><p class="small">${date(s.at * 1000)}</p>
+  return `<div class="row">${d.watch.unread ? badge(plural(d.watch.unread, 'alert'), 'warn') : ''}${badge(s.state, s.state === 'unreachable' || s.job_detail_unavailable || d.watch.signals.length ? 'warn' : 'ok')} ${esc(info.join(' · '))}</div><p class="small">${date(s.at * 1000)}</p>
     ${d.watch.signals.map((signal) => `<p class="warn">${esc(signal.message)} · ${esc(signalLabel(signal))}</p>`).join('')}
     ${s.can_check ? `<div class="row">${badge(s.clear ? 'Ready' : 'Bed to clear', s.clear ? 'ok' : 'warn')} ${owner() ? btn('bedCheck ' + id + ' ' + s.observed + ' ' + (s.clear ? 'occupied' : 'clear'), s.clear ? 'Mark occupied' : 'Confirm clear bed', 'link') : ''}</div>` : ''}
     ${(s.slots || []).map((slot) => badge('AMS ' + slot.module + ' / ' + slot.slot + ' · ' + (slot.material || 'Unknown') + ' ' + (slot.color || ''))).join(' ')}`

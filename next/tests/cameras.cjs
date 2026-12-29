@@ -104,7 +104,15 @@ run(async (p) => {
     await click(p, 'Enlarge Iris')
     await p.waitForFunction(() => document.querySelector('dialog img')?.naturalWidth === 600)
     await click(p, 'Close')
-    await p.clock.fastForward(11000)
+    await Promise.all([
+      ...['Iris', 'Finch', 'Oriole', 'Rook'].map((name) =>
+        p.waitForResponse((r) => r.url().endsWith('/api/photo/' + devices[name]))
+      ),
+      p.clock.fastForward(11000),
+    ])
+    await p.waitForFunction(
+      () => !document.querySelector('#cameraGrid').textContent.includes('Reading snapshot')
+    )
     await p.waitForFunction(() => document.querySelectorAll('[data-camera] img').length === 2)
     await p
       .getByText(/Snapshot unavailable/)
@@ -117,6 +125,44 @@ run(async (p) => {
     await click(p, 'Start cameras')
     await button(p, 'Enlarge Rook').waitFor()
     assert.equal(await p.evaluate(() => document.documentElement.scrollWidth), 390)
+    await p.context().setOffline(true)
+    await button(p, 'Reconnect').waitFor({ timeout: 4000 })
+    assert.equal(await p.locator('.viewfinder img').count(), 0)
+    const paused = requests.length
+    await p.context().setOffline(false)
+    await p.waitForFunction(
+      () => document.querySelector('[data-act=startCameras]')?.disabled === false,
+      null,
+      { timeout: 4000 }
+    )
+    assert.equal(requests.length, paused)
+    await p.context().setOffline(true)
+    await button(p, 'Reconnect').waitFor()
+    await click(p, 'Activity report')
+    await p
+      .locator('#activityResults')
+      .getByText(/offline/i)
+      .waitFor({ timeout: 4000 })
+    assert.ok(await button(p, 'Export CSV').isDisabled())
+    await click(p, 'Cameras')
+    await p
+      .locator('#cameraControls')
+      .getByText(/offline/i)
+      .waitFor({ timeout: 4000 })
+    await p.context().setOffline(false)
+    await p.getByText('Ready for snapshots').first().waitFor()
+    assert.equal(requests.length, paused)
+    await p.route('**/api/farm', async (route) => {
+      const response = await route.fetch()
+      await route.fulfill({ response, json: { ...(await response.json()), base: -1 } })
+    })
+    await click(p, 'Activity report')
+    await button(p, 'Refresh workshop').waitFor({ timeout: 4000 })
+    assert.ok(await button(p, 'Export CSV').isDisabled())
+    await click(p, 'Cameras')
+    await p.locator('#cameraControls').getByText('Refresh workshop').waitFor({ timeout: 4000 })
+    assert.equal(requests.length, paused)
+    await p.unroute('**/api/farm')
     await click(p, 'Back to farm')
     await button(p, 'Add printer').waitFor()
     const stopped = requests.length
@@ -124,7 +170,7 @@ run(async (p) => {
     assert.equal(requests.length, stopped)
     assert.deepEqual(await state(p), before)
     console.log(
-      'PASS owner camera console, two simultaneous snapshots, unreachable, invalid image, missing and offline cameras, zoom and stop'
+      'PASS owner camera console, two simultaneous snapshots, unreachable, invalid image, zoom, stop, reconnect and changed workshop'
     )
   } finally {
     server.closeAllConnections()

@@ -167,7 +167,8 @@ function showConnection() {
 function disconnected(isOffline) {
   if (!me || offline === isOffline) return
   offline = isOffline
-  if (offline) stopCameras()
+  if (offline) farmUnavailable('Workshop offline')
+  else if (stream && view === 'farm') refreshFarm().catch(fail)
   $('#connection').innerHTML = offline ? esc(offlineText) + ' ' + btn('reconnect', 'Reconnect', 'link') : ''
   $('dialog .offline')?.remove()
   if (dialog.open && offline) $('#error')?.insertAdjacentHTML('beforebegin', offlineWarning())
@@ -208,7 +209,8 @@ async function api(path, body, raw = false, signal) {
 }
 async function snapshot() {
   const prior = S,
-    version = S?.version
+    version = S?.version,
+    request = (local.snapshotRequest = uid())
   const result = await api(
     S && local.instance
       ? 'state?since=' +
@@ -220,6 +222,7 @@ async function snapshot() {
       : 'state'
   )
   if (result.state) {
+    if (S && result.state.version === S.version && request !== local.snapshotRequest) return
     if (!S || result.state.version >= S.version || (prior === S && local.instance !== result.instance)) {
       S = result.state
       local.stockAccount = result.stock_account
@@ -254,6 +257,7 @@ async function write(command, id = uid(), base = S.version) {
   } finally {
     busy--
     if (!busy && S && versionHint > S.version) pendingUpdate()
+    else if (!busy && stockChanged()) refreshFromStream()
   }
 }
 async function commit(command, after, base = S.version) {
@@ -422,21 +426,31 @@ async function start() {
   }
   connect()
 }
-function pendingUpdate() {
-  $('#update').innerHTML =
-    `New work was saved on another device. ${btn('reload', 'Review saved copy', 'link')}`
+function stockChanged() {
+  return S && local.stockHint !== undefined && local.stockHint !== local.stockAccount
 }
+function pendingUpdate() {
+  const message = stockChanged() ? 'Stock availability changed.' : 'New work was saved on another device.'
+  $('#update').innerHTML = message + ' ' + btn('reload', 'Review saved copy', 'link')
+}
+function refreshFromStream() {
+  if (!S || busy || (S.version >= versionHint && !stockChanged())) return
+  if (dialog.open || local.edits || $('input:focus,textarea:focus,select:focus')) {
+    pendingUpdate()
+    return
+  }
+  snapshot().then(render).catch(fail)
+}
+dialog.addEventListener('close', () => {
+  if (stockChanged() && !offline) refreshFromStream()
+})
 function connect() {
   stream?.close()
   stream = new EventSource('/api/changes')
   stream.onmessage = (e) => {
     versionHint = Number(e.data)
-    if (!S || S.version >= versionHint || busy) return
-    if (!dialog.open && !local.edits && !$('input:focus,textarea:focus,select:focus')) {
-      snapshot().then(render).catch(fail)
-      return
-    }
-    pendingUpdate()
+    if (e.lastEventId.startsWith('stock/')) local.stockHint = e.lastEventId.slice(6)
+    refreshFromStream()
   }
   stream.onerror = async () => {
     if (!me) return
@@ -574,7 +588,10 @@ function render() {
   if (matchMedia('(max-width: 1040px)').matches)
     for (const n of $$('nav .on')) n.scrollIntoView({ block: 'nearest', inline: 'nearest' })
   if (view === 'build' && tab === 'bench') bindBench()
-  if (offline) showConnection()
+  if (offline) {
+    showConnection()
+    farmUnavailable('Workshop offline')
+  }
   paint(main)
 }
 const meshCache = new Map(),

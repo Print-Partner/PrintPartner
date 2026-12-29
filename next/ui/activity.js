@@ -40,6 +40,7 @@ async function loadActivity() {
   const range = local.range || 'day',
     container = $('#activityResults')
   if (!container) return
+  if (offline) return farmUnavailable('Workshop offline')
   const seq = (local.activityRequest = uid())
   const button = $('#exportActivity')
   button.disabled = true

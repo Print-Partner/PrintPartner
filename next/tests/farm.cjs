@@ -92,6 +92,38 @@ run(async (p) => {
     await click(p, 'Kestrel CoreXY')
     await click(p, 'Production')
     await click(p, 'Add to queue')
+    const longName = 'gantry-corner-'.repeat(8) + 'bracket.gcode'
+    const [picker] = await Promise.all([p.waitForEvent('filechooser'), input('file').press('Enter')])
+    await picker.setFiles({
+      name: longName,
+      mimeType: 'text/plain',
+      buffer: Buffer.from('; printing object Motor mount id:0 copy 0\n'),
+    })
+    await p
+      .locator('#preview')
+      .getByText(/linked ·/)
+      .waitFor()
+    await input('intent').selectOption('start')
+    for (const width of [390, 1280]) {
+      await p.setViewportSize({ width, height: 920 })
+      const name = p.getByText(longName, { exact: true })
+      assert.equal(await name.count(), 1)
+      assert.ok(await name.evaluate((n) => n.scrollWidth <= n.clientWidth))
+      const gaps = await p.locator('.toolpath-picker').evaluate((n) => {
+        const next = n.nextElementSibling
+        return [
+          next.getBoundingClientRect().top - n.getBoundingClientRect().bottom,
+          next.nextElementSibling.getBoundingClientRect().top - next.getBoundingClientRect().bottom,
+        ]
+      })
+      assert.ok(gaps[0] >= 12 && Math.abs(gaps[0] - gaps[1]) < 1)
+      await shot(p, 'file-picker-' + width)
+    }
+    await click(p, 'Cancel')
+    assert.equal(uploads, 0)
+    assert.deepEqual((await state(p)).farm.queue.jobs, {})
+    await click(p, 'Add to queue')
+    assert.equal(await input('intent').inputValue(), 'upload')
     await input('file').setInputFiles({
       name: 'bench.gcode',
       mimeType: 'text/plain',

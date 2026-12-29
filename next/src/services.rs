@@ -120,6 +120,9 @@ pub async fn configure(
     } else {
         s = Service::default()
     }
+    if name == "spoolman" {
+        db.set_private("spool-reading", "")?;
+    }
     db.set_local_secret(&slot(&name), &serde_json::to_string(&s)?)?;
     db.set_private(&slot(&name), &meta.to_string())?;
     Ok(Json(json!({"enabled":s.enabled})))
@@ -160,6 +163,29 @@ struct Filament {
     material: Option<String>,
     color_hex: Option<String>,
 }
+impl Store {
+    /// Keep recorded balances in the workshop, even when this host has no current reading.
+    pub(crate) fn planning_stock(&self) -> Result<(std::sync::Arc<State>, String)> {
+        let mut state = self.read();
+        let account = self
+            .private("spool-reading")?
+            .and_then(|s| s.strip_prefix("current/").map(str::to_owned))
+            .unwrap_or_default();
+        let stale =
+            |s: &Spool| !s.provider.is_empty() && s.provider != account && s.grams.is_some();
+        if state.stock.spools.values().any(stale) {
+            for spool in std::sync::Arc::make_mut(&mut state)
+                .stock
+                .spools
+                .values_mut()
+                .filter(|s| stale(s))
+            {
+                spool.grams = None;
+            }
+        }
+        Ok((state, account))
+    }
+}
 impl State {
     pub fn inventory(&mut self, account: &str, spools: &[Spool]) -> Result<String> {
         key(account)?;
@@ -198,9 +224,21 @@ impl State {
 }
 pub async fn refresh(App(host): App<Host>, h: HeaderMap) -> Result<Json<Value>> {
     host.owner(&h)?;
+    let request_id = uuid::Uuid::new_v4().to_string();
     let (c, base) = {
         let db = host.store()?;
-        (config(&db, "spoolman")?, db.read().version)
+        let c = config(&db, "spoolman")?;
+        ensure(
+            !db.db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM outbox WHERE service='spoolman' AND status='sending')",
+                [],
+                |row| row.get::<_, bool>(0),
+            )?,
+            "Finish the current deduction before refreshing.",
+        )?;
+        // A failed read must not leave the previous balance available for routing.
+        db.set_private("spool-reading", &request_id)?;
+        (c, db.read().version)
     };
     let request = auth(client(8)?.get(format!("{}/api/v1/spool", c.endpoint)), &c);
     let raw = limited(request.send().await?, 8 * 1024 * 1024).await?;
@@ -239,14 +277,14 @@ pub async fn refresh(App(host): App<Host>, h: HeaderMap) -> Result<Json<Value>> 
         return Err(Error::Forbidden);
     }
     ensure(
-        c == config(&db, "spoolman")?,
+        c == config(&db, "spoolman")? && db.private("spool-reading")?.as_ref() == Some(&request_id),
         "The service changed while reading inventory.",
     )?;
     let n = spools.len();
     let result = db.commit(
         Request {
             base,
-            request: uuid::Uuid::new_v4().to_string(),
+            request: request_id,
             command: Command::Inventory {
                 provider: account,
                 spools,
@@ -273,6 +311,13 @@ fn meta(tx: &Transaction, name: &str) -> Result<Value> {
 pub(crate) fn record(tx: &Transaction, state: &State, e: &Event) -> Result<()> {
     let burst = &e.input.request;
     let kind = match &e.input.command {
+        Command::Inventory { provider, .. } => {
+            tx.execute(
+                "INSERT OR REPLACE INTO private VALUES('spool-reading',?)",
+                [format!("current/{provider}")],
+            )?;
+            return Ok(());
+        }
         Command::Accept { .. } => "accepted",
         Command::Publish { .. } => "published",
         Command::Farm {
@@ -433,6 +478,9 @@ async fn deliver(host: &Host, d: &mut Delivery) -> Result<()> {
             config(&db, &d.name)? == c,
             "The service changed during preparation.",
         )?;
+        if d.name == "spoolman" {
+            db.set_private("spool-reading", "")?;
+        }
         let n = db.db.execute(
             "UPDATE outbox SET status='sending', details=? WHERE id=? AND status='pending'",
             params![d.details.to_string(), d.id],

@@ -226,7 +226,81 @@ pub struct Build {
     pub suggested: Option<LayoutHint>,
     pub layout_notes: Vec<String>,
 }
+/// Read model shared by the workshop and the assistant. Never journal a suggestion.
+#[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
+#[serde(tag = "kind", content = "count", rename_all = "snake_case")]
+pub enum NextStep {
+    Archived,
+    Review,
+    Hold,
+    Decisions(usize),
+    Reprint(usize),
+    Assign(usize),
+    Check(usize),
+    Choose(usize),
+    Fit(usize),
+    Checklist(usize),
+    Complete,
+}
 impl Build {
+    pub fn next_step(&self, orders: bool) -> NextStep {
+        use NextStep::*;
+        if self.archived {
+            return Archived;
+        }
+        let Ok(plan) = self.accepted() else {
+            return Review;
+        };
+        if self.draft.is_some() {
+            return Review;
+        }
+        if orders && plan.order.hold {
+            return Hold;
+        }
+        if !plan.pending.is_empty() {
+            return Decisions(plan.pending.len());
+        }
+        let mut retry = 0;
+        let mut pending = 0;
+        let mut fit = 0;
+        let mut open = BTreeSet::new();
+        for piece in &self.pieces {
+            pending += usize::from(piece.pending);
+            match piece.mark {
+                Mark::Retry => retry += 1,
+                Mark::Verified => fit += 1,
+                Mark::Open => {
+                    open.insert(&piece.id);
+                }
+                Mark::Fitted => {}
+            }
+        }
+        if retry > 0 {
+            return Reprint(retry);
+        }
+        if pending > 0 {
+            return Assign(pending);
+        }
+        if !open.is_empty() {
+            let count = open.len();
+            for id in self.batches.iter().flat_map(|batch| &batch.ids) {
+                open.remove(id);
+            }
+            return if count == open.len() {
+                Choose(count)
+            } else {
+                Check(count - open.len())
+            };
+        }
+        if fit > 0 {
+            return Fit(fit);
+        }
+        match self.checklist.iter().filter(|task| !task.done).count() {
+            0 => Complete,
+            n => Checklist(n),
+        }
+    }
+
     pub fn accepted(&self) -> Result<&Plan> {
         self.revisions
             .last()

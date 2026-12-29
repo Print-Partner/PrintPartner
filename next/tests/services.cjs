@@ -13,6 +13,7 @@ run(async (p, { restart, host }) => {
   const token = crypto.randomUUID()
   const notices = [],
     charges = []
+  let inventoryOffline = false
   let reads = 0
   const simulator = http.createServer(async (req, res) => {
     const chunks = []
@@ -42,6 +43,11 @@ run(async (p, { restart, host }) => {
         return
       case '/api/v1/spool':
         reads++
+        if (inventoryOffline) {
+          res.writeHead(503)
+          res.end('{}')
+          return
+        }
         res.end(
           JSON.stringify([
             spool,
@@ -138,6 +144,19 @@ run(async (p, { restart, host }) => {
     plan.parts[0].spool = id
     await command({ op: 'draft', build, plan })
     await command({ op: 'accept', build })
+    const balance = async () => (await api('state')).estimates[build].pinned[id].stock
+    assert.equal(await balance(), 120.5)
+    inventoryOffline = true
+    await api('spoolman', {}, 502)
+    assert.equal(await balance(), null)
+    assert.equal((await state(p)).stock.spools[id].grams, 120.5)
+    await p.reload()
+    await click(p, 'Stock')
+    await p.getByText('Last recorded · 120.5 g', { exact: true }).waitFor()
+    await shot(p, 'stale-inventory')
+    inventoryOffline = false
+    await api('spoolman', {})
+    assert.equal(await balance(), 120.5)
     const units = s.builds[build].pieces.slice(0, 2).map((v) => v.id)
     const evidence = (
       await command({
@@ -156,6 +175,7 @@ run(async (p, { restart, host }) => {
     )
     const row = rows.find((r) => r.status === 'unknown')
     assert.equal(row.details.before, 120.5)
+    assert.equal(await balance(), null)
     assert.deepEqual(charges, [['PUT', { use_weight: 10 }]])
     assert.equal(notices.length, 1)
     assert.equal(notices[0].event, 'inspected')
@@ -185,9 +205,12 @@ run(async (p, { restart, host }) => {
     await wait((rows) => rows.filter((v) => v.service === 'webhook' && v.status === 'applied').length === 2)
     assert.equal(charges.length, 1)
     assert.equal((await state(p)).builds[build].pieces[1].mark, 'retry')
+    await api('spoolman', {})
+    assert.equal(await balance(), 120.5)
     await api('services/spoolman', { enabled: false })
+    assert.equal(await balance(), null)
     await api('spoolman', {}, 409)
-    assert.equal(reads, 2)
+    assert.equal(reads, 5)
     console.log(
       'PASS Spoolman refresh, unknown stock, exactly one usage across restart and undo, redacted webhook, Home Assistant status and disabled service'
     )

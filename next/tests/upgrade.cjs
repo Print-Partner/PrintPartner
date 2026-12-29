@@ -30,7 +30,7 @@ run(async (p, { restart, stop, root }) => {
   assert.deepEqual(after.sources, before.sources)
   const info = JSON.parse(execFileSync(next, ['--identity']))
   assert.deepEqual(await (await p.request.get(new URL('/health/version', p.url()).href)).json(), info)
-  assert.equal(info.schema, 3)
+  assert.equal(info.schema, 4)
   await button(p, 'Import previous workshop').waitFor()
   const assets = await p.request.get(new URL('/app.js', p.url()).href)
   assert.ok(assets.ok())

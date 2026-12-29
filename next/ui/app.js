@@ -100,6 +100,7 @@ const bytes = (n) => (n > 1e6 ? (n / 1e6).toFixed(1) + ' MB' : Math.ceil(n / 102
 const formValues = (f) => Object.fromEntries(new FormData(f))
 let S,
   estimates,
+  nextSteps,
   me,
   view = 'builds',
   key = '',
@@ -166,6 +167,7 @@ function showConnection() {
 function disconnected(isOffline) {
   if (!me || offline === isOffline) return
   offline = isOffline
+  if (offline) stopCameras()
   $('#connection').innerHTML = offline ? esc(offlineText) + ' ' + btn('reconnect', 'Reconnect', 'link') : ''
   $('dialog .offline')?.remove()
   if (dialog.open && offline) $('#error')?.insertAdjacentHTML('beforebegin', offlineWarning())
@@ -208,12 +210,21 @@ async function snapshot() {
   const prior = S,
     version = S?.version
   const result = await api(
-    S && local.instance ? 'state?since=' + version + '&instance=' + local.instance : 'state'
+    S && local.instance
+      ? 'state?since=' +
+          version +
+          '&instance=' +
+          local.instance +
+          '&stock=' +
+          encodeURIComponent(local.stockAccount)
+      : 'state'
   )
   if (result.state) {
     if (!S || result.state.version >= S.version || (prior === S && local.instance !== result.instance)) {
       S = result.state
+      local.stockAccount = result.stock_account
       estimates = result.estimates
+      nextSteps = result.next_steps
       local.instance = result.instance
     }
   } else if (S && S === prior && S.version === version && result.version === version + 1) {
@@ -226,6 +237,7 @@ async function snapshot() {
       enumerable: true,
     })
     if (result.estimate) estimates[result.key] = result.estimate
+    nextSteps[result.key] = result.next_step
     if (result.farm) S.farm = result.farm
   } else if (S && result.version > S.version) {
     local.instance = null
@@ -333,7 +345,8 @@ function clearSession() {
   stream = null
   disconnected(false)
   versionHint = 0
-  me = S = estimates = null
+  stopCameras()
+  me = S = estimates = nextSteps = null
   closeModal()
   notice('')
   $('#update').replaceChildren()
@@ -524,6 +537,7 @@ window.onpopstate = () => {
 }
 function render() {
   if (!S || !me) return
+  stopCameras()
   epoch++
   document.documentElement.dataset.theme = S.settings.theme || 'system'
   $('header').innerHTML = `<div class="wrap bar">${logo}<nav aria-label="Workshop">${entries(nav)

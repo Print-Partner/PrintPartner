@@ -374,6 +374,7 @@ fn invoke(db: &mut Store, name: &str, mut args: Value) -> Result<Value> {
             for (id, b) in &state.builds {
                 let p = b.accepted().or_else(|_| b.working())?;
                 let mut v = json!({"id":id,"name":p.name,"created_at":b.started,"parts":p.parts.len(),"draft":b.draft.is_some(),"archived":b.archived,"verified":b.summary().0,"copies":b.pieces.len()});
+                v["next_step"] = json!(b.next_step(state.settings.orders));
                 if let Some(draft) = &b.draft {
                     v["draft_name"] = json!(draft.name);
                 }
@@ -391,7 +392,7 @@ fn invoke(db: &mut Store, name: &str, mut args: Value) -> Result<Value> {
         }
         ListKits {} => return Ok(json!(state.presets)),
         ListPrinters {} => return Ok(json!(state.farm.printers)),
-        ListStock {} => return Ok(json!(state.stock)),
+        ListStock {} => return Ok(json!(db.planning_stock()?.0.stock)),
         ListPendingActions {} => return Ok(json!(list(db)?)),
         GetPlanSnapshot { build } => {
             let b = state.build(&build)?;
@@ -413,7 +414,9 @@ fn invoke(db: &mut Store, name: &str, mut args: Value) -> Result<Value> {
         GetPlanReview { build } => {
             let p = plan(&build)?;
             let diff = state.preview(&build, &p, &Map::new(), "preview")?;
-            return Ok(json!({"diff":diff,"estimate":state.estimate(&p,&diff.units)}));
+            return Ok(
+                json!({"diff":diff,"estimate":db.planning_stock()?.0.estimate(&p,&diff.units)}),
+            );
         }
         GetRemaining { build } => {
             return Ok(json!(

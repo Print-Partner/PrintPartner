@@ -185,6 +185,16 @@ impl Store {
         self.store_event(e, blobs)
     }
     pub(crate) fn store_event(&mut self, e: Event, blobs: &Blobs) -> Result<History> {
+        let routing = if matches!(
+            &e.input.command,
+            crate::command::Command::Farm {
+                action: crate::farm::Action::Reflow { .. }
+            }
+        ) {
+            Some(self.planning_stock()?.0)
+        } else {
+            None
+        };
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -202,6 +212,24 @@ impl Store {
                 "A receipt was reused for another change.",
             )?;
             return Ok(serde_json::from_str(&receipt)?);
+        }
+        if let (
+            Some(current),
+            crate::command::Command::Farm {
+                action: crate::farm::Action::Reflow { moves },
+            },
+        ) = (routing, &e.input.command)
+            && !Arc::ptr_eq(&current, &self.state)
+        {
+            let valid = current.suggestions();
+            ensure(
+                moves.iter().all(|(job, target)| {
+                    valid
+                        .get(job)
+                        .is_some_and(|s| s.printer.as_ref() == Some(target))
+                }),
+                "Refresh inventory and review the proposed moves.",
+            )?;
         }
         // Admission rules can tighten without invalidating older journal receipts.
         if let crate::command::Command::Farm {

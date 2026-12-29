@@ -29,6 +29,7 @@ async function refreshFarm() {
   const existing = epoch,
     report = await api('farm')
   if (existing !== epoch || !S) return
+  if (report.base !== S.version) return
   observeStatus(local.farm, report)
   local.farm = report
   renderObservations(report)
@@ -39,8 +40,28 @@ async function refreshFarm() {
   const pane = $('#schedule')
   if (pane && report.base === S.version) pane.innerHTML = schedule(report.suggestions)
   if (view === 'all_production') updateWorkReport(report)
+  if (view === 'farm' && key === 'activity') await loadActivity()
+  if (view === 'farm' && key === 'cameras') syncCameraTiles()
 }
 function printerStatus(d, id) {
+  const service = values(d?.watch?.service || {})
+  const due = service.filter((r) => r.due)
+  const prior = lastGeneralService(id)
+  const dated = prior?.next && prior.next <= today()
+  const overdue = due.some((r) => r.overdue) || (dated && prior.next < today())
+  const count = due.length + Number(!!dated)
+  const label = overdue ? 'Service overdue' : 'Service due'
+  return (
+    liveReading(d, id) +
+    (count
+      ? `<div class="row">${badge(label + ' · ' + count, 'warn')}${owner() && view === 'today' ? btn('maintenance ' + id, 'Review service', 'link') : ''}</div>`
+      : '')
+  )
+}
+function signalLabel(s) {
+  return `${s.source === 'Hms' ? 'Bambu HMS' : s.source === 'PrintError' ? 'Bambu' : s.source} · ${s.code}`
+}
+function liveReading(d, id) {
   if (d?.unavailable) return badge('Unlock or replace the saved connection', 'warn')
   if (!d?.enabled) return badge(d?.configured ? 'Communication off' : 'Manual')
   const s = d.status
@@ -52,7 +73,8 @@ function printerStatus(d, id) {
     s.bed != null ? 'Bed ' + s.bed + ' °C' : '',
     s.nozzle != null ? 'Nozzle ' + s.nozzle + ' °C' : '',
   ].filter(Boolean)
-  return `<div class="row">${d.watch.unread ? badge(plural(d.watch.unread, 'alert'), 'warn') : ''}${badge(s.state, s.state === 'unreachable' ? 'warn' : 'ok')} ${esc(info.join(' · '))}</div><p class="small">${date(s.at * 1000)}</p>
+  return `<div class="row">${d.watch.unread ? badge(plural(d.watch.unread, 'alert'), 'warn') : ''}${badge(s.state, s.state === 'unreachable' || d.watch.signals.length ? 'warn' : 'ok')} ${esc(info.join(' · '))}</div><p class="small">${date(s.at * 1000)}</p>
+    ${d.watch.signals.map((signal) => `<p class="warn">${esc(signal.message)} · ${esc(signalLabel(signal))}</p>`).join('')}
     ${s.can_check ? `<div class="row">${badge(s.clear ? 'Ready' : 'Bed to clear', s.clear ? 'ok' : 'warn')} ${owner() ? btn('bedCheck ' + id + ' ' + s.observed + ' ' + (s.clear ? 'occupied' : 'clear'), s.clear ? 'Mark occupied' : 'Confirm clear bed', 'link') : ''}</div>` : ''}
     ${(s.slots || []).map((slot) => badge('AMS ' + slot.module + ' / ' + slot.slot + ' · ' + (slot.material || 'Unknown') + ' ' + (slot.color || ''))).join(' ')}`
 }
@@ -66,7 +88,7 @@ function printerCard(id, p) {
   return block(
     p.name,
     `<p>${esc(p.model)} · ${driverLabel[p.driver]} · ${p.nozzle} mm nozzle<br>${p.width} × ${p.depth} × ${p.height} mm</p>
-    <div class="row">${S.farm.rooms[id] ? badge(S.farm.rooms[id]) : ''}${S.farm.service[id]?.at(-1)?.next ? badge('Service ' + S.farm.service[id].at(-1).next) : ''}</div><div data-status="${id}">${printerStatus(status, id)}</div>
+    <div class="row">${S.farm.rooms[id] ? badge(S.farm.rooms[id]) : ''}${lastGeneralService(id)?.next ? badge('Service ' + lastGeneralService(id).next) : ''}</div><div data-status="${id}">${printerStatus(status, id)}</div>
     ${p.maintenance ? badge('Maintenance', 'warn') : p.offline ? badge('Offline', 'warn') : ''}${p.notes ? `<p class="text">${esc(p.notes)}</p>` : ''}
     <p class="small">${
       entries(p.slots)
@@ -226,10 +248,21 @@ function todayFarm() {
     (problems.length
       ? block('Check the printer before continuing', problems.map(([k, j]) => queueRow(k, j)).join(''))
       : '') +
-    (printRecords().length ? block('Check finished prints', printList()) : '')
+    (printRecords().length
+      ? block(
+          'Check finished prints',
+          printList(),
+          owner()
+            ? btn('matchGroup', 'Review matches') + btn('dismissPrints', 'Dismiss selected', 'link')
+            : ''
+        )
+      : '')
   )
 }
 pages.farm = () => {
+  const mode = farmModes().find(([name]) => name === key)
+  if (key && mode)
+    return title(mode[1], btn('go farm', 'Back to farm', 'outline'), 'Farm') + farmNavigation() + mode[2]()
   const rows = jobs(),
     active = rows.filter(([, j]) => !['finished', 'cancelled', 'failed'].includes(j.phase))
   const logged = rows.filter(([, j]) => !active.some(([id]) => S.farm.queue.jobs[id] === j))
@@ -244,6 +277,7 @@ pages.farm = () => {
         : '',
       serviceOn('farm') ? 'Communication available' : 'Manual mode'
     ) +
+    farmNavigation() +
     `<div class="flow"><div id="recognition"></div><div class="grid">${
       entries(S.farm.printers)
         .map(([k, p]) => printerCard(k, p))
@@ -339,7 +373,7 @@ function stage(build, preferred) {
     'Add sliced file',
     select('printer', 'Printer', printers(), bed) +
       '<p class="warn" id="differentPrinter" hidden>This printer differs from the plate. Check the bed, nozzle and G-code before queuing.</p>' +
-      field('file', 'G-code or binary G-code', '', 'file', 'accept=".gcode,.gco,.bgcode" required') +
+      '<div class="toolpath-picker"><label class="button outline"><span id="pickText">Choose sliced file</span><input type="file" name="file" accept=".gcode,.gco,.bgcode" required aria-describedby="pickedName"></label><span id="pickedName" aria-live="polite">G-code or binary G-code</span></div>' +
       field('minutes', 'Estimated minutes', 60, 'number', 'required min=0 max=100000') +
       select('intent', 'When you send', [
         ['upload', 'Upload only'],
@@ -348,8 +382,7 @@ function stage(build, preferred) {
       '<div id="preview"></div><p>Adding a file only queues it. Each upload requires a separate confirmation.</p>',
     'Add to queue',
     async (d) => {
-      if (!report || (file !== d.file && file?.name !== d.file?.name))
-        throw Error('Wait for the selected file preview.')
+      if (!report || file !== input.files[0]) throw Error('Wait for the selected file preview.')
       const data = new FormData()
       data.append('file', file)
       data.append(
@@ -386,6 +419,8 @@ function stage(build, preferred) {
   input.onchange = async () => {
     const current = ++number
     file = input.files[0]
+    $('#pickText').textContent = file ? 'Change sliced file' : 'Choose sliced file'
+    $('#pickedName').textContent = file?.name || 'G-code or binary G-code'
     report = null
     submit.disabled = true
     if (!file) {
@@ -782,10 +817,15 @@ function observeStatus(old, current) {
   for (const [k, d] of entries(current.devices)) {
     const a = d.watch.recent
     if (d.enabled && a && old.devices[k]?.watch.recent?.id !== a.id && !a.quiet && !a.seen) {
-      new Notification('Print Partner', {
+      const alert = new Notification('Print Partner', {
         body: S.farm.printers[k].name + ' · ' + a.message,
         tag: 'bed-' + k,
       })
+      alert.onclick = () => {
+        window.focus()
+        alert.close()
+        if (me && !dialog.open && !busy) act(null, () => go('today'))
+      }
     }
   }
 }
@@ -996,31 +1036,12 @@ actions.targets = async (id) => {
       btn('moveJob ' + id, 'Move')
   )
 }
-actions.maintenance = (id) => {
-  const records = S.farm.service[id] || []
-  modal(
-    'Service · ' + S.farm.printers[id].name,
-    field('note', 'Work performed', '', 'text', 'required maxlength=500') +
-      field('next', 'Next service (optional)', '', 'date') +
-      btn('room ' + id, 'Edit location', 'link') +
-      records
-        .slice()
-        .reverse()
-        .map(
-          (r) =>
-            `<article class="entry"><strong>${esc(r.note)}</strong><p>${date(r.at)}${r.next ? ' · Next ' + esc(r.next) : ''}</p></article>`
-        )
-        .join(''),
-    'Record service',
-    (d) => farmAction({ kind: 'service', printer: id, note: d.note, next: d.next || null })
-  )
-}
 actions.room = (id) =>
   modal(
     'Printer location',
     field('room', 'Room or bench', S.farm.rooms[id] || '', 'text', 'maxlength=100'),
     'Save location',
-    (d) => farmAction({ kind: 'location', printer: id, room: d.room })
+    (d) => farmAction({ kind: 'location', printer: id, room: d.room.trim() })
   )
 actions.watch = async (id) => {
   const { options, seconds, alerts } = await api('watch/' + id)
@@ -1035,7 +1056,7 @@ actions.watch = async (id) => {
       .join('')}</div>
  <p class="small">Only intervals between recent readings count. Time before monitoring and gaps count as unknown. These estimates never credit pieces.</p>
  ${options.camera ? btn('camera ' + id, 'View snapshot') : ''}
- ${alerts.length ? '<h3>Alerts</h3>' + alerts.map((a) => `<div class="row entry"><div class="grow">${esc(a.message)} ${a.quiet ? badge('Quiet') : ''}<p class="small">${date(a.at * 1000)}</p></div>${a.seen ? badge('Seen') : btn('seen ' + id + ' ' + a.id, 'Acknowledge')}</div>`).join('') : ''}
+ ${alerts.length ? '<h3>Alerts</h3>' + alerts.map((a) => `<div class="row entry"><div class="grow">${a.signal ? badge(nice(a.signal.kind), a.signal.kind === 'cleared' ? 'ok' : 'warn') : ''} ${esc(a.message)} ${a.signal ? `<span class="small">${esc(signalLabel(a.signal))}</span>` : ''} ${a.quiet ? badge('Quiet') : ''}<p class="small">${date(a.at * 1000)}</p></div>${a.seen ? badge('Seen') : btn('seen ' + id + ' ' + a.id, 'Acknowledge')}</div>`).join('') : ''}
  <h3>Monitoring</h3>${tick('quiet', 'Mute printer alerts during quiet hours', !!options.quiet)}
  <div class="fields">${field('from', 'From hour', period[0], 'number', 'min=0 max=23 required') + field('until', 'Until hour', period[1], 'number', 'min=0 max=23 required')}</div>
  <p class="small">Hours use the workshop host’s local clock. Quiet alerts stay in this list. Enable optional delivery in Settings.</p>

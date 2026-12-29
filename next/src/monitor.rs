@@ -18,6 +18,38 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::VecDeque;
 
+pub(crate) mod signals;
+
+const DAY: i64 = 86400;
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Period {
+    Day,
+    Week,
+    Month,
+}
+impl Period {
+    pub fn seconds(self) -> i64 {
+        match self {
+            Self::Day => DAY,
+            Self::Week => 7 * DAY,
+            Self::Month => 30 * DAY,
+        }
+    }
+}
+
+#[derive(Default, Serialize, Debug, PartialEq)]
+pub struct Activity {
+    printing: i64,
+    ready: i64,
+    occupied: i64,
+    paused: i64,
+    fault: i64,
+    unknown: i64,
+    longest_ready: i64,
+}
+
 #[derive(Default, Serialize, Deserialize, PartialEq, Debug, Clone, Copy)]
 #[serde(rename_all = "snake_case")]
 enum Condition {
@@ -37,6 +69,13 @@ pub(crate) fn idle(s: &Value) -> bool {
 }
 impl Condition {
     fn read(s: &Value) -> Self {
+        if let Some(signals) = s["signals"].as_array().filter(|list| !list.is_empty()) {
+            return if signals.iter().any(|signal| signal["kind"] == "failure") {
+                Self::Fault
+            } else {
+                Self::Paused
+            };
+        }
         match s["state"]
             .as_str()
             .unwrap_or_default()
@@ -45,7 +84,9 @@ impl Condition {
         {
             "running" | "printing" | "busy" | "preparing" | "prepare" | "processing" => Self::Busy,
             "paused" | "pause" | "pausing" | "attention" | "filament_change" => Self::Paused,
-            "error" | "stopped" | "failed" | "fault" | "aborted" | "cancelled" => Self::Fault,
+            "error" | "stopped" | "failed" | "fault" | "aborted" | "cancelled" | "canceled" => {
+                Self::Fault
+            }
             "ready" | "idle" | "standby" | "complete" | "completed" | "finished" | "finish"
                 if s["clear"] == true =>
             {
@@ -75,6 +116,11 @@ struct Watch {
     condition: Condition,
     last_known: Option<Condition>,
     day: VecDeque<Interval>,
+    // The journal identifies the current cycle. Only confirmed intervals on this host count.
+    #[serde(default)]
+    meters: Map<i64>,
+    #[serde(default)]
+    active: Map<signals::Signal>,
     alerts: VecDeque<Alert>,
 }
 #[derive(Serialize, Deserialize)]
@@ -87,6 +133,8 @@ struct Interval {
 struct Alert {
     id: uuid::Uuid,
     at: i64,
+    #[serde(default)]
+    signal: Option<signals::Signal>,
     message: String,
     seen: bool,
     quiet: bool,
@@ -130,9 +178,10 @@ impl Watch {
         quiet: bool,
     ) -> Option<&Alert> {
         if t < self.sample {
-            self.day.clear()
+            self.condition = Condition::Unknown;
+            return None;
         }
-        let from = self.sample.max(t - 86400);
+        let from = self.sample.max(t - 30 * DAY);
         if from < t && self.sample != 0 {
             let state = if condition != Condition::Unknown
                 && session == self.session
@@ -156,7 +205,7 @@ impl Watch {
                 })
             }
         }
-        while self.day.front().is_some_and(|i| i.end <= t - 86400) || self.day.len() > 4096 {
+        while self.day.front().is_some_and(|i| i.end <= t - 30 * DAY) || self.day.len() > 16384 {
             self.day.pop_front();
         }
         self.session = session.into();
@@ -169,13 +218,13 @@ impl Watch {
         if prior == Some(condition) {
             return None;
         }
-        if matches!(condition, Condition::Fault | Condition::Paused)
-            || (condition == Condition::Occupied
-                && matches!(prior, Some(Condition::Busy | Condition::Paused)))
+        if condition == Condition::Occupied
+            && matches!(prior, Some(Condition::Busy | Condition::Paused))
         {
             self.alerts.push_front(Alert {
                 id: uuid::Uuid::new_v4(),
                 at: t,
+                signal: None,
                 message: condition.label().into(),
                 seen: false,
                 quiet,
@@ -185,19 +234,74 @@ impl Watch {
         }
         None
     }
-    fn totals(&self, t: i64) -> Map<i64> {
-        let mut result = Map::new();
-        let mut unknown = 86400;
-        for i in &self.day {
-            if i.state != Condition::Unknown {
-                let seconds = (i.end.min(t) - i.start.max(t - 86400)).max(0);
-                unknown -= seconds;
-                *result.entry(i.state.label().into()).or_default() += seconds;
-            }
+    fn count_usage(&mut self, from: i64, t: i64, tasks: Option<&Map<crate::farm::Reminder>>) {
+        let previous = std::mem::take(&mut self.meters);
+        let printing = self
+            .day
+            .back()
+            .is_some_and(|i| i.end == t && i.state == Condition::Busy && i.start <= from);
+        for r in tasks.into_iter().flat_map(Map::values) {
+            // Start with the first whole second after the service, even inside a long print.
+            let elapsed = if printing {
+                (t - from.max((r.since + 999) / 1000)).max(0)
+            } else {
+                0
+            };
+            self.meters.insert(
+                r.cycle.clone(),
+                previous.get(&r.cycle).copied().unwrap_or_default() + elapsed,
+            );
         }
-        result.insert("Unknown".into(), unknown);
-        result
     }
+    fn progress(&self, r: &crate::farm::Reminder, t: i64) -> Value {
+        let seconds = self.meters.get(&r.cycle).copied().unwrap_or_default();
+        let limit = i64::from(r.hours) * 3600;
+        let deadline = r.days.map(|d| r.since / 1000 + i64::from(d) * DAY);
+        json!({"seconds":seconds,"deadline":deadline,"due":seconds>=limit || deadline.is_some_and(|d|t>=d),"overdue":seconds>limit || deadline.is_some_and(|d|t>d)})
+    }
+    fn activity(&self, t: i64, period: Period) -> Activity {
+        let duration = period.seconds();
+        let mut a = Activity {
+            unknown: duration,
+            ..Activity::default()
+        };
+        for i in &self.day {
+            let seconds = (i.end.min(t) - i.start.max(t - duration)).max(0);
+            match i.state {
+                Condition::Busy => a.printing += seconds,
+                Condition::Available => {
+                    a.ready += seconds;
+                    a.longest_ready = a.longest_ready.max(seconds);
+                }
+                Condition::Occupied => a.occupied += seconds,
+                Condition::Paused => a.paused += seconds,
+                Condition::Fault => a.fault += seconds,
+                Condition::Unknown => continue,
+            };
+            a.unknown -= seconds;
+        }
+        a
+    }
+    fn totals(&self, t: i64) -> Map<i64> {
+        let a = self.activity(t, Period::Day);
+        use Condition::*;
+        let mut counts: Map<_> = [
+            (Busy, a.printing),
+            (Available, a.ready),
+            (Occupied, a.occupied),
+            (Paused, a.paused),
+            (Fault, a.fault),
+        ]
+        .into_iter()
+        .filter(|(_, n)| *n > 0)
+        .map(|(c, n)| (c.label().into(), n))
+        .collect();
+        counts.insert("Unknown".into(), a.unknown);
+        counts
+    }
+}
+pub fn activity(db: &Store, k: &str, t: i64, period: Period) -> Result<Activity> {
+    Ok(Watch::load(db, k)?.activity(t, period))
 }
 pub fn observe(db: &Store, k: &str, status: &Value) -> Result<()> {
     let mut w = Watch::load(db, k)?;
@@ -205,21 +309,26 @@ pub fn observe(db: &Store, k: &str, status: &Value) -> Result<()> {
     let t = now();
     let tx = db.db.unchecked_transaction()?;
     crate::recognition::observe(db, k, status)?;
+    let from = w.sample;
+    let mut events = w.transitions(t, status, quiet)?;
     if let Some(alert) = w.sample(
         t,
         status["instance"].as_str().unwrap_or_default(),
         Condition::read(status),
         quiet,
-    ) && !quiet
-    {
+    ) {
+        events.push(alert.id);
+    }
+    for id in events.into_iter().filter(|_| !quiet) {
         crate::services::notify(
             &tx,
             "attention",
-            &alert.id.to_string(),
+            &id.to_string(),
             db.read().version,
             t * 1000,
         )?;
     }
+    w.count_usage(from, t, db.read().farm.reminders.get(k));
     db.set_private(&format!("observations/{k}"), &serde_json::to_string(&w)?)?;
     db.set_private(&format!("status/{k}"), &serde_json::to_string(status)?)?;
     tx.commit()?;
@@ -228,8 +337,18 @@ pub fn observe(db: &Store, k: &str, status: &Value) -> Result<()> {
 pub fn summary(db: &Store, k: &str, s: Option<&Value>) -> Result<Value> {
     let w = Watch::load(db, k)?;
     let o = options(db, k)?;
+    let t = now();
+    let service: Map<_> = db
+        .read()
+        .farm
+        .reminders
+        .get(k)
+        .into_iter()
+        .flatten()
+        .map(|(id, r)| (id.clone(), w.progress(r, t)))
+        .collect();
     Ok(
-        json!({"condition":s.map(Condition::read).unwrap_or_default(),"recent":w.alerts.front(),
+        json!({"signals":w.active.values().collect::<Vec<_>>(),"service":service,"condition":s.map(Condition::read).unwrap_or_default(),"recent":w.alerts.front(),
         "unread":w.alerts.iter().filter(|a|!a.seen).count(),"camera":!o.camera.is_empty()}),
     )
 }
@@ -327,6 +446,91 @@ fn enabled_camera(host: &Host, k: &str) -> Result<String> {
 mod tests {
     use super::*;
     #[test]
+    fn activity_clips_at_each_boundary_and_does_not_bridge_gaps() {
+        use Condition::*;
+        let mut w = Watch::default();
+        let end = 40 * DAY;
+        for start in [end - 30 * DAY, end - 7 * DAY, end - DAY] {
+            w.sample(start - 30, "a", Available, false);
+            w.sample(start + 30, "a", Busy, false);
+            w.sample(start + 70, "a", Unknown, false);
+            w.sample(start + 80, "a", Available, false);
+            w.sample(start + 120, "b", Available, false);
+            w.sample(start + 135, "b", Busy, false);
+            w.sample(start + 145, "b", Occupied, false);
+        }
+        let w: Watch = serde_json::from_slice(&serde_json::to_vec(&w).unwrap()).unwrap();
+        for (period, known, ready, printing, longest) in [
+            (Period::Day, 55, 45, 10, 30),
+            (Period::Week, 140, 120, 20, 60),
+            (Period::Month, 225, 195, 30, 60),
+        ] {
+            assert_eq!(
+                w.activity(end, period),
+                Activity {
+                    printing,
+                    ready,
+                    longest_ready: longest,
+                    unknown: period.seconds() - known,
+                    ..Default::default()
+                }
+            );
+        }
+        assert_eq!(w.totals(end)["Available"], 45);
+        assert_eq!(w.activity(end + 30 * DAY, Period::Month).unknown, 30 * DAY);
+    }
+
+    #[test]
+    fn service_cycles_survive_a_restart_and_reset_independently() {
+        let task = crate::farm::Reminder {
+            task: "Nozzle".into(),
+            cycle: "first".into(),
+            since: 100_050,
+            hours: 1,
+            days: Some(2),
+        };
+        let mut tasks = Map::from([
+            ("a".into(), task.clone()),
+            (
+                "b".into(),
+                crate::farm::Reminder {
+                    cycle: "second".into(),
+                    ..task.clone()
+                },
+            ),
+        ]);
+        let mut w = Watch::default();
+        let read = |w: &mut Watch, t, session, tasks: &Map<_>| {
+            let from = w.sample;
+            w.sample(t, session, Condition::Busy, false);
+            w.count_usage(from, t, Some(tasks));
+        };
+        for t in (90..=3690).step_by(60) {
+            read(&mut w, t, "a", &tasks);
+        }
+        assert_eq!(w.progress(&task, 3690)["seconds"], 3589);
+        assert_eq!(w.progress(&task, 3690)["due"], false);
+        assert_eq!(w.progress(&task, 100 + DAY * 2)["due"], true);
+        let mut w: Watch = serde_json::from_slice(&serde_json::to_vec(&w).unwrap()).unwrap();
+        read(&mut w, 3700, "b", &tasks);
+        read(&mut w, 3711, "b", &tasks);
+        assert_eq!(w.progress(&task, 3711)["due"], true);
+        assert_eq!(w.progress(&task, 3711)["overdue"], false);
+        let a = tasks.get_mut("a").unwrap();
+        a.cycle = "replacement".into();
+        a.since = 3_715_000;
+        assert_eq!(w.progress(a, 3715)["seconds"], 0);
+        read(&mut w, 3720, "b", &tasks);
+        read(&mut w, 3690, "b", &tasks);
+        read(&mut w, 3730, "b", &tasks);
+        read(&mut w, 4000, "b", &tasks);
+        assert_eq!(
+            w.meters,
+            Map::from([("replacement".into(), 5), ("second".into(), 3609)])
+        );
+        assert_eq!(w.progress(&tasks["b"], 4000)["overdue"], true);
+    }
+    #[test]
     fn only_confirmable_states_are_eligible_for_start() {
         for state in [
             "stopped",
@@ -348,7 +552,10 @@ mod tests {
         let mut w = Watch::default();
         assert!(silent(Some([22, 6]), 23) && silent(Some([22, 6]), 5) && !silent(Some([22, 6]), 6));
         assert!(w.sample(100, "a", Busy, false).is_none());
-        assert_eq!(w.sample(130, "a", Paused, true).unwrap().message, "Paused");
+        w.sample(130, "a", Paused, true);
+        let paused = json!({"state":"paused","signals":signals::state(signals::Source::Moonraker,&json!("paused"),&Value::Null)});
+        assert_eq!(w.transitions(130, &paused, true).unwrap().len(), 1);
+        assert!(w.transitions(132, &paused, true).unwrap().is_empty());
         assert!(w.sample(160, "a", Unknown, false).is_none());
         assert!(w.sample(400, "b", Paused, false).is_none());
         assert_eq!(

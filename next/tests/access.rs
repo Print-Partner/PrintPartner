@@ -137,6 +137,45 @@ async fn access_local_only_and_private() {
         .await
         .unwrap();
     assert_eq!(me["device"]["access"], "viewer");
+    for path in ["watch/printer", "photo/printer"] {
+        assert_eq!(
+            post(path)
+                .header("cookie", &tablet)
+                .json(&json!({"camera":""}))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            403
+        );
+    }
+    assert_eq!(
+        get("watch/printer")
+            .header("cookie", &tablet)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        403
+    );
+    assert_eq!(
+        get("activity?range=week")
+            .header("cookie", &tablet)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        200
+    );
+    assert_eq!(
+        get("activity?range=any")
+            .header("cookie", &owner)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        400
+    );
     let revoke = format!("revoke/{}", me["device"]["id"].as_str().unwrap());
     assert_eq!(
         post(&revoke)

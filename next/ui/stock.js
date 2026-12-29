@@ -8,8 +8,9 @@ function availability(id) {
   return `<p>${item.on_hand} ${esc(item.unit)} on hand · ${reserved} reserved · ${free < 0 ? badge(-free + ' over-reserved', 'warn') : free + ' available'}</p>`
 }
 function spoolRow(k, s) {
+  const stale = s.provider && s.provider !== local.stockAccount
   const receipts = entries(S.stock.deductions).filter(([, d]) => d[0] === k && d[1] > 0)
-  return `<div class="row entry"><div class="grow"><strong><i class="dot" style="background:${s.color}"></i> ${esc(s.label)}</strong><p>${esc(s.material)} · ${esc(s.color)} · ${grams(s.grams)}</p>${s.provider ? badge('Spoolman ' + s.remote) : ''}</div>
+  return `<div class="row entry"><div class="grow"><strong><i class="dot" style="background:${s.color}"></i> ${esc(s.label)}</strong><p>${esc(s.material)} · ${esc(s.color)} · ${stale ? 'Stock unknown' : grams(s.grams)}</p>${stale && s.grams != null ? badge('Last recorded · ' + grams(s.grams), 'warn') : ''} ${s.provider ? badge('Spoolman ' + s.remote) : ''}</div>
     ${owner() && !s.provider ? btn('consume ' + k, 'Use') + tool('spool ' + k, 'Edit ' + s.label, 'pen') : ''}</div>
     ${receipts.length ? `<details><summary>Consumption</summary>${receipts.map(([id, d]) => `<div class="row"><span class="grow">${grams(d[1])} used</span>${owner() ? btn('reverseGram ' + id, 'Reverse', 'link', 'undo') : ''}</div>`).join('')}</details>` : ''}`
 }
@@ -39,9 +40,12 @@ pages.stock = () =>
   )}
     ${block(
       'Filament',
-      entries(S.stock.spools)
-        .map(([id, s]) => spoolRow(id, s))
-        .join('') || empty('Track color, material and grams for each physical spool.'),
+      (values(S.stock.spools).some((s) => s.provider && s.provider !== local.stockAccount)
+        ? '<p class="warn">Refresh Spoolman inventory to use saved balances for planning.</p>'
+        : '') +
+        entries(S.stock.spools)
+          .map(([id, s]) => spoolRow(id, s))
+          .join('') || empty('Track color, material and grams for each physical spool.'),
       owner() ? btn('services', 'Spoolman') : ''
     )}</div>`
 function filamentReport(e) {
@@ -49,9 +53,17 @@ function filamentReport(e) {
     <p>${n.pieces} pieces · ${grams(n.grams)} known ${n.unknown ? ' · ' + n.unknown + ' unknown weights' : ''}</p><p>Stock ${grams(n.stock)} · matching total ${grams(n.total)} · ${n.short == null ? 'shortfall unknown' : n.short ? badge(grams(n.short) + ' short', 'warn') : badge('Enough', 'ok')}</p></article>`
   return block(
     'Filament for remaining copies',
-    entries(e.materials)
-      .map(([k, n]) => row(k, n))
-      .join('') +
+    (values(S.stock.spools).some(
+      (s) =>
+        s.provider &&
+        s.provider !== local.stockAccount &&
+        Object.hasOwn(e.materials, s.color.toUpperCase() + ' · ' + s.material.trim().toLowerCase())
+    )
+      ? '<p class="warn">Some weights need a Spoolman refresh. Saved balances are in Stock.</p>'
+      : '') +
+      entries(e.materials)
+        .map(([k, n]) => row(k, n))
+        .join('') +
       (entries(e.pinned).length
         ? '<h3>Assigned spools</h3>' +
           entries(e.pinned)
@@ -61,7 +73,14 @@ function filamentReport(e) {
   )
 }
 function supplyLine(b, id, r) {
-  const s = b.supply[id] || { received: 0, reserved: 0, ordered: 0, used_kit: 0, used_shared: 0, installed: 0 }
+  const s = b.supply[id] || {
+    received: 0,
+    reserved: 0,
+    ordered: 0,
+    used_kit: 0,
+    used_shared: 0,
+    installed: 0,
+  }
   const used = s.used_kit + s.used_shared
   const need = Math.max(0, r.required - s.received - s.reserved - used)
   return `<div class="entry"><div class="row"><div class="grow"><strong>${esc(labelItem(S.stock.items[id]))}</strong><p>${r.required} required · ${r.expected} expected in kit · ${s.received + s.used_kit} received</p></div>${editable(b) && Object.hasOwn(accept(b).hardware, id) ? btn('buildStock ' + id, 'Record') : owner() && s.reserved ? btn('releaseStock ' + id + ' ' + key, 'Release') : ''}</div>
@@ -82,7 +101,7 @@ sections.overview = (b, p) => {
   return `<div class="split"><div class="flow">${block(
     'Build overview',
     `<p>Revision ${b.revisions.length} · ${plural(p.parts.length, 'part')} · ${n} of ${b.pieces.length} fitted</p>${p.brief ? `<p class="text">${esc(p.brief)}</p>` : ''}${S.settings.orders && p.order.request ? `<h3>Customer request</h3><p class="text">${esc(p.order.request)}</p>` : ''}
-    ${p.pending.map((t) => badge(t, 'warn')).join(' ')}<div class="row">${btn('go build ' + key + ' bench', 'Open bench', 'primary', 'cube') + btn('documents', 'Kit documents', 'outline', 'file')}</div>`
+    ${p.pending.map((t) => badge(t, 'warn')).join(' ')}<div class="row">${nextLink(key, 'primary') + btn('documents', 'Kit documents', 'outline', 'file')}</div>`
   )}
     ${enabled('quotes', e.grams > 0 || e.minutes > 0) ? block('Remaining cost estimate', `<p>${grams(e.grams)} · ${e.minutes} minutes recorded</p><strong>${e.quote == null ? 'Incomplete estimate' : esc(S.settings.currency || 'USD') + ' ' + e.quote.toFixed(2)}</strong><p>${e.unknown_times} times unknown · ${e.unknown_weights} weights unknown</p><p>Machine time ${S.settings.machine_hour}/h · material ${S.settings.kg_cost}/kg</p>`) : ''}
     ${enabled('hardware', entries(p.hardware).length > 0) ? sections.hardware(b, p) : ''}

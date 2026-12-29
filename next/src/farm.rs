@@ -89,6 +89,10 @@ pub struct Evidence {
 pub struct Farm {
     #[serde(default)]
     pub rooms: Map<String>,
+    #[serde(default, skip_serializing_if = "Map::is_empty")]
+    pub positions: Map<u16>,
+    #[serde(default, skip_serializing_if = "Map::is_empty")]
+    pub reminders: Map<Map<Reminder>>,
     #[serde(default)]
     pub service: Map<Vec<ServiceEntry>>,
     #[serde(default)]
@@ -108,10 +112,45 @@ pub struct ServiceEntry {
     pub at: i64,
     pub note: String,
     pub next: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub completed: Option<Completion>,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Completion {
+    pub task: String,
+    pub parts: String,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Reminder {
+    pub task: String,
+    pub hours: u32,
+    pub days: Option<u32>,
+    pub since: i64,
+    pub cycle: Id,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Action {
+    Place {
+        printer: Id,
+        cell: Option<u16>,
+    },
+    Remind {
+        printer: Id,
+        task: String,
+        hours: u32,
+        days: Option<u32>,
+    },
+    ServiceDone {
+        printer: Id,
+        reminder: Id,
+        parts: String,
+        note: String,
+    },
+    RetireReminder {
+        printer: Id,
+        reminder: Id,
+    },
     Location {
         printer: Id,
         room: String,
@@ -266,7 +305,7 @@ impl State {
         )?;
         Ok(())
     }
-    fn demand(
+    pub(crate) fn demand(
         &self,
         job: &Job,
         k: &str,
@@ -555,10 +594,121 @@ impl State {
             self.farm.undo_token = None
         }
         match action {
+            Place { printer, cell } => {
+                let name = self.printer(printer)?.name.clone();
+                require(
+                    cell.is_none_or(|n| (1..=300).contains(&n)),
+                    "Choose a shelf position.",
+                )?;
+                let room = |key: &str| self.farm.rooms.get(key).map(String::as_str).unwrap_or("");
+                let prior = self.farm.positions.remove(printer);
+                if let Some(to) = cell {
+                    let displaced = self
+                        .farm
+                        .positions
+                        .iter()
+                        .find(|(k, pos)| **pos == *to && room(k) == room(printer))
+                        .map(|(k, _)| k.clone());
+                    if let Some(k) = displaced {
+                        if let Some(from) = prior {
+                            self.farm.positions.insert(k, from);
+                        } else {
+                            self.farm.positions.remove(&k);
+                        }
+                    }
+                    self.farm.positions.insert(printer.clone(), *to);
+                }
+                Ok(format!("Moved {name} in the room layout"))
+            }
+            Remind {
+                printer,
+                task,
+                hours,
+                days,
+            } => {
+                let name = self.printer(printer)?.name.clone();
+                text(task, 100, "a service task")?;
+                require(
+                    (1..=100_000).contains(hours) && days.is_none_or(|d| (1..=3650).contains(&d)),
+                    "Choose 1 to 100,000 print hours and up to 3,650 days.",
+                )?;
+                let tasks = self.farm.reminders.entry(printer.clone()).or_default();
+                require(
+                    tasks.len() < 64 && !tasks.values().any(|r| clean(&r.task) == clean(task)),
+                    "Use a different task name, up to 64 reminders per printer.",
+                )?;
+                tasks.insert(
+                    id.into(),
+                    Reminder {
+                        task: task.trim().into(),
+                        hours: *hours,
+                        days: *days,
+                        since: at,
+                        cycle: id.into(),
+                    },
+                );
+                Ok(format!("Added service reminder for {name}"))
+            }
+            RetireReminder { printer, reminder } => {
+                let name = self.printer(printer)?.name.clone();
+                let old = self
+                    .farm
+                    .reminders
+                    .get_mut(printer)
+                    .and_then(|tasks| tasks.remove(reminder))
+                    .ok_or_else(|| Error::Conflict("This reminder has changed.".into()))?;
+                Ok(format!("Stopped reminder for {name} · {}", old.task))
+            }
+            ServiceDone {
+                printer,
+                reminder,
+                parts,
+                note,
+            } => {
+                let name = self.printer(printer)?.name.clone();
+                if !parts.is_empty() {
+                    text(parts, 240, "the parts used")?;
+                }
+                if !note.is_empty() {
+                    text(note, 500, "a service note")?;
+                }
+                let r = self
+                    .farm
+                    .reminders
+                    .get_mut(printer)
+                    .and_then(|tasks| tasks.get_mut(reminder))
+                    .ok_or_else(|| Error::Conflict("This reminder has changed.".into()))?;
+                r.cycle = id.into();
+                r.since = at;
+                self.farm
+                    .service
+                    .entry(printer.clone())
+                    .or_default()
+                    .push(ServiceEntry {
+                        at,
+                        note: note.clone(),
+                        next: None,
+                        completed: Some(Completion {
+                            task: r.task.clone(),
+                            parts: parts.clone(),
+                        }),
+                    });
+                Ok(format!("Serviced {name} · {}", r.task))
+            }
             Location { printer, room } => {
                 self.printer(printer)?;
                 if !room.is_empty() {
                     text(room, 100, "a printer location")?;
+                }
+                if self
+                    .farm
+                    .rooms
+                    .get(printer)
+                    .map(String::as_str)
+                    .unwrap_or("")
+                    != room
+                {
+                    self.farm.positions.remove(printer);
                 }
                 self.farm.rooms.insert(printer.clone(), room.clone());
                 Ok("Saved printer location".into())
@@ -582,6 +732,7 @@ impl State {
                     .or_default()
                     .push(ServiceEntry {
                         at,
+                        completed: None,
                         note: note.clone(),
                         next: next.clone(),
                     });

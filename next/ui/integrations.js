@@ -158,17 +158,33 @@ actions.setupService = (name) => {
         automatic: !!d.automatic,
         events: Object.keys(eventsForDelivery).filter((k) => d[k]),
       })
+      if (spool) {
+        await snapshot()
+        render()
+      }
       await actions.services()
     }
   )
 }
 actions.disableService = async (name) => {
   await api('services/' + name, { enabled: false })
+  if (name === 'spoolman') {
+    await snapshot()
+    render()
+  }
   await actions.services()
 }
 actions.readSpools = async () => {
-  const { count, skipped } = await api('spoolman', {})
-  await snapshot()
+  let result
+  try {
+    result = await api('spoolman', {})
+  } finally {
+    if (me && !offline) {
+      await snapshot()
+      render()
+    }
+  }
+  const { count, skipped } = result
   closeModal()
   await go('stock')
   notice(

@@ -1224,3 +1224,215 @@ dialog button[type=submit]{touch-action:manipulation}
 .times{display:grid;grid-template-columns:repeat(auto-fit,minmax(126px,1fr));gap:16px}
 .times progress{max-width:100%;height:6px;accent-color:#13756b}
 img.frame{width:100%;height:auto;max-height:60vh;object-fit:contain}
+
+.shelves {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 14px;
+  margin-top: 18px;
+}
+.shelf {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+  background: var(--paper);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  padding: 16px;
+  overflow-wrap: anywhere;
+}
+.shelf[draggable='true'] {
+  cursor: grab;
+}
+.shelf.empty-cell {
+  min-height: 96px;
+  align-items: center;
+  justify-content: center;
+  background: transparent;
+  border: 2px dashed var(--line);
+}
+.shelf h3 {
+  margin: 0;
+}
+.unplaced .shelf {
+  border-color: var(--blue);
+  background: var(--tint);
+}
+.slotlist {
+  display: grid;
+  gap: 6px;
+  flex: 1 1 auto;
+  color: var(--dim);
+  font-size: 14px;
+}
+.viewfinder {
+  display: grid;
+  place-items: center;
+  aspect-ratio: 16/10;
+  background: var(--soft);
+  color: var(--dim);
+  border-radius: 12px;
+  overflow: hidden;
+  margin-top: 12px;
+}
+.viewfinder > svg {
+  width: 40px;
+  height: 40px;
+}
+.viewfinder button {
+  padding: 0;
+  border: 0;
+  background: none;
+  width: 100%;
+  height: 100%;
+  cursor: zoom-in;
+}
+.viewfinder button:focus-visible {
+  outline-offset: -4px;
+}
+.viewfinder img,
+.enlarged img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+.enlarged img {
+  max-height: 70vh;
+}
+.activity-key,
+.activity-key span {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.activity-key {
+  margin: 24px 0 16px;
+  font-size: 13px;
+  color: var(--dim);
+  gap: 16px;
+}
+.activity-key i {
+  width: 12px;
+  height: 12px;
+  border-radius: 3px;
+}
+.time-printing {
+  background: var(--blue);
+}
+.time-ready {
+  background: var(--green);
+}
+.time-occupied {
+  background: #b48636;
+}
+.time-paused {
+  background: #8b66bf;
+}
+.time-fault {
+  background: var(--hot);
+}
+.time-unknown {
+  background: repeating-linear-gradient(120deg, var(--line) 0 2px, var(--soft) 2px 7px);
+}
+.activity-line {
+  display: grid;
+  grid-template-columns: minmax(105px, 22%) 1fr;
+  align-items: center;
+  gap: 12px;
+  margin: 12px 0;
+}
+.activity-line strong {
+  overflow-wrap: anywhere;
+}
+.timebar {
+  display: flex;
+  height: 18px;
+  border-radius: 5px;
+  overflow: hidden;
+}
+.activity-table {
+  width: 100%;
+  margin: 24px 0;
+  border-collapse: collapse;
+  font-variant-numeric: tabular-nums;
+}
+.activity-table :is(td, th) {
+  text-align: left;
+  border-bottom: 1px solid var(--line);
+  padding: 14px 6px;
+  overflow-wrap: anywhere;
+}
+.activity-table th[scope='row'] {
+  max-width: 220px;
+}
+.activity-table .link {
+  padding: 0;
+}
+.activity-table .tag {
+  display: table;
+  margin-top: 4px;
+}
+@media (max-width: 950px) {
+  .activity-table,
+  .activity-table tr,
+  .activity-table tbody {
+    display: block;
+  }
+  .activity-table tr {
+    margin-bottom: 20px;
+  }
+  .activity-table thead tr {
+    display: flex;
+    flex-wrap: wrap;
+  }
+  .activity-table td {
+    display: flex;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 8px;
+  }
+  .activity-table td:before {
+    content: attr(data-label);
+    color: var(--dim);
+  }
+  .activity-table th[scope='row'] {
+    max-width: none;
+    display: block;
+    background: var(--soft);
+  }
+}
+@media (max-width: 740px) {
+  .shelves {
+    grid-template-columns: 1fr;
+  }
+  .shelf.empty-cell {
+    min-height: 52px;
+  }
+}
+.toolpath-picker {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  align-items: center;
+}
+.toolpath-picker label {
+  position: relative;
+  overflow: hidden;
+}
+.toolpath-picker label:focus-within {
+  outline: 3px solid var(--hot);
+  outline-offset: 3px;
+}
+.toolpath-picker input[type='file'] {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+#pickedName {
+  flex: 1 1 180px;
+  overflow-wrap: anywhere;
+}

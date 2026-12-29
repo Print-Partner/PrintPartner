@@ -11,12 +11,16 @@ function orderFields(o = {}, full = false) {
     : ''
 }
 function headerFields(p = {}) {
-  return field('name', 'Build name', p.name, 'text', 'required maxlength="96" autofocus') + orderFields(p.order)
+  return (
+    field('name', 'Build name', p.name, 'text', 'required maxlength="96" autofocus') + orderFields(p.order)
+  )
 }
 function identity(d, p = {}) {
   return {
     name: d.name.trim(),
-    order: S.settings.orders ? { ...p.order, customer: d.customer, number: d.number, due: d.due } : p.order || {},
+    order: S.settings.orders
+      ? { ...p.order, customer: d.customer, number: d.number, due: d.due }
+      : p.order || {},
   }
 }
 function progress(b) {
@@ -26,25 +30,38 @@ function progress(b) {
     ? `<div class="meter"><div class="row"><strong>${n} of ${total} verified</strong><span class="grow"></span>${total - n} left</div><progress value="${n}" max="${total}" aria-label="Verified pieces"></progress></div>`
     : badge('Draft')
 }
-function nextAction(b) {
-  if (b.archived) return ['history', 'View record']
-  if (!accept(b) || b.draft) return ['plan', 'Review plan']
-  if (b.pieces.some((u) => u.mark === 'retry')) return ['bench', 'Reprint']
-  if (b.pieces.some((u) => u.pending)) return ['bench', 'Assign credit']
-  if (b.pieces.every(verified))
-    return b.pieces.every((u) => u.mark === 'fitted') ? ['history', 'Complete'] : ['assembly', 'Fit pieces']
-  if (b.batches.some((g) => g.ids.some((i) => b.pieces.some((u) => u.id === i && !verified(u)))))
-    return ['bench', 'Check batch']
-  return ['bench', 'Choose pieces']
+const stepLinks = {
+  archived: ['history', 'View record'],
+  review: ['plan', 'Review plan'],
+  hold: ['plan', 'Review hold'],
+  decisions: ['plan', 'Resolve decisions'],
+  reprint: ['bench', 'Reprint'],
+  assign: ['bench', 'Assign credit'],
+  check: ['bench', 'Check batch'],
+  choose: ['bench', 'Choose pieces'],
+  fit: ['assembly', 'Fit pieces'],
+  checklist: ['notes', 'Finish checklist'],
+  complete: ['history', 'Complete'],
+}
+function nextLink(k, style = 'outline') {
+  const { kind, count } = nextSteps[k]
+  const [target, label] = stepLinks[kind]
+  return btn('go build ' + k + ' ' + target, count ? label + ' · ' + count : label, style, 'right')
+}
+function stockHint(k) {
+  const estimate = estimates[k]
+  if (!estimate || !['choose', 'reprint'].includes(nextSteps[k].kind)) return ''
+  const needs = [...values(estimate.materials), ...values(estimate.pinned)]
+  if (needs.some((n) => n.short > 0)) return badge('Filament short', 'warn')
+  return needs.some((n) => n.short == null) ? badge('Check filament') : ''
 }
 function buildRow(k, b, selectable = true) {
-  const p = accept(b) || working(b),
-    [t, a] = nextAction(b)
+  const p = accept(b) || working(b)
   return `<article class="buildrow" data-row="${k}">${selectable && owner() ? tick('bulk', '', false, `value="${k}" aria-label="Select ${esc(p.name)}"`) : ''}
     ${p.parts.length ? model(p.parts[0]) : ''}<div class="grow"><button type="button" class="name" data-act="go build ${k}">${esc(p.name)}</button>
-    <div class="row small">${esc([p.kit, p.size, p.variant].filter(Boolean).join(' · '))}${b.draft && accept(b) ? badge('Draft changes') : ''}${S.settings.orders && p.order.hold ? badge('On hold', 'warn') : ''}${p.pending.length ? badge(plural(p.pending.length, 'decision')) : ''}</div>
+    <div class="row small">${esc([p.kit, p.size, p.variant].filter(Boolean).join(' · '))}${b.draft && accept(b) ? badge('Draft changes') : ''}${S.settings.orders && p.order.hold ? badge('On hold', 'warn') : ''}${p.pending.length ? badge(plural(p.pending.length, 'decision')) : ''}${stockHint(k)}</div>
     ${S.settings.orders ? `<div class="row order"><span>${esc(p.order.customer || 'No customer')}</span><span>${p.order.number ? '#' + esc(p.order.number) : 'No order'}</span><span class="${overdue(p) ? 'warn' : ''}">${p.order.due ? 'Due ' + esc(p.order.due) : 'No due date'}</span></div>` : ''}</div>
-    ${progress(b)}<div class="row">${btn('go build ' + k + ' ' + t, a, 'outline', 'right')}${owner() && !b.archived ? tool('editHeader ' + k, S.settings.orders ? 'Edit build and order' : 'Rename', 'pen') : ''}${tool('buildMenu ' + k, 'Build actions', 'more')}</div></article>`
+    ${progress(b)}<div class="row">${nextLink(k)}${owner() && !b.archived ? tool('editHeader ' + k, S.settings.orders ? 'Edit build and order' : 'Rename', 'pen') : ''}${tool('buildMenu ' + k, 'Build actions', 'more')}</div></article>`
 }
 function buildRows() {
   const f = local.filters || {}
@@ -116,7 +133,9 @@ function bindBuilds() {
   }
   $('#rows').onchange = () => {
     const n = $$('[name=bulk]:checked').length
-    $('#bulk').innerHTML = n ? btn('bulk', (local.filters?.show === 'archived' ? 'Reopen ' : 'Archive ') + n) : ''
+    $('#bulk').innerHTML = n
+      ? btn('bulk', (local.filters?.show === 'archived' ? 'Reopen ' : 'Archive ') + n)
+      : ''
   }
 }
 const presetOptions = () => [['', 'No preset'], ...entries(S.presets).map(([k, p]) => [k, p.name])]
@@ -253,7 +272,11 @@ Object.assign(actions, {
           return
         }
         try {
-          await write({ op: 'header', build: k, name: data.name, order: orders ? data.order : null }, uid(), base)
+          await write(
+            { op: 'header', build: k, name: data.name, order: orders ? data.order : null },
+            uid(),
+            base
+          )
         } catch (e) {
           if (e.status !== 409) throw e
           local.entered = { k, data, orders }
@@ -312,7 +335,9 @@ pages.build = () => {
       progress(b) +
         (accept(b) ? btn('exports ' + key, 'Export', 'outline', 'download') : '') +
         tool('buildMenu ' + key, 'Build actions', 'more'),
-      [b.archived ? 'Archived' : p.kit || 'Build', p.size, p.variant, orderLine(p)].filter(Boolean).join(' · ')
+      [b.archived ? 'Archived' : p.kit || 'Build', p.size, p.variant, orderLine(p)]
+        .filter(Boolean)
+        .join(' · ')
     ) +
     `<nav class="tabs" aria-label="Build">${nav}</nav>${b.archived ? '<p class="strip">Archived. Reopen this build from Build actions to record changes.</p>' : ''}${b.layout_notes.map((t) => `<p class="strip">${esc(t)}</p>`).join('')}${sections[tab](b, p)}`
   )
@@ -456,23 +481,31 @@ actions.revision = (k, id) => {
 sections.history = () => block('Build history', timeline(key))
 pages.history = () => title('History', allNotesLink()) + block('Workshop changes', timeline())
 pages.today = () => {
-  const active = entries(S.builds).filter(([, b]) => !b.archived)
-  const due = active.filter(([, b]) => overdue(working(b)))
-  const reprints = active.filter(([, b]) => b.pieces.some((u) => u.mark === 'retry' || u.pending))
   const groups = [
-    ...(due.length ? [['Overdue', due]] : []),
-    ['Check pieces', reprints],
-    ['Plan decisions', active.filter(([, b]) => b.draft || working(b).pending.length)],
-    [
-      'In progress',
-      active.filter(
-        ([, b]) =>
-          accept(b) && !b.pieces.every((u) => u.mark === 'fitted') && !reprints.some(([, row]) => row === b)
-      ),
-    ],
+    ['Check pieces', ['check', 'assign', 'reprint']],
+    ['Plan decisions', ['review', 'decisions']],
+    ['In progress', ['choose', 'fit', 'checklist']],
+    ['On hold', ['hold']],
   ]
+  const buckets = groups.map(() => [])
+  const due = (b) => (S.settings.orders && (accept(b) || working(b)).order.due) || '9999'
+  for (const [k, b] of entries(S.builds)) {
+    const index = groups.findIndex(([, kinds]) => kinds.includes(nextSteps[k].kind))
+    if (index >= 0) buckets[index].push([k, b])
+  }
+  const rows = buckets
+    .map((list, index) => {
+      list.sort((a, b) => due(a[1]).localeCompare(due(b[1])) || b[1].started - a[1].started)
+      return list.length
+        ? block(groups[index][0] + ' · ' + list.length, list.map(([k, b]) => buildRow(k, b, false)).join(''))
+        : ''
+    })
+    .join('')
   return (
     title('Today', btn('go builds', 'All builds', 'outline', 'grid'), today()) +
-    `<div class="flow">${typeof todayFarm === 'function' ? todayFarm() : ''}${groups.map(([label, list]) => (list.length ? block(label, list.map(([k, b]) => buildRow(k, b, false)).join('')) : '')).join('') || empty('Nothing waiting for inspection or planning.')}</div>`
+    '<div class="flow">' +
+    todayFarm() +
+    (rows || empty('No build tasks waiting.')) +
+    '</div>'
   )
 }

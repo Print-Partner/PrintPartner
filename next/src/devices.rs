@@ -23,7 +23,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{net::IpAddr, time::Duration};
 
-use crate::monitor::idle;
+use crate::monitor::{
+    idle,
+    signals::{self, Source},
+};
 #[derive(Serialize, Deserialize, Default, Clone, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct Connection {
@@ -225,7 +228,7 @@ pub async fn targets(
 ) -> Result<Json<Value>> {
     host.reader(&h)?;
     let db = host.store()?;
-    let state = db.read();
+    let (state, _) = db.planning_stock()?;
     let j = state.job(&job)?;
     let mut candidates = vec![];
     for (k, reason) in state.candidates(j) {
@@ -259,7 +262,7 @@ pub async fn targets(
 pub async fn info(App(host): App<Host>, h: HeaderMap) -> Result<Json<Value>> {
     let owner = host.reader(&h)?.access == crate::auth::Access::Owner;
     let db = host.store()?;
-    let state = db.read();
+    let (state, _) = db.planning_stock()?;
     let mut devices = Map::new();
     for (k, p) in &state.farm.printers {
         let c = match get(&db, k) {
@@ -272,9 +275,70 @@ pub async fn info(App(host): App<Host>, h: HeaderMap) -> Result<Json<Value>> {
         let status = cached_status(&db, &host, k)?;
         devices.insert(k.clone(),json!({"enabled":c.enabled&&enabled(&db).is_ok(),"binding":binding(k,&c,p.driver)?,"configured":!c.endpoint.is_empty(),"status":status,"watch":crate::monitor::summary(&db,k,status.as_ref())?}));
     }
+    let mut suggestions = state.suggestions();
+    let stored = db.read();
+    if !std::sync::Arc::ptr_eq(&state, &stored) {
+        let saved = stored.suggestions();
+        for (id, item) in &mut suggestions {
+            if item.printer != saved[id].printer {
+                item.printer = None;
+                item.reason = "Refresh inventory before moving this job".into();
+            }
+        }
+    }
     Ok(Json(
-        json!({"devices":devices,"base":state.version,"suggestions":state.suggestions(),"reviews":if owner {crate::recognition::pending(&db)?}else{vec![]}}),
+        json!({"devices":devices,"base":state.version,"suggestions":suggestions,"reviews":if owner {crate::recognition::pending(&db)?}else{vec![]}}),
     ))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ActivityQuery {
+    range: crate::monitor::Period,
+}
+pub async fn activity(
+    App(host): App<Host>,
+    h: HeaderMap,
+    axum::extract::Query(q): axum::extract::Query<ActivityQuery>,
+) -> Result<Json<Value>> {
+    host.reader(&h)?;
+    let db = host.store()?;
+    let (state, _) = db.planning_stock()?;
+    let t = now();
+    let mut rows = Map::new();
+    for (k, p) in &state.farm.printers {
+        let ready = !p.offline
+            && !p.maintenance
+            && matches!(p.driver, Driver::Moonraker | Driver::PrusaLink)
+            && confirmed_ready(&db, &host, k)?;
+        let waiting = ready
+            && state.farm.queue.jobs.values().any(|j| {
+                j.phase == Phase::Queued
+                    && (!j.locked || j.printer == *k)
+                    && state.builds.get(&j.build).is_some_and(|b| {
+                        b.draft.is_none()
+                            && b.accepted()
+                                .is_ok_and(|plan| !(state.settings.orders && plan.order.hold))
+                    })
+                    && state.demand(j, k, &Map::new()).is_ok()
+            });
+        let seconds = crate::monitor::activity(&db, k, t, q.range)?;
+        rows.insert(
+            k.clone(),
+            json!({"seconds":seconds,"ready":ready,"waiting":waiting}),
+        );
+    }
+    Ok(Json(
+        json!({"base":state.version,"at":t,"duration":q.range.seconds(),"devices":rows}),
+    ))
+}
+fn confirmed_ready(db: &Store, host: &Host, k: &str) -> Result<bool> {
+    let Ok((p, c)) = live(db, k) else {
+        return Ok(false);
+    };
+    let binding = binding(k, &c, p.driver)?;
+    Ok(cached_status(db, host, k)?
+        .is_some_and(|s| s["binding"] == binding && s["clear"] == true && idle(&s)))
 }
 
 fn auth(builder: RequestBuilder, c: &Connection) -> RequestBuilder {
@@ -370,7 +434,7 @@ async fn bambu(c: &Connection) -> Result<Value> {
                             }
                         }
                     }
-                    return Ok(json!({"state":state,"percent":p["mc_percent"],"file":p["subtask_name"],"slots":slots}))
+                    return Ok(json!({"state":state,"percent":p["mc_percent"],"file":p["subtask_name"],"slots":slots,"signals":signals::bambu(p),"hms_reported":p["hms"].is_array(),"error_reported":!p["print_error"].is_null()}))
                 }
             }
         }
@@ -388,7 +452,7 @@ fn prusa_file(job: &Value) -> Option<&str> {
     .find(|name| !name.trim().is_empty())
 }
 
-async fn prusa_job(c: &Connection, status: &Value) -> Result<Option<String>> {
+async fn prusa_job(c: &Connection, status: &Value) -> Result<Option<Value>> {
     let path = "/api/v1/job";
     let req = client(5)?.get(format!("{}{path}", c.endpoint));
     let reply = prusa(req, c, path, None).await?.send().await?;
@@ -402,7 +466,7 @@ async fn prusa_job(c: &Connection, status: &Value) -> Result<Option<String>> {
             || status["job"]["id"] == detail["id"],
         "The printer changed jobs during the status check.",
     )?;
-    Ok(prusa_file(&detail).map(str::to_owned))
+    Ok(Some(detail))
 }
 async fn read_status(p: &Printer, c: &Connection) -> Result<Value> {
     if p.driver == Driver::Bambu {
@@ -427,7 +491,7 @@ async fn read_status(p: &Printer, c: &Connection) -> Result<Value> {
             })
             .filter(|v| (0.0..=100.0).contains(v));
         return Ok(
-            json!({"state":v["state"],"percent":pct,"file":a["filename"].as_str().or(a["file"].as_str())}),
+            json!({"state":v["state"],"signals":signals::state(Source::HomeAssistant,&v["state"],&Value::Null),"percent":pct,"file":a["filename"].as_str().or(a["file"].as_str())}),
         );
     }
     let moon = p.driver == Driver::Moonraker;
@@ -445,12 +509,13 @@ async fn read_status(p: &Printer, c: &Connection) -> Result<Value> {
     let raw: Value = serde_json::from_slice(&limited(query.send().await?, 2 * 1024 * 1024).await?)?;
     let value = if moon {
         let v = &raw["result"]["status"];
-        json!({"state":v["print_stats"]["state"],"file":v["print_stats"]["filename"],"percent":v["display_status"]["progress"].as_f64().map(|v|v*100.),"nozzle":v["extruder"]["temperature"],"bed":v["heater_bed"]["temperature"]})
+        json!({"state":v["print_stats"]["state"],"signals":signals::state(Source::Moonraker,&v["print_stats"]["state"],&v["print_stats"]["message"]),"file":v["print_stats"]["filename"],"percent":v["display_status"]["progress"].as_f64().map(|v|v*100.),"nozzle":v["extruder"]["temperature"],"bed":v["heater_bed"]["temperature"]})
     } else {
         let state = &raw["printer"]["state"];
         let mut file = prusa_file(&raw["job"]).map(str::to_owned);
         let mut unavailable = false;
-        if file.is_none()
+        let mut job_state = raw["job"]["state"].clone();
+        if (file.is_none() || job_state.is_null())
             && (raw["job"].is_object()
                 || matches!(
                     state
@@ -462,12 +527,25 @@ async fn read_status(p: &Printer, c: &Connection) -> Result<Value> {
                 ))
         {
             match prusa_job(c, &raw).await {
-                Ok(name) => file = name,
+                Ok(Some(job)) => {
+                    if !job["state"].is_null() {
+                        job_state = job["state"].clone();
+                    }
+                    if file.is_none() {
+                        file = prusa_file(&job).map(str::to_owned);
+                    }
+                }
+                Ok(None) => {}
                 Err(Error::Conflict(message)) => return Err(Error::Conflict(message)),
                 Err(_) => unavailable = true,
             }
         }
-        json!({"state":state,"file":file,"job_detail_unavailable":unavailable,"percent":raw["job"]["progress"],"nozzle":raw["printer"]["temp_nozzle"],"bed":raw["printer"]["temp_bed"]})
+        let mut signals = signals::state(Source::PrusaLink, state, &Value::Null);
+        let detail = signals::state(Source::PrusaLink, &job_state, &Value::Null);
+        if !detail.is_empty() && job_state != *state {
+            signals.extend(detail);
+        }
+        json!({"state":state,"file":file,"job_detail_unavailable":unavailable,"signals":signals,"percent":raw["job"]["progress"],"nozzle":raw["printer"]["temp_nozzle"],"bed":raw["printer"]["temp_bed"]})
     };
     require(
         value["state"].is_string(),

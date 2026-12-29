@@ -2,7 +2,10 @@ async function downloadFile(path, body) {
   const response = await api(path, body, true)
   const name =
     response.headers.get('content-disposition')?.match(/filename="([^"]+)"/)?.[1] || 'PrintPartner.zip'
-  const uri = URL.createObjectURL(await response.blob()),
+  downloadBlob(await response.blob(), name)
+}
+function downloadBlob(blob, name) {
+  const uri = URL.createObjectURL(blob),
     a = document.createElement('a')
   a.href = uri
   a.download = name

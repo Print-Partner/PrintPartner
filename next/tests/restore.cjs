@@ -33,14 +33,40 @@ run(async (p) => {
     await click(p, 'Save source')
     await p.getByText('260 files', { exact: true }).waitFor()
     await click(p, 'Close')
+    await click(p, 'Farm')
+    await click(p, 'Add printer')
+    await p.locator('dialog [name=name]').fill('Juniper')
+    await p.locator('dialog [name=model]').fill('Core')
+    await click(p, 'Save printer')
+    await click(p, 'Service')
+    await click(p, 'Add reminder')
+    await p.getByLabel('Task', { exact: true }).fill('Replace nozzle')
+    await click(p, 'Save reminder')
+    await p.getByText('Added service reminder for Juniper').waitFor()
+    await click(p, 'Service')
+    await click(p, 'Mark done')
+    await p.locator('dialog [name=parts]').fill('Nozzle')
+    await click(p, 'Complete service')
+    await p.getByText(/Serviced Juniper/).waitFor()
+    await click(p, 'Room layout')
+    await click(p, 'Move Juniper')
+    await p.locator('dialog [name=position]').selectOption('3')
+    await click(p, 'Save position')
+    await p.locator('[data-cell="3"][data-machine]').waitFor()
     const expected = await state(p)
+    assert.equal(Object.values(expected.farm.service)[0][0].completed.parts, 'Nozzle')
     const files = Object.values(expected.sources).flatMap((s) => s.versions.flatMap((v) => v.files))
-    const [source, entry] = Object.entries(expected.sources).find(([, s]) => s.name === 'Bracket instructions')
+    const [source, entry] = Object.entries(expected.sources).find(
+      ([, s]) => s.name === 'Bracket instructions'
+    )
     assert.equal(entry.versions[0].files.length, 260)
     await click(p, 'Settings')
     const target = path.join(tmp, 'recovered')
     const transfer = async (label) => {
-      const [file] = await Promise.all([p.waitForEvent('download'), p.getByRole('link', { name: label }).click()])
+      const [file] = await Promise.all([
+        p.waitForEvent('download'),
+        p.getByRole('link', { name: label }).click(),
+      ])
       const dest = path.join(tmp, file.suggestedFilename())
       await file.saveAs(dest)
       return dest

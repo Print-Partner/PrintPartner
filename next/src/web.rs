@@ -129,6 +129,12 @@ pub fn router(host: Host) -> Router {
                     "\n",
                     include_str!("../ui/connections.js"),
                     "\n",
+                    include_str!("../ui/farm-tools.js"),
+                    "\n",
+                    include_str!("../ui/activity.js"),
+                    "\n",
+                    include_str!("../ui/cameras.js"),
+                    "\n",
                     include_str!("../ui/printer-setup.js"),
                     "\n",
                     include_str!("../ui/workshop.js"),
@@ -228,6 +234,7 @@ pub fn router(host: Host) -> Router {
         .route("/api/photo/{printer}", post(crate::monitor::photo))
         .route("/api/targets/{job}", get(crate::devices::targets))
         .route("/api/farm", get(crate::devices::info))
+        .route("/api/activity", get(crate::devices::activity))
         .route("/api/observations/{id}", post(crate::recognition::review))
         .route("/api/printer-address", post(crate::devices::review_address))
         .route("/api/nearby/{printer}", post(crate::devices::nearby))
@@ -480,12 +487,15 @@ async fn stream(App(host): App<Host>, h: HeaderMap) -> Result<Response> {
 }
 #[derive(Deserialize)]
 struct Cursor {
+    stock: Option<String>,
     since: Option<u64>,
     instance: Option<String>,
 }
 #[derive(serde::Serialize)]
 struct Snapshot<'a> {
+    stock_account: String,
     state: &'a State,
+    next_steps: Map<NextStep>,
     estimates: Map<crate::stock::Estimate>,
     instance: String,
 }
@@ -494,6 +504,7 @@ struct ChangeSet<'a> {
     version: u64,
     key: &'a str,
     build: &'a Build,
+    next_step: NextStep,
     estimate: Option<crate::stock::Estimate>,
     history: &'a History,
     farm: Option<&'a crate::farm::Farm>,
@@ -504,9 +515,14 @@ async fn state(
     axum::extract::Query(cursor): axum::extract::Query<Cursor>,
 ) -> Result<Response> {
     host.reader(&h)?;
-    let state = host.store()?.read();
+    let (state, planning, stock_account) = {
+        let db = host.store()?;
+        let (planning, account) = db.planning_stock()?;
+        (db.read(), planning, account)
+    };
     let instance = host.instance.to_string();
-    if cursor.instance.as_ref() == Some(&instance)
+    if cursor.stock.as_deref().unwrap_or_default() == stock_account
+        && cursor.instance.as_ref() == Some(&instance)
         && cursor.since.and_then(|v| v.checked_add(1)) == Some(state.version)
         && let Some((name, include_farm)) = &state.changed
     {
@@ -515,7 +531,8 @@ async fn state(
             version: state.version,
             key: name,
             build: b,
-            estimate: b.accepted().ok().map(|p| state.estimate(p, &b.pieces)),
+            next_step: b.next_step(state.settings.orders),
+            estimate: b.accepted().ok().map(|p| planning.estimate(p, &b.pieces)),
             history: state.history.last().ok_or(Error::Interrupted)?,
             farm: include_farm.then_some(&state.farm),
         })
@@ -527,11 +544,17 @@ async fn state(
         .filter_map(|(k, b)| {
             b.accepted()
                 .ok()
-                .map(|p| (k.clone(), state.estimate(p, &b.pieces)))
+                .map(|p| (k.clone(), planning.estimate(p, &b.pieces)))
         })
         .collect();
     Ok(Json(Snapshot {
+        stock_account,
         state: &state,
+        next_steps: state
+            .builds
+            .iter()
+            .map(|(k, b)| (k.clone(), b.next_step(state.settings.orders)))
+            .collect(),
         estimates,
         instance,
     })
@@ -576,7 +599,7 @@ async fn preset_preview(
 }
 async fn preview(App(host): App<Host>, h: HeaderMap, Json(q): Json<Review>) -> Result<Json<Value>> {
     host.reader(&h)?;
-    let state = host.store()?.read();
+    let (state, _) = host.store()?.planning_stock()?;
     let b = state.build(&q.build)?;
     let p = q
         .plan

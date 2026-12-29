@@ -12,6 +12,15 @@
 
 A single matching factory name can suggest a CORE One, CORE One L, XL, MK4, MK3.5 or MINI. The editable dimensions come from PrusaSlicer's Prusa Research profiles (2.4.14). Conflicting DNS names or an unknown model leave the dimensions blank. If the printer did not report a nozzle size, the editor starts at 0.4 mm. Confirm the installed nozzle before routing work.
 
+If a Bambu printer [announces model code `O1D`](https://forum.bambulab.com/t/how-does-the-lan-only-mode-works/179605/3), **Review printer** suggests Bambu Lab H2D. **Planning volume** starts with the area both nozzles can reach. Use [Bambu Lab’s H2D specifications](https://bambulab.com/en-us/h2d/tech-specs) to check the dimensions.
+
+| Planning volume | Width × depth × height |
+| --- | --- |
+| Dual nozzle | 300 × 320 × 320 mm |
+| Single nozzle | 325 × 320 × 325 mm |
+
+The total span of both nozzles exceeds the area either nozzle can reach. Choose a mode for the intended work, then adjust any dimension and confirm the installed nozzle diameter. Only the resulting dimensions and nozzle diameter go into the profile. Changing the address clears the suggestion. A name containing “H2D” alone, a DNS result or conflicting model announcements leave the size blank.
+
 An owner can repeat discovery if a router assigns a different address. Until you save, the previous address stays in place. An address in use by another printer shows the saved name. If a saved connection is unavailable, discovery still shows suggestions and warns that it could not check every address. Close the dialog to discard an unsaved choice. No lookup starts a job.
 
 ## What discovery checks
@@ -22,9 +31,17 @@ An owner can repeat discovery if a router assigns a different address. Until you
 | Klipper with Moonraker | Listens for `_moonraker._tcp`. Add short names on the host for machines that do not advertise. | 7125 |
 | Bambu LAN | Listens for Bambu printer announcements on UDP 1990 and 2021 for up to 12 seconds. | 8883 for TLS status |
 
-The Bambu listener follows the passive discovery approach in [Bambu Lab's Fleet Hub white paper, section 3.1.1](https://portal.bblmw.com/fleet-hub/wb76oog4i8k/files/Bambu%20Fleet%20Hub%20Technical%20White%20Paper%20EN%20v1.0.pdf) and the [published printer announcement example](https://forum.bambulab.com/t/use-ssdp-standards/7173). It accepts live printer announcements when the private IPv4 sender and advertised address agree. It reads a display name and discards serial and other device fields. It sends no requests to Bambu printers. If a port is busy, the other listener can still return results.
+The Bambu listener follows the passive discovery approach in [Bambu Lab's Fleet Hub white paper, section 3.1.1](https://portal.bblmw.com/fleet-hub/wb76oog4i8k/files/Fleet%20Hub%20Technical%20White%20Paper%20EN%20v1.0.pdf#page=14) and the [published printer announcement example](https://forum.bambulab.com/t/use-ssdp-standards/7173). It accepts live printer announcements when the private IPv4 sender and advertised address agree. Only the display name, recognized model and endpoint are used for setup. The listener discards the serial and other device fields. It sends no requests to Bambu printers. If a port is busy, the other listener can still return results.
 
 An empty group means the search found no matching address during that window. A printer may be silent, on another network, or behind a container bridge or firewall that does not pass local broadcasts. Try the name or address on the printer itself. Only a saved and enabled connection permits ongoing status checks.
+
+### When DNS works but Bambu is empty
+
+Check the machine running the workshop. A desktop connected to a remote workshop uses the server’s network. Local DNS can succeed while a firewall blocks incoming announcements.
+
+1. Check that the printer and workshop host are on the same LAN and that the network passes broadcast and multicast traffic.
+2. On the host, check inbound **UDP 1990 and 2021** for the printer subnet on its LAN interface. A successful socket bind does not prove that announcements reach it. Keep other interfaces and networks outside that allowance. Discovery requires no inbound TCP port or router port forwarding.
+3. Repeat **Find all printers** and wait for the Bambu group to finish. Compare the listed address with the printer. If broadcasts cannot reach the host, use **Enter name or address**. An address alone does not establish identity, status or readiness.
 
 ## What a status check reads
 
@@ -55,6 +72,6 @@ A search belongs to the owner of an enabled Farm. A candidate is a private IPv4 
 
 DNS and mDNS have a four-second budget. Bambu listens concurrently for up to 12 seconds. Duplicate announcements and DNS results at one endpoint merge within a driver. A failure in one group leaves other results available. The host checks owner access and the Farm setting again before returning results.
 
-On Linux, run `bash tools/verify-discovery.sh` after the optimized build. The [combined search test](../tests/find-all.cjs) uses Bubblewrap, iproute2 and capsh to create an isolated network with only loopback. It sends simulated Bambu advertisements inside that network. It also checks concurrent responses, cancellation, a busy port and mobile layout. Use the same Chrome and Playwright setup as the [other browser checks](../README.md#engineering-and-evidence).
+On Linux, run `bash tools/verify-discovery.sh` after the optimized build. The [combined search test](../tests/find-all.cjs) uses Bubblewrap, iproute2 and capsh to create an isolated network with only loopback. It sends simulated Bambu advertisements inside that network. It checks concurrent responses, cancellation, a busy port, mobile layout, both H2D volumes, manual edits and an address saved with communication off across a restart. Use the same Chrome and Playwright setup as the [other browser checks](../README.md#engineering-and-evidence).
 
 The [discovery tests](../tests/discovery.cjs) exercise saved profiles, expired access, canceled requests and a login challenge. The [empty Farm test](../tests/setup.cjs) uses a disposable DNS server and HTTP fixtures to check review, restart, status, timeout, missing metadata, wrong replies and disabled communication. The [resolver tests](../src/devices/discovery/tests.rs) cover partial results and overlapping mDNS and DNS names.

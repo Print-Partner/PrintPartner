@@ -203,7 +203,7 @@ impl<'a> Query<'a> {
 enum Source {
     Dns,
     Mdns,
-    Ssdp,
+    Ssdp(Option<bambu::Model>),
 }
 
 #[derive(Serialize)]
@@ -214,6 +214,8 @@ struct Candidate {
     dns_name: Option<String>,
     mdns: bool,
     ssdp: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    bambu_model: Option<bambu::Model>,
     known: Option<String>,
 }
 
@@ -233,6 +235,10 @@ impl Candidates {
 
     fn add(&mut self, ip: Ipv4Addr, port: u16, name: &str, source: Source) {
         let dns = source == Source::Dns;
+        let (ssdp, bambu_model) = match source {
+            Source::Ssdp(model) => (true, model),
+            _ => (false, None),
+        };
         if !ip.is_private() || port == 0 {
             return;
         }
@@ -251,9 +257,15 @@ impl Candidates {
                     row.dns_name = None;
                 }
                 row.dns = true;
+            } else if ssdp {
+                if !row.ssdp {
+                    row.bambu_model = bambu_model;
+                } else if row.bambu_model != bambu_model {
+                    row.bambu_model = None;
+                }
+                row.ssdp = true;
             } else {
-                row.mdns |= source == Source::Mdns;
-                row.ssdp |= source == Source::Ssdp;
+                row.mdns = true;
             }
         } else if self.0.len() < LIMIT {
             let label = name.chars().filter(|c| !c.is_control()).take(96).collect();
@@ -265,7 +277,8 @@ impl Candidates {
                     dns,
                     dns_name: dns.then(|| name.to_owned()),
                     mdns: source == Source::Mdns,
-                    ssdp: source == Source::Ssdp,
+                    ssdp,
+                    bambu_model,
                     known: None,
                 },
             );

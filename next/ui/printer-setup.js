@@ -82,6 +82,12 @@ const prusaModels = new Map([
   ['prusa-mini', ['Prusa MINI', 180, 180, 180]],
 ])
 
+// Only the overlap is usable by both H2D nozzles. See docs/discovery.md.
+const h2dVolumes = [
+  { id: 'dual', label: 'Dual nozzle', width: 300, depth: 320, height: 320 },
+  { id: 'single', label: 'Single nozzle', width: 325, depth: 320, height: 325 },
+]
+
 actions.findPrinter = (scope) => {
   if (!serviceOn('farm')) {
     modal(
@@ -242,7 +248,7 @@ function watchAddress(driver, id) {
       box.textContent = checkMessage(reply)
       return
     }
-    showCandidates(box, reply, choose)
+    showCandidates(box, reply, choose, driver === 'bambu' && !hostname ? noBambuResults : undefined)
     if (reply.candidates.some((c) => c.dns))
       box.insertAdjacentHTML('afterbegin', '<p>DNS may list offline printers.</p>')
   }
@@ -268,15 +274,18 @@ function watchAddress(driver, id) {
       const candidate = selection?.endpoint === endpoint ? selection : undefined
       const label = candidate?.label || ''
       const preset = driver === 'prusa_link' && prusaModels.get(candidate?.dns_name)
-      const [model, width, depth, height] = preset || []
+      const [prusa, width, depth, height] = preset || []
+      const volumes = driver === 'bambu' && candidate?.bambu_model === 'H2D' ? h2dVolumes : undefined
+      const size = volumes?.[0] || { width, depth, height }
       printerEditor('new', {
         endpoint,
+        volumes,
         profile: {
-          name: candidate?.mdns ? label : model || label,
-          model,
-          width,
-          depth,
-          height,
+          name: candidate?.mdns ? label : prusa || label,
+          model: volumes ? 'Bambu Lab H2D' : prusa,
+          width: size.width,
+          depth: size.depth,
+          height: size.height,
           nozzle,
           driver,
         },
@@ -297,6 +306,9 @@ actions.rememberAddress = async (id) => {
   notice('Address saved. Communication is off.')
 }
 
+const noBambuResults =
+  'No Bambu announcements or matching DNS names. Check that the workshop can receive UDP 1990 and 2021 on the printer LAN, or enter a known address.'
+
 function showCandidates(
   box,
   { candidates, warnings },
@@ -313,7 +325,7 @@ function showCandidates(
       ? candidates
           .map(
             (c, i) => `<div class="row entry">
-        <div class="grow"><strong>${esc(c.label)}</strong><p>${esc(c.endpoint)}</p></div>
+        <div class="grow"><strong>${esc(c.label)}</strong>${c.bambu_model === 'H2D' ? ' · <span>Bambu Lab H2D</span>' : ''}<p>${esc(c.endpoint)}</p></div>
         ${badge(sources(c))}
         ${c.known ? badge('Already added · ' + c.known) : `<button type="button" class="outline" data-found="${i}">Use address</button>`}
       </div>`
@@ -329,7 +341,7 @@ function findAllPrinters() {
   const empty = {
     prusa_link: 'No PrusaLink announcements or matching DNS names.',
     moonraker: 'No Moonraker results. Try the printer’s local hostname.',
-    bambu: 'No Bambu results. Try a local hostname or enter a known address.',
+    bambu: noBambuResults,
   }
   modal(
     'Find all printers',

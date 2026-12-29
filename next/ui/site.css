@@ -771,6 +771,17 @@ dialog {
   padding: 0;
   box-shadow: 0 16px 80px #10204438;
 }
+.fields.printerSize {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.printerSize .field {
+  min-width: 0;
+}
+@media (min-width: 560px) {
+  .fields.printerSize {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}
 .printerSearch .row,
 .printerAddress {
   align-items: end;
@@ -816,6 +827,11 @@ dialog {
 }
 dialog.wide {
   width: min(740px, 94%);
+}
+@media (max-width: 600px) {
+  dialog:has(.printerGroup) footer.row {
+    position: static;
+  }
 }
 dialog::backdrop {
   background: #101b34a0;

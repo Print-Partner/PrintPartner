@@ -268,6 +268,7 @@ pages.farm = () => {
 function printerEditor(id, setup) {
   const prior = S.farm.printers[id]
   const p = prior || setup?.profile
+  const volumes = setup?.volumes
   modal(
     prior ? 'Edit printer' : setup ? 'Review printer' : 'New printer',
     (setup
@@ -284,7 +285,16 @@ function printerEditor(id, setup) {
             p?.driver || 'manual',
             prior ? 'disabled' : ''
           )) +
-      `<div class="fields">${['width', 'depth', 'height', 'nozzle'].map((k) => field(k, nice(k) + ' (mm)', p?.[k] ?? (k === 'nozzle' ? 0.4 : setup ? '' : 250), 'number', k === 'nozzle' ? 'required step="any" min="0.05" max="5"' : 'required min="10" max="5000"')).join('')}</div>
+      (volumes
+        ? `<label class="field">Planning volume<select id="planningVolume">${opts(
+            volumes.map(({ id, label, width, depth, height }) => [
+              id,
+              `${label} · ${width} × ${depth} × ${height} mm`,
+            ]),
+            volumes[0].id
+          )}<option value="custom" disabled>Custom dimensions</option></select></label>`
+        : '') +
+      `<div class="fields printerSize">${['width', 'depth', 'height', 'nozzle'].map((k) => field(k, nice(k) + ' (mm)', p?.[k] ?? (k === 'nozzle' ? 0.4 : setup ? '' : 250), 'number', k === 'nozzle' ? 'required step="any" min="0.05" max="5"' : 'required min="10" max="5000"')).join('')}</div>
     ${tick('maintenance', 'In maintenance', p?.maintenance) + tick('offline', 'Unavailable for routing', p?.offline) + area('notes', 'Service notes', p?.notes)}
     ${!setup && !prior ? '<p>Adding a printer saves a profile. Network access requires separate setup.</p>' : ''}`,
     'Save printer',
@@ -306,6 +316,20 @@ function printerEditor(id, setup) {
       if (setup) await openConnection(receipt.id, setup.endpoint)
     }
   )
+  if (volumes) {
+    const choice = $('#planningVolume')
+    const fields = choice.form.elements
+    const axes = ['width', 'depth', 'height']
+    choice.onchange = () => {
+      const preset = volumes.find((v) => v.id === choice.value)
+      for (const k of axes) fields[k].value = preset[k]
+    }
+    for (const axis of axes)
+      fields[axis].oninput = () => {
+        choice.value =
+          volumes.find((v) => axes.every((k) => fields[k].valueAsNumber === v[k]))?.id ?? 'custom'
+      }
+  }
 }
 
 function stage(build, preferred) {

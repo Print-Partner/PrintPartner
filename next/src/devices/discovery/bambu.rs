@@ -15,7 +15,18 @@ use tokio::{
 const DEVICE: &str = "urn:bambulab-com:device:3dprinter:1";
 const MAX_PACKET: usize = 4096;
 
-fn label(packet: &[u8], sender: Ipv4Addr) -> Option<&str> {
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize)]
+pub(super) enum Model {
+    H2D,
+}
+
+#[derive(Debug, PartialEq)]
+struct Announcement {
+    name: String,
+    model: Option<Model>,
+}
+
+fn announcement(packet: &[u8], sender: Ipv4Addr) -> Option<Announcement> {
     if !sender.is_private() || packet.len() > MAX_PACKET {
         return None;
     }
@@ -25,6 +36,7 @@ fn label(packet: &[u8], sender: Ipv4Addr) -> Option<&str> {
     }
     let (mut device, mut subtype, mut address, mut name, mut serial) =
         (None, None, None, None, None);
+    let mut model = None;
     for line in lines {
         if line.is_empty() {
             break;
@@ -35,6 +47,7 @@ fn label(packet: &[u8], sender: Ipv4Addr) -> Option<&str> {
             "nts" => &mut subtype,
             "location" => &mut address,
             "devname.bambu.com" => &mut name,
+            "devmodel.bambu.com" => &mut model,
             "usn" => &mut serial,
             _ => continue,
         };
@@ -48,15 +61,21 @@ fn label(packet: &[u8], sender: Ipv4Addr) -> Option<&str> {
     {
         return None;
     }
-    Some(
-        name.filter(|s| {
+    let name = name
+        .filter(|s| {
             !s.is_empty()
                 && s.len() <= 96
                 && !s.chars().any(char::is_control)
                 && !serial.is_some_and(|id| !id.is_empty() && s.contains(id))
         })
-        .unwrap_or("Bambu printer"),
-    )
+        .unwrap_or("Bambu printer");
+    Some(Announcement {
+        name: name.to_owned(),
+        model: match model {
+            Some("O1D") => Some(Model::H2D),
+            _ => None,
+        },
+    })
 }
 
 fn bind(port: u16, interfaces: &[Ipv4Addr]) -> io::Result<(UdpSocket, bool)> {
@@ -80,8 +99,22 @@ fn bind(port: u16, interfaces: &[Ipv4Addr]) -> io::Result<(UdpSocket, bool)> {
 
 #[derive(Default)]
 struct Heard {
-    printers: BTreeMap<Ipv4Addr, String>,
+    printers: BTreeMap<Ipv4Addr, Announcement>,
     warning: Option<&'static str>,
+}
+
+impl Heard {
+    fn record(&mut self, ip: Ipv4Addr, msg: Announcement) {
+        self.printers
+            .entry(ip)
+            .and_modify(|first| {
+                // Suppress the suggestion if this address reports different models.
+                if first.model != msg.model {
+                    first.model = None;
+                }
+            })
+            .or_insert(msg);
+    }
 }
 
 async fn listen(port: u16, interfaces: &[Ipv4Addr], end: Instant) -> Heard {
@@ -108,9 +141,9 @@ async fn listen(port: u16, interfaces: &[Ipv4Addr], end: Instant) -> Heard {
             Ok(Ok(pair)) => pair,
         };
         if let IpAddr::V4(ip) = source.ip()
-            && let Some(name) = label(&packet[..n], ip)
+            && let Some(msg) = announcement(&packet[..n], ip)
         {
-            heard.printers.insert(ip, name.to_owned());
+            heard.record(ip, msg);
             if heard.printers.len() == LIMIT {
                 break;
             }
@@ -133,8 +166,8 @@ pub(super) async fn announcements(end: Instant) -> (Candidates, Vec<&'static str
         listen(2021, &interfaces, end)
     );
     let mut found = Candidates::default();
-    for (ip, name) in first.printers.into_iter().chain(second.printers) {
-        found.add(ip, BAMBU_PORT, &name, Source::Ssdp);
+    for (ip, msg) in first.printers.into_iter().chain(second.printers) {
+        found.add(ip, BAMBU_PORT, &msg.name, Source::Ssdp(msg.model));
     }
     let mut warnings = first
         .warning
@@ -152,11 +185,35 @@ mod tests {
     const GOOD: &str = "NOTIFY * HTTP/1.1\r\nHost: 239.255.255.250:1990\r\nLocation: 192.168.4.29\r\nNT: urn:bambulab-com:device:3dprinter:1\r\nNTS: ssdp:alive\r\nUSN: UNIT-123\r\ndevname.BAMBU.com: Workshop Mini\r\n\r\n";
 
     #[test]
+    fn only_the_announced_model_can_suggest_an_h2d_profile() {
+        let ip = Ipv4Addr::new(192, 168, 4, 29);
+        let message =
+            |code: &str| GOOD.replace("USN:", &format!("DevModel.bambu.com: {code}\r\nUSN:"));
+        let recognized = announcement(message("O1D").as_bytes(), ip).unwrap();
+        assert_eq!(recognized.name, "Workshop Mini");
+        assert_eq!(recognized.model, Some(Model::H2D));
+        assert!(announcement(message("O1D\r\nDevModel.bambu.com: O1D").as_bytes(), ip).is_none());
+        let mut heard = Heard::default();
+        heard.record(ip, recognized);
+        for code in ["H2D", "O1D-Pro", "UNKNOWN", ""] {
+            let msg = announcement(message(code).as_bytes(), ip).unwrap();
+            assert_eq!(msg.model, None);
+            heard.record(ip, msg);
+        }
+        heard.record(ip, announcement(message("O1D").as_bytes(), ip).unwrap());
+        assert_eq!(heard.printers[&ip].model, None);
+    }
+
+    #[test]
     fn accepts_only_live_bambu_notifications_from_the_advertised_private_address() {
+        let label = |packet: &[u8], ip| announcement(packet, ip).map(|m| m.name);
         let sender = Ipv4Addr::new(192, 168, 4, 29);
-        assert_eq!(label(GOOD.as_bytes(), sender), Some("Workshop Mini"));
         assert_eq!(
-            label(GOOD.replace("\r\n", "\n").as_bytes(), sender),
+            label(GOOD.as_bytes(), sender).as_deref(),
+            Some("Workshop Mini")
+        );
+        assert_eq!(
+            label(GOOD.replace("\r\n", "\n").as_bytes(), sender).as_deref(),
             Some("Workshop Mini")
         );
         for (from, to) in [
@@ -185,7 +242,7 @@ mod tests {
         );
         for name in ["", "UNIT-123", "Printer UNIT-123", "bad\u{0}name"] {
             assert_eq!(
-                label(GOOD.replace("Workshop Mini", name).as_bytes(), sender),
+                label(GOOD.replace("Workshop Mini", name).as_bytes(), sender).as_deref(),
                 Some("Bambu printer")
             );
         }

@@ -128,12 +128,26 @@ fn configured_names_are_opt_in_by_driver_and_never_expand_a_targeted_lookup() {
     assert_eq!(one.names, ["only"]);
     let mut found = Candidates::default();
     let ip = Ipv4Addr::new(192, 168, 4, 29);
-    found.add(ip, 8883, "Workshop Mini", Source::Ssdp);
+    found.add(
+        ip,
+        8883,
+        "Workshop Mini",
+        Source::Ssdp(Some(bambu::Model::H2D)),
+    );
     found.add(ip, 8883, "desk", Source::Dns);
     let item = &found.0["https://192.168.4.29:8883"];
     assert_eq!(found.0.len(), 1);
     assert_eq!(item.label, "Workshop Mini");
     assert!(item.ssdp && item.dns && !item.mdns);
+    assert_eq!(item.bambu_model, Some(bambu::Model::H2D));
+    found.add(ip, 8883, "Another announcement", Source::Ssdp(None));
+    found.add(
+        ip,
+        8883,
+        "Workshop Mini",
+        Source::Ssdp(Some(bambu::Model::H2D)),
+    );
+    assert_eq!(found.0["https://192.168.4.29:8883"].bambu_model, None);
 }
 
 #[tokio::test]

@@ -19,7 +19,7 @@ async function listeners(expected) {
   assert.fail('Expected ' + expected + ' Bambu listeners')
 }
 
-async function announce(ip, name, ports) {
+async function announce(ip, name, ports, model) {
   const socket = dgram.createSocket('udp4')
   socket.bind(0, ip)
   await once(socket, 'listening')
@@ -35,6 +35,7 @@ async function announce(ip, name, ports) {
           'NT: urn:bambulab-com:device:3dprinter:1',
           'NTS: ssdp:alive',
           'USN: MOCK-SERIAL',
+          ...(model ? ['DevModel.bambu.com: ' + model] : []),
           'DevName.bambu.com: ' + name,
           '',
           '',
@@ -92,8 +93,8 @@ run(async (p, { restart }) => {
     )
     await click(p, 'Find all printers')
     await listeners(2)
-    await announce('192.168.4.29', 'Studio <Mini>', [1990, 1990])
-    await announce('192.168.4.30', 'Workshop XL', [2021])
+    await announce('192.168.4.29', 'Studio <Mini>', [1990, 1990, 2021], 'O1D')
+    await announce('192.168.4.30', 'Workshop XL', [2021], 'unrecognized')
     await group('prusa_link').getByText('2 found').waitFor({ timeout: 8000 })
     await group('moonraker').getByText('http://192.168.4.23:7125').waitFor()
     assert.match(await group('bambu').getByRole('status').textContent(), /Listening/)
@@ -107,6 +108,7 @@ run(async (p, { restart }) => {
         ssdp: true,
         dns: true,
         dns_name: 'desk',
+        bambu_model: 'H2D',
         mdns: false,
         known: null,
       },
@@ -125,6 +127,7 @@ run(async (p, { restart }) => {
     assert.equal(await group('bambu').locator('.entry').count(), 2)
     assert.equal(await dialog.locator('mini').count(), 0)
     assert.equal((await dialog.textContent()).includes('MOCK-SERIAL'), false)
+    await group('bambu').getByText('Bambu Lab H2D', { exact: true }).waitFor()
     await shot('all-printers')
     await p.setViewportSize({ width: 390, height: 844 })
     await dialog.evaluate((d) => (d.scrollTop = d.scrollHeight))
@@ -134,10 +137,26 @@ run(async (p, { restart }) => {
     assert.equal(await dialog.locator('[name=driver]').inputValue(), 'bambu')
     assert.equal(await dialog.getByRole('button', { name: 'Check address' }).count(), 0)
     await click(dialog, 'Review printer')
-    assert.equal(await dialog.locator('[name=name]').inputValue(), 'Studio <Mini>')
+    const field = (name) => dialog.locator('[name="' + name + '"]')
+    const size = () => Promise.all(['width', 'depth', 'height', 'nozzle'].map((k) => field(k).inputValue()))
+    assert.equal(await field('name').inputValue(), 'Studio <Mini>')
+    assert.equal(await field('model').inputValue(), 'Bambu Lab H2D')
+    assert.deepEqual(await size(), ['300', '320', '320', '0.4'])
+    await shot('h2d-mobile')
+    await p.setViewportSize({ width: 320, height: 700 })
+    assert.ok(await dialog.evaluate((d) => d.scrollWidth <= d.clientWidth))
+    await field('nozzle').fill('0.6')
+    const volume = dialog.getByLabel('Planning volume')
+    await volume.selectOption('single')
+    assert.deepEqual(await size(), ['325', '320', '325', '0.6'])
+    await field('width').fill('310')
+    assert.equal(await volume.inputValue(), 'custom')
+    await volume.selectOption('dual')
+    assert.deepEqual(await size(), ['300', '320', '320', '0.6'])
+    await p.setViewportSize({ width: 1440, height: 960 })
+    await shot('h2d-review')
     await click(dialog, 'Cancel')
     assert.deepEqual(await state(p), before)
-    await p.setViewportSize({ width: 1440, height: 960 })
     const occupied = dgram.createSocket('udp4')
     occupied.bind(1990, '0.0.0.0')
     await once(occupied, 'listening')
@@ -146,9 +165,15 @@ run(async (p, { restart }) => {
       await dialog.locator('[name=driver]').selectOption('bambu')
       await click(dialog, 'Search')
       await listeners(2)
-      await announce('192.168.4.30', 'Available', [2021])
+      await announce('192.168.4.30', 'H2D in name only', [2021])
       await dialog.getByText('Bambu discovery could not listen on UDP 1990.').waitFor({ timeout: 16000 })
-      await dialog.getByText('Available', { exact: true }).waitFor()
+      await dialog.getByText('H2D in name only', { exact: true }).waitFor()
+      await click(dialog.locator('.entry').filter({ hasText: 'H2D in name only' }), 'Use address')
+      await click(dialog, 'Review printer')
+      assert.equal(await field('name').inputValue(), 'H2D in name only')
+      assert.equal(await field('model').inputValue(), '')
+      assert.deepEqual(await size(), ['', '', '', '0.4'])
+      assert.equal(await volume.count(), 0)
       await click(dialog, 'Cancel')
     } finally {
       occupied.close()
@@ -159,8 +184,43 @@ run(async (p, { restart }) => {
       calls.every((path) => path.startsWith('/api/nearby/by-driver/') || path === '/api/printer-address'),
       JSON.stringify(calls)
     )
+    await click(p, 'Find by name or address')
+    await field('driver').selectOption('bambu')
+    await click(dialog, 'Search')
+    await listeners(2)
+    await announce('192.168.4.30', 'Studio Duo', [2021], 'O1D')
+    const duo = dialog.locator('.entry').filter({ hasText: 'Studio Duo' })
+    await duo.waitFor({ timeout: 16000 })
+    await click(duo, 'Use address')
+    await click(dialog, 'Review printer')
+    await volume.selectOption('single')
+    await field('depth').fill('305')
+    await click(dialog, 'Save printer')
+    await click(dialog, 'Save address only')
+    await p.getByText('Communication off', { exact: true }).waitFor()
+    p = await restart()
+    const saved = await state(p)
+    assert.deepEqual(saved.farm.queue, before.farm.queue)
+    assert.equal(Object.keys(saved.farm.printers).length, 1)
+    const [[id, printer]] = Object.entries(saved.farm.printers)
+    assert.deepEqual(
+      [
+        printer.driver,
+        printer.name,
+        printer.model,
+        printer.width,
+        printer.depth,
+        printer.height,
+        printer.nozzle,
+      ],
+      ['bambu', 'Studio Duo', 'Bambu Lab H2D', 325, 305, 325, 0.4]
+    )
+    const device = await p.evaluate(async (id) => (await (await fetch('/api/farm')).json()).devices[id], id)
+    assert.equal(device.configured, true)
+    assert.equal(device.enabled, false)
+    assert.equal(device.status, null)
     console.log(
-      'PASS concurrent results, Bambu broadcast and multicast, DNS merge, private fields, cancel, port conflict and no device actions'
+      'PASS concurrent results, Bambu broadcast and multicast, H2D volumes and disabled restart, DNS merge, private fields, cancel, port conflict and no device actions'
     )
   } finally {
     dns.close()

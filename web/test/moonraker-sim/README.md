@@ -50,6 +50,31 @@ and stop with Ctrl+C. The lab returns the upload receipt directly and honors
 the multipart `print=true` flag. The daily-loop harness below keeps its
 `result` envelope.
 
+## Mixed farm
+
+Run `PP_BINARY=/path/to/printpartner-next web/test/moonraker-sim/lab.sh start mixed`
+with OpenSSL on the path. This opens a third disposable workshop on the same
+computer. Sign in at [Farm](http://127.0.0.4:17148/#farm) and open the
+[mixed controls](http://127.0.0.1:17144/). The password file is private to your
+Linux account. Use `lab.sh stop mixed` to discard only this session.
+
+| Profile | Interface | Exercise |
+| --- | --- | --- |
+| Sim Aspen | Moonraker on 17145 | Queue an inert file or drop one upload reply. |
+| Sim CORE One | PrusaLink on 17146 | Pause, resume or omit job details before finishing. Refresh in Farm. Restore details to review the completed print. |
+| Sim H2D | MQTT over TLS on 17147 | Resume, simulate spaghetti and omit HMS. Clear the warning, then restore HMS to see the recovery. Check the client publish count stays zero. |
+
+The Prusa fixture accepts an API key and never overwrites a file. The H2D
+fixture answers one report subscription per connection. It rejects publishes.
+Its certificate lasts 30 days. Both fixtures generate fresh credentials on
+startup. The panel controls synthetic readings only. This exercises driver
+behavior after pairing. It does not simulate discovery or a physical print.
+
+Run `node --test web/test/moonraker-sim/*.test.mjs` for the protocol checks.
+With the same browser prerequisites as the recovery test, use
+`web/test/moonraker-sim/verify-recovery.sh --mixed` for the two isolated
+browser runs. Both use a new network namespace with only loopback.
+
 ## Single printer for the daily-loop test
 
 `moonraker-sim.mjs` is a stateful Moonraker printer for the daily-loop test

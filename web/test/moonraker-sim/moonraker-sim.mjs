@@ -114,24 +114,67 @@ async function upload(printer, request, response) {
   if (!body) return failure(response, 413, "Upload too large");
   const part = await filePart(body, request.headers["content-type"]);
   if (!part) return failure(response, 400, "Invalid file or print flag");
+  return store(printer, part, response, "/server/files/upload");
+}
+
+function store(printer, part, response, path) {
   if (printer.state === "offline") return response.socket.destroy();
   if (part.start && !IDLE.has(printer.state)) return failure(response, 409, "Printer is busy");
-  const sha256 = createHash("sha256").update(part.bytes).digest("hex");
   const known = printer.files.get(part.name);
+  if (printer.prusa && known) return failure(response, 409, "File exists");
+  const sha256 = createHash("sha256").update(part.bytes).digest("hex");
   printer.files.set(part.name, { size: part.bytes.length, sha256, modified: Date.now() / 1000, uploads: (known?.uploads ?? 0) + 1 });
   printer.counts.uploads += 1;
   if (part.start) beginPrint(printer, part.name);
   // The file is stored, as a printer whose answer was lost would have stored it.
-  const dropped = !!takeFault(printer, "/server/files/upload", ["lose-upload"]);
+  const dropped = !!takeFault(printer, path, ["lose-upload"]);
   if (printer.lab) printer.lastUpload = { name: part.name, started: part.start, dropped };
   if (dropped) return response.socket.destroy();
+  if (printer.prusa) return response.writeHead(201).end();
   const receipt = { item: { path: part.name, root: "gcodes" }, print_started: part.start, print_queued: false, action: "create_file" };
   json(response, 201, printer.lab ? receipt : { result: receipt });
 }
 
 function beginPrint(printer, name) {
+  if (printer.prusa) printer.jobId++;
   Object.assign(printer, { state: "printing", progress: 0, filename: name });
   printer.counts.starts += 1;
+}
+
+const prusaStates = {
+  standby: "IDLE", printing: "PRINTING", paused: "PAUSED", complete: "FINISHED", cancelled: "STOPPED", error: "ERROR",
+};
+
+async function prusaLink(p, request, response, path) {
+  const state = prusaStates[p.state];
+  if (request.method === "GET" && path === "/api/v1/status") {
+    const hot = state === "PRINTING" || state === "PAUSED";
+    // Leave the file name out so clients must join two readings by job ID.
+    return json(response, 200, {
+      printer: { state, temp_nozzle: hot ? 215 : 22, temp_bed: hot ? 60 : 22 },
+      job: p.filename ? { id: p.jobId, progress: Math.round(p.progress * 100) } : null,
+    });
+  }
+  if (request.method === "GET" && path === "/api/v1/job") {
+    if (p.missingJob || !p.filename) return response.writeHead(204).end();
+    return json(response, 200, { id: p.jobId, state, file: { display_name: p.filename } });
+  }
+  const put = /^\/api\/v1\/files\/usb\/([^/]+)$/.exec(path);
+  if (request.method !== "PUT" || !put) return failure(response, 404, "Not Found");
+  let name;
+  try {
+    name = decodeURIComponent(put[1]);
+  } catch {
+    return failure(response, 400, "Invalid encoding");
+  }
+  const flag = request.headers["print-after-upload"];
+  if (name.length > 255 || /[\\/\x00-\x1f\x7f]/.test(name) || !["?0", "?1"].includes(flag)
+      || request.headers.overwrite !== "?0" || request.headers["content-type"] !== "application/octet-stream")
+    return failure(response, 400, "Invalid file or upload headers");
+  const bytes = await readBody(request, p.maxUpload);
+  if (!bytes) return failure(response, 413, "Upload too large");
+  if (!bytes.length) return failure(response, 400, "Empty file");
+  return store(p, { name, bytes, start: flag === "?1" }, response, path);
 }
 
 function start(printer, url, response) {
@@ -161,6 +204,7 @@ async function answer(printer, request, response) {
     printer.counts.unauthorized += 1;
     return failure(response, 401, "Unauthorized");
   }
+  if (printer.prusa) return prusaLink(printer, request, response, url.pathname);
   const late = takeFault(printer, url.pathname, ["late"]);
   if (late) await delay(late.ms);
   if (takeFault(printer, url.pathname, ["error-500"])) return failure(response, 500, "Internal Server Error");
@@ -211,9 +255,13 @@ const listen = (server, port, host) =>
 // The interactive lab and the automated harness share the same printer.
 export async function startPrinter({
   apiKey = null, host = "127.0.0.1", port = 0, maxUpload = MAX_UPLOAD, hostname = "moonraker-sim", nozzle = 0.4, lab = false,
+  prusa = false,
 } = {}) {
+  if (prusa && (!lab || !apiKey)) throw Error("PrusaLink requires a private lab key");
   if (lab && host !== "127.0.0.1") throw Error("Lab printers require loopback");
   const printer = {
+    prusa,
+    jobId: 1,
     apiKey,
     maxUpload,
     hostname,

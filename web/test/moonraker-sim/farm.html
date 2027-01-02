@@ -67,10 +67,17 @@
 const labels={
   sample:"Start sample",advance:"+10%",time:"Start timer",manual:"Stop timer",finish:"Finish",
   pause:"Pause",resume:"Resume",cancel:"Cancel job",fail:"Fail job",clear:"Return to standby",
-  offline:"Go offline",reconnect:"Reconnect",drop:"Drop next upload reply",disarm:"Disarm dropped reply"
+  offline:"Go offline",reconnect:"Reconnect",drop:"Drop next upload reply",disarm:"Disarm dropped reply",
+  hide:"Omit job details",show:"Restore job details",alert:"Simulate spaghetti",resolve:"Clear warning",
+  omit:"Omit HMS",restore:"Restore HMS"
 }
 const farm=document.querySelector('#farm'), error=document.querySelector('#error'), live=document.querySelector('#live')
 function render(list) {
+  const mixed=list.some(p=>p.driver!=='moonraker')
+  if(mixed && !farm.children.length){
+    document.title='Mixed farm · Print Partner'
+    document.querySelector('h1').textContent='Mixed farm'
+  }
   list.forEach((p,i)=>{
     let card=farm.children[i]
     if(!card){
@@ -78,7 +85,10 @@ function render(list) {
       card.querySelector('h2').id='printer-'+i
       card.setAttribute('aria-labelledby','printer-'+i)
       card.querySelector('h2').textContent=p.name
-      card.querySelector('small').textContent=`${p.size} mm cube · ${p.nozzle} mm nozzle`
+      const description={moonraker:'Moonraker',prusa_link:'PrusaLink',bambu:'Bambu LAN · Reports only'}
+      card.querySelector('small').textContent=mixed
+        ? `${description[p.driver]} · ${p.size} × ${p.depth} × ${p.height} mm`
+        : `${p.size} mm cube · ${p.nozzle} mm nozzle`
       card.querySelector('code').textContent=p.endpoint
       const copy=card.querySelector('.copy')
       copy.setAttribute('aria-label','Copy address for '+p.name)
@@ -99,10 +109,13 @@ function render(list) {
       :p.state==='printing'||p.state==='paused'?'Manual progress':''
     const receipt=el('.receipt')
     const upload=p.lastUpload
-    const note=upload?`Last upload · ${upload.name} · ${upload.started?'Started':'Stored only'}${upload.dropped?' · Reply dropped':''}`:''
+    const note=p.driver==='bambu'?(p.omitHms?'HMS omitted':p.alert?'HMS · Spaghetti detected':'HMS clear')+' · PLA and PETG loaded'
+      :p.missingJob?'Job details omitted'
+      :upload?`Last upload · ${upload.name} · ${upload.started?'Started':'Stored only'}${upload.dropped?' · Reply dropped':''}`:''
     if(receipt.textContent!==note)receipt.textContent=note
-    receipt.dataset.dropped=String(!!upload?.dropped)
-    el('.counts').textContent=p.armed?'Next upload will lose its reply.':`Uploads ${p.uploads}  ·  Start requests ${p.starts}`
+    receipt.dataset.dropped=String(!!(upload?.dropped||p.missingJob||p.omitHms||p.alert))
+    el('.counts').textContent=p.driver==='bambu'?`Subscriptions ${p.subscriptions} · Client publishes ${p.publishes}`
+      :p.armed?'Next upload will lose its reply.':`Uploads ${p.uploads}  ·  Start requests ${p.starts}`
     el('.counts').className='counts '+(p.armed?'warning':'')
     if(card.dataset.actions===p.actions.join())return
     card.dataset.actions=p.actions.join()
@@ -111,7 +124,7 @@ function render(list) {
       const btn=document.createElement('button')
       btn.textContent=labels[action]
       btn.onclick=()=>refresh('/'+i+'/'+action)
-      el(['drop','offline','disarm'].includes(action)?'.faults':'.controls').append(btn)
+      el(['drop','offline','disarm','hide','show','omit','restore','alert','resolve'].includes(action)?'.faults':'.controls').append(btn)
     }
     el('details').hidden=offline
   })

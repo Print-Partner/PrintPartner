@@ -7,7 +7,8 @@ mode=()
 case "${2:-}" in
   '') ;;
   practice) unit+=-practice; mode=(--practice) ;;
-  *) echo 'Usage: lab.sh [start|stop] [practice]' >&2; exit 2 ;;
+  mixed) unit+=-mixed; mode=(--mixed) ;;
+  *) echo 'Usage: lab.sh [start|stop] [practice|mixed]' >&2; exit 2 ;;
 esac
 data="${XDG_RUNTIME_DIR:?Run from a Linux user session}/$unit/workshop"
 
@@ -50,5 +51,5 @@ case "${1:-start}" in
     fi
     echo "Lab stopped."
     ;;
-  *) echo 'Usage: lab.sh [start|stop] [practice]' >&2; exit 2 ;;
+  *) echo 'Usage: lab.sh [start|stop] [practice|mixed]' >&2; exit 2 ;;
 esac

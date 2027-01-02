@@ -16,11 +16,12 @@ const data = join(resolve(process.env.RUNTIME_DIRECTORY), "workshop");
 // Cookies belong to a hostname, independent of the port. Use distinct loopback
 // hosts so the practice workshop never receives the other session's cookie.
 const practice = process.argv.includes("--practice");
-const address = practice ? "127.0.0.3:17138" : "127.0.0.2:17128";
+const mixed = process.argv.includes("--mixed");
+const address = mixed ? "127.0.0.4:17148" : practice ? "127.0.0.3:17138" : "127.0.0.2:17128";
 const origin = "http://" + address;
 const password = randomBytes(18).toString("base64url");
 const file = join(data, "login.txt");
-const farm = await startFarm(practice ? 17134 : 17124);
+const farm = await startFarm(mixed ? 17144 : practice ? 17134 : 17124, { mixed });
 let child;
 async function setup() {
   mkdirSync(data, { mode: 0o700 });
@@ -56,10 +57,11 @@ async function setup() {
     return api("command", { command, base, request: randomUUID() });
   }
   await command({ op: "settings", settings: { integrations: ["farm"] } });
-  for (const { name, size, nozzle, endpoint } of farm.snapshot()) {
-    const printer = { name, driver: "moonraker", model: "Simulated CoreXY", width: size, depth: size, height: size, nozzle };
+  for (const [index, profile] of farm.snapshot().entries()) {
+    const { name, driver, model, size, depth, height, nozzle, endpoint } = profile;
+    const printer = { name, driver, model, width: size, depth, height, nozzle };
     const { id } = await command({ op: "farm", action: { kind: "printer", printer } });
-    await api("connect/" + id, { enabled: true, endpoint });
+    await api("connect/" + id, { enabled: true, endpoint, ...farm.credentials(index) });
     await api("status/" + id, {});
   }
   await api("logout", {});

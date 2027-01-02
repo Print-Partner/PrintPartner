@@ -370,13 +370,55 @@ async function main() {
     } finally {
       await normal.close()
     }
-    const closed = once(browser, 'disconnected')
-    tray('Hide to tray')
-    await Promise.race([closed, delay(4400)])
-    assert.ok(!browser.isConnected(), 'app window did not hide')
-    assert.equal(child.exitCode, null)
+    const hide = async () => {
+      const closed = once(browser, 'disconnected')
+      tray('Hide to tray')
+      await Promise.race([closed, delay(4400)])
+      assert.ok(!browser.isConnected(), 'app window did not hide')
+      assert.equal(child.exitCode, null)
+    }
+    const signIn = async () => {
+      assert.equal((await p.request.get(new URL('/api/state', p.url()).href)).status(), 401)
+      assert.equal(await p.locator('dialog[open]').count(), 0)
+      await p.locator('[name=password]').fill(password)
+      await click(p, 'Sign in')
+    }
+    let sharingRequests = 0
+    const reopen = async (action) => {
+      tray(action)
+      p = await attached()
+      p.on('request', (r) => {
+        if (new URL(r.url()).pathname === '/api/sharing') sharingRequests++
+      })
+      const login = p.locator('[name=password]')
+      await login
+        .or(p.getByText('Kestrel CoreXY', { exact: true }))
+        .first()
+        .waitFor()
+      if (await login.isVisible()) await signIn()
+    }
+    await hide()
+    await reopen('Launch options…')
+    await p.getByLabel('Keep monitoring after closing the window').waitFor()
+    await click(p, 'Cancel')
+    await click(p, 'Settings')
+    await click(p, 'Sign out')
+    await p.locator('[name=password]').waitFor()
+    tray('Share on network…')
+    await hide()
+    await reopen('Show Print Partner')
+    await click(p, 'Settings')
+    assert.equal(sharingRequests, 0)
+    assert.equal((await (await p.request.get(new URL('/api/sharing', p.url()).href)).json()).origin, null)
+    await click(p, 'Sign out')
+    await p.locator('[name=password]').waitFor()
+    await hide()
     tray('Launch options…')
     p = await attached()
+    await p.locator('[name=password]').waitFor()
+    // An owner taking longer than the old four-second wait must still get this page.
+    await delay(4500)
+    await signIn()
     await p.getByLabel('Keep monitoring after closing the window').waitFor()
     tray('Quit Print Partner')
     await p.getByText('Finish the current edit before closing.').waitFor()
@@ -425,15 +467,14 @@ async function main() {
       fs.readFileSync('/proc/' + child.pid + '/task/' + child.pid + '/children', 'utf8').trim(),
       ''
     )
-    tray('Show Print Partner')
-    p = await attached()
+    await reopen('Show Print Partner')
     await click(p, 'Kestrel CoreXY')
     await p.getByText('8 of 24 verified').waitFor()
     tray('Quit Print Partner')
     for (let i = 0; i < 100 && child.exitCode == null; i++) await delay(60)
     assert.equal(child.exitCode, 0)
     console.log(
-      'PASS private D-Bus tray registration, single-use browser sign-in, hide, Launch options, edit protection, quit, login entry, background start and reopen'
+      'PASS private D-Bus tray registration, single-use browser sign-in, hide, canceled sharing request, Launch options after delayed sign-in, edit protection, quit, login entry, background start and reopen'
     )
     return
   }

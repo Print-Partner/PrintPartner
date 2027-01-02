@@ -101,6 +101,7 @@ pub async fn manage(
     }
     let mut clock = tokio::time::interval(Duration::from_millis(400));
     let signal = root.join("activate-window");
+    let mut pending_panel = None;
     loop {
         let action = tokio::select! {
             _=tokio::signal::ctrl_c()=>"stop",
@@ -112,14 +113,22 @@ pub async fn manage(
                         Ok(Some(exit))=>{
                             if !exit.success(){eprintln!("Desktop window stopped unexpectedly.")}
                             child=None;
+                            pending_panel=None;
                             if !controller.tray.load(Ordering::Relaxed)||!controller.background.load(Ordering::Relaxed){break}
                         }
                         Err(e)=>{eprintln!("Window unavailable. {e}");break}
                     }
                 }
-                if signal.is_file()&&fs::remove_file(&signal).is_ok(){"show"}else{continue}
+                if signal.is_file() && fs::remove_file(&signal).is_ok() {
+                    "show"
+                } else if let Some(panel) = pending_panel && controller.window.receiver_count() > 0 {
+                    panel
+                } else {
+                    continue
+                }
             }
         };
+        pending_panel = None;
         if matches!(action, "quit" | "stop" | "hide") {
             if child.is_some() && action != "stop" && controller.window.receiver_count() > 0 {
                 let mut answer = controller.window.subscribe();
@@ -182,14 +191,22 @@ pub async fn manage(
                     continue;
                 }
             }
-            for _ in 0..50 {
-                if controller.window.receiver_count() > 0 {
-                    break;
+            if action == "browser" {
+                for _ in 0..50 {
+                    if controller.window.receiver_count() > 0 {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(80)).await
                 }
-                tokio::time::sleep(Duration::from_millis(80)).await
             }
         }
-        controller.window.send_replace(action.to_string());
+        // Only an owner can subscribe. Keep a settings page through sign-in,
+        // never a one-use browser link or a close request.
+        if controller.window.send(action.to_string()).is_err()
+            && matches!(action, "startup" | "sharing")
+        {
+            pending_panel = Some(action);
+        }
     }
     drop(tx);
 }

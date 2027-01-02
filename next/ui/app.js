@@ -705,8 +705,12 @@ document.addEventListener('keydown', (e) => {
   const k = e.key.toLowerCase()
   if (k === 'k' && (e.ctrlKey || e.metaKey)) {
     e.preventDefault()
-    if (dialog.open) $('dialog [name=find]')?.select()
-    else search()
+    if (!dialog.open) search()
+    else {
+      const find = $('dialog [name=find]')
+      find?.focus()
+      find?.select()
+    }
     return
   }
   if (e.altKey || e.ctrlKey || e.metaKey || e.target.closest('input,textarea,select,[contenteditable]'))

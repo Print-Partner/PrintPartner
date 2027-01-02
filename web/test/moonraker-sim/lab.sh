@@ -15,6 +15,10 @@ data="${XDG_RUNTIME_DIR:?Run from a Linux user session}/$unit/workshop"
 case "${1:-start}" in
   start)
     if ! systemctl --user --quiet is-active "$unit.service"; then
+      if [[ "${2:-}" == mixed ]] && ! command -v openssl >/dev/null; then
+        echo 'Install OpenSSL for the mixed lab.' >&2
+        exit 1
+      fi
       binary="${PP_BINARY:-$base/bin/printpartner-next}"
       if [[ ! -x "$binary" || ! -f "$binary" ]]; then
         echo 'Set PP_BINARY to the Print Partner Next executable.' >&2

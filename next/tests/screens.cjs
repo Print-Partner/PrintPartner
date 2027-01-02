@@ -6,6 +6,15 @@ run(async (p, { restart }) => {
   await p.keyboard.press('Control+k')
   await p.locator('dialog [name=find]').fill('Kestrel')
   await p.keyboard.press('Tab')
+  assert.ok(await p.locator('dialog .result:focus').count())
+  await p.keyboard.press('Control+k')
+  assert.deepEqual(
+    await p
+      .locator('dialog [name=find]')
+      .evaluate((f) => [f === document.activeElement, f.selectionStart, f.selectionEnd]),
+    [true, 0, 7]
+  )
+  await p.keyboard.press('Tab')
   await p.keyboard.press('Enter')
   await p.locator('dialog').waitFor({ state: 'hidden' })
   await click(p, 'Production')

@@ -109,9 +109,9 @@ function render(list) {
       :p.state==='printing'||p.state==='paused'?'Manual progress':''
     const receipt=el('.receipt')
     const upload=p.lastUpload
+    const last=upload?`Last upload · ${upload.name} · ${upload.started?'Started':'Stored only'}${upload.dropped?' · Reply dropped':''}`:''
     const note=p.driver==='bambu'?(p.omitHms?'HMS omitted':p.alert?'HMS · Spaghetti detected':'HMS clear')+' · PLA and PETG loaded'
-      :p.missingJob?'Job details omitted'
-      :upload?`Last upload · ${upload.name} · ${upload.started?'Started':'Stored only'}${upload.dropped?' · Reply dropped':''}`:''
+      :[p.missingJob?'Job details omitted':'',last].filter(Boolean).join(' · ')
     if(receipt.textContent!==note)receipt.textContent=note
     receipt.dataset.dropped=String(!!(upload?.dropped||p.missingJob||p.omitHms||p.alert))
     el('.counts').textContent=p.driver==='bambu'?`Subscriptions ${p.subscriptions} · Client publishes ${p.publishes}`

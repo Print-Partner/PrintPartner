@@ -234,8 +234,7 @@ pub async fn targets(
     for (k, reason) in state.candidates(j) {
         let p = state.printer(&k)?;
         let status = cached_status(&db, &host, &k)?;
-        let available =
-            live(&db, &k).is_ok() && matches!(p.driver, Driver::Moonraker | Driver::PrusaLink);
+        let available = live(&db, &k).is_ok() && p.driver.supports_upload();
         let (priority, readiness) = if !available {
             (3, "Manual handoff or disabled")
         } else if let Some(s) = status {
@@ -301,7 +300,7 @@ pub async fn activity(
     for (k, p) in &state.farm.printers {
         let ready = !p.offline
             && !p.maintenance
-            && matches!(p.driver, Driver::Moonraker | Driver::PrusaLink)
+            && p.driver.supports_upload()
             && confirmed_ready(&db, &host, k)?;
         let waiting = ready
             && state.farm.queue.jobs.values().any(|j| {
@@ -735,12 +734,12 @@ pub async fn stage(
         let files = Blobs::from([(info.hash.clone(), data.to_vec())]);
         let action = Action::Stage {
             build: m.build,
+            start: m.start && state.printer(&m.printer)?.driver.supports_upload(),
             printer: m.printer,
             file: info,
             units: report.units,
             grams: report.grams,
             minutes: m.minutes,
-            start: m.start,
         };
         let result = host.change(
             &h,
@@ -853,7 +852,7 @@ pub async fn dispatch(
             "Review the file, target and start choice.",
         )?;
         require(
-            matches!(p.driver, Driver::PrusaLink | Driver::Moonraker),
+            p.driver.supports_upload(),
             "This driver supports status or manual handoff only.",
         )?;
         (p, c, j.clone(), db.file(&j.file.hash)?)

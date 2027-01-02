@@ -83,6 +83,7 @@ function liveReading(d, id) {
   if (!d?.enabled) return badge(d?.configured ? 'Communication off' : 'Manual')
   const s = d.status
   if (!s) return badge('Awaiting status')
+  const partial = s.job_detail_unavailable || s.hms_reported === false || s.error_reported === false
   const info = [
     s.percent != null ? Math.round(s.percent) + '%' : '',
     s.file,
@@ -92,7 +93,7 @@ function liveReading(d, id) {
     s.bed != null ? 'Bed ' + s.bed + ' °C' : '',
     s.nozzle != null ? 'Nozzle ' + s.nozzle + ' °C' : '',
   ].filter(Boolean)
-  return `<div class="row">${d.watch.unread ? badge(plural(d.watch.unread, 'alert'), 'warn') : ''}${badge(s.state, s.state === 'unreachable' || s.job_detail_unavailable || d.watch.signals.length ? 'warn' : 'ok')} ${esc(info.join(' · '))}</div><p class="small">${date(s.at * 1000)}</p>
+  return `<div class="row">${d.watch.unread ? badge(plural(d.watch.unread, 'alert'), 'warn') : ''}${badge(s.state, s.state === 'unreachable' || partial || d.watch.signals.length ? 'warn' : 'ok')} ${esc(info.join(' · '))}</div><p class="small">${date(s.at * 1000)}</p>
     ${d.watch.signals.map((signal) => `<p class="warn">${esc(signal.message)} · ${esc(signalLabel(signal))}</p>`).join('')}
     ${s.can_check ? `<div class="row">${badge(s.clear ? 'Ready' : 'Bed to clear', s.clear ? 'ok' : 'warn')} ${owner() ? btn('bedCheck ' + id + ' ' + s.observed + ' ' + (s.clear ? 'occupied' : 'clear'), s.clear ? 'Mark occupied' : 'Confirm clear bed', 'link') : ''}</div>` : ''}
     ${(s.slots || []).map((slot) => badge('AMS ' + slot.module + ' / ' + slot.slot + ' · ' + (slot.material || 'Unknown') + ' ' + (slot.color || ''))).join(' ')}`
@@ -141,7 +142,7 @@ function queueRow(id, j, full = false) {
   const name = accept(S.builds[j.build]).name,
     printer = S.farm.printers[j.printer]
   const pending = j.phase === 'queued'
-  const manual = pending && !supportsUpload(j.printer)
+  const manual = (pending || j.phase === 'cancelled') && !supportsUpload(j.printer)
   const siblings = jobs().filter(([, job]) => job.printer === j.printer && job.phase === 'queued')
   const pos = siblings.findIndex(([k]) => k === id)
   const linked = benchData(S.builds[j.build])
@@ -164,7 +165,7 @@ function queueRow(id, j, full = false) {
     : ''
   return `<article data-job="${id}" tabindex="0" class="entry" aria-label="${esc(j.file.path + ' · ' + statusWord[j.phase])}"><div class="row">${pending && full && owner() ? tick('moveJob', '', false, `value="${id}" aria-label="Select ${esc(j.file.path)}"`) : ''}
     <div class="grow"><strong>${esc(j.file.path)}</strong><p>${esc(name)} · ${esc(printer.name)} · ${manual ? 'Manual handoff' : j.start ? 'Upload and start' : 'Upload only'}</p>
-    ${manual ? '<p class="small">Use the printer’s own controls. After handoff, remove this entry from the queue.</p>' : ''}
+    ${pending && manual ? '<p class="small">Use the printer’s own controls. After handoff, remove this entry from the queue.</p>' : ''}
     <p class="small">${date(j.at)} · ${j.minutes} min · ${grams(j.grams)} · ${j.units.length === 1 ? '1 copy' : j.units.length + ' copies'} linked</p>
     ${j.reason ? `<p class="small">${esc(j.reason)}</p>` : ''}</div>
     ${badge(statusWord[j.phase], ['failed', 'unknown'].includes(j.phase) ? 'warn' : pending ? '' : 'ok')}</div>

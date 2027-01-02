@@ -27,7 +27,7 @@ run(async (p, { restart }) => {
         JSON.stringify({ printer: { state: printerState }, job: { id: 4, filename: 'test.gcode' } })
       )
     if (req.url === '/api/v1/job' && typeof job === 'number') return res.writeHead(job).end()
-    if (req.url === '/api/v1/job' && !job) return res.writeHead(503).end('{}')
+    if (req.url === '/api/v1/job' && job === null) return res.writeHead(503).end('{}')
     if (req.url === '/api/v1/job') return res.end(JSON.stringify({ id: 4, state: job }))
     if (!reading) {
       res.writeHead(503)
@@ -175,7 +175,7 @@ run(async (p, { restart }) => {
     )
     assert.equal((await report()).ready, false)
     printerState = 'FINISHED'
-    for (job of [null, 204, 404, '', {}]) {
+    for (job of [null, 204, 404, '', '   ', {}]) {
       const gap = await api('status/' + mini, {})
       assert.equal(gap.job_detail_unavailable, true)
       assert.equal(gap.can_check, false)

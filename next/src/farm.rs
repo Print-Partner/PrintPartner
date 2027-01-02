@@ -11,6 +11,11 @@ pub enum Driver {
     HomeAssistant,
     Manual,
 }
+impl Driver {
+    pub(crate) fn supports_upload(self) -> bool {
+        matches!(self, Self::Moonraker | Self::PrusaLink)
+    }
+}
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Printer {
@@ -891,10 +896,7 @@ impl State {
                 key(host)?;
                 ensure(
                     self.settings.integrations.contains("farm")
-                        && matches!(
-                            self.printer(&j.printer)?.driver,
-                            Driver::Moonraker | Driver::PrusaLink
-                        ),
+                        && self.printer(&j.printer)?.driver.supports_upload(),
                     "Enable a supported printer connection first.",
                 )?;
                 let j = job_mut(&mut self.farm.queue, job)?;

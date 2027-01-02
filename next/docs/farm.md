@@ -12,7 +12,9 @@ Review finished prints individually or in a group. A grouped inspection starts w
 
 Choose **Production → Add to queue**. Moonraker and PrusaLink offer upload only or an explicit start. For Bambu LAN, Home Assistant and manual profiles, choose **Download file** on the queued entry. Check the file, printer and bed before using the printer’s own controls. A download leaves the item queued. Remove it once you have handed it off. Use **Outside print** to record work if the printer does not report it.
 
-Switching the destination in the file picker to a manual profile clears any start choice. Returning to an upload-capable profile defaults to upload only. If a Prusa reports a job but its details are missing, wait for a complete reading before confirming bed clearance. An omitted Bambu HMS field leaves the last known warning in place.
+Switching the destination in the file picker to a manual profile clears any start choice. Returning to an upload-capable profile defaults to upload only. The host also clears start requests on new manual entries. Moving an existing queue entry preserves its original intent. Check that choice again if you move it back to an upload-capable printer. Only a fresh confirmation can start a job.
+
+If a Prusa reports a job but its details are missing, wait for a complete reading before confirming bed clearance. An omitted Bambu HMS field leaves the last known warning in place.
 
 ## Arrange the workshop
 

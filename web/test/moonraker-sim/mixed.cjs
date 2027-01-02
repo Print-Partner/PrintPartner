@@ -208,6 +208,9 @@ async function run() {
   await click(page, 'Add to queue')
   await dialog.locator('[name=printer]').selectOption(id(2))
   await dialog.locator('[name=printer]').selectOption(id(1))
+  await dialog.locator('[name=intent]').selectOption('start')
+  await dialog.locator('[name=printer]').selectOption(id(2))
+  await dialog.locator('[name=printer]').selectOption(id(1))
   assert.equal(await dialog.locator('[name=intent]').inputValue(), 'upload')
   await dialog.locator('[name=file]').setInputFiles({
     name: 'Core plate.gcode',
@@ -225,7 +228,11 @@ async function run() {
   await click(dialog, 'Confirm clear bed')
   await dialog.getByLabel('I checked this printer and file').check()
   assert.equal((await observed())[1].uploads, 0)
-  await dialog.getByRole('button', { name: 'Hold to start print' }).click({ delay: 1200 })
+  const [request] = await Promise.all([
+    page.waitForRequest((r) => r.url() === workshop + '/api/dispatch'),
+    dialog.getByRole('button', { name: 'Hold to start print' }).click({ delay: 1200 }),
+  ])
+  const claim = request.postDataJSON()
   if (lost) {
     await page.getByRole('button', { name: 'Reconcile', exact: true }).first().waitFor()
     await page.reload()
@@ -235,7 +242,8 @@ async function run() {
   } else {
     await page.getByText('Printer acknowledged the request').first().waitFor()
   }
-  const job = Object.values((await state()).farm.queue.jobs).find((j) => j.printer === id(1))
+  const job = (await state()).farm.queue.jobs[claim.job]
+  assert.equal(job.printer, id(1))
   assert.equal(job.phase, lost ? 'unknown' : 'sent')
   const sent = (await observed())[1]
   assert.equal(sent.uploads, 1)
@@ -246,13 +254,27 @@ async function run() {
   await lab.reload()
   await change(1, 'Finish', 'complete')
   await refresh(1, 'FINISHED')
+  if (lost) {
+    const entry = page.locator('#recognition .entry').filter({ hasText: 'Core plate.gcode' })
+    await entry.getByRole('button', { name: 'Resolve send' }).waitFor()
+    assert.equal(await entry.getByRole('button', { name: 'Review print' }).count(), 0)
+    const retry = await page.request.post(workshop + '/api/dispatch', {
+      headers: { 'x-print-partner': '1' },
+      data: { ...claim, base: (await state()).version },
+    })
+    assert.equal(retry.status(), 409)
+    assert.match(await retry.text(), /Only an unsent queue item/)
+    assert.deepEqual((await state()).farm.queue.jobs[claim.job], job)
+  }
   assert.deepEqual(Object.values((await state()).builds)[0].pieces, initial.pieces)
   assert.equal((await observed())[1].uploads, 1)
   assert.equal((await observed())[2].publishes, 0)
   assert.equal((await observed())[0].uploads, 0)
   await screenshot(page, lost ? 'reconcile' : 'completed')
   if (lost)
-    console.log('PASS lost reply, one start, Outcome unknown and Reconcile after reload, no automatic resend')
+    console.log(
+      'PASS lost reply, one start, reconciliation after reload, review held and duplicate dispatch refused'
+    )
   assert.deepEqual(errors, [])
   console.log(
     'PASS inert file via real Next queue, clear bed, hold to confirm, one simulated upload/start, finish and no automatic inspection credit'

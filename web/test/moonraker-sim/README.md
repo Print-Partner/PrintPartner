@@ -21,16 +21,29 @@ all three profiles directly. LAN discovery skips loopback.
 | Sim Cedar | `http://127.0.0.1:17127` | Paused at 64% |
 
 Press **Resume** on Cedar and **Refresh** on its Farm card. Use **+10%** or
-**Finish** to advance a print. **Connection tests** can take a printer offline
-or drop the next upload reply after accepting it. Check the counters before
-reconciling an uncertain result. Each printer keeps only upload metadata.
-The simulator never runs G-code. Use disposable test files only.
+**Finish** to advance a print by hand. **Start timer** advances a running
+print by one percentage point each second even if you close the tab. The
+timer waits during pauses and outages. Finishing, failing or cancelling the
+job clears it. A new print always starts in manual mode.
+
+Under **Connection tests**, take a printer offline or drop its next upload
+reply after it accepts the file. Check **Last upload** for the name, whether
+the job started and whether the simulator dropped the reply. Compare this
+with the upload and start counts before choosing **Reconcile** in Farm.
+The simulator keeps only metadata and never runs G-code. Use disposable test
+files only.
 
 `web/test/moonraker-sim/lab.sh stop` stops all five listeners and discards
 the temporary workshop, including its sign-in file. Starting again creates a
 fresh workshop. No real printers, saved profiles or LAN announcements are
 needed. The lab runs the ordinary Next application. Keep its connections
 pointed at the three local endpoints.
+
+To rehearse alongside an open lab, use `lab.sh start practice` with the same
+`PP_BINARY`. This creates an independent workshop at `http://127.0.0.3:17138/#farm`
+with controls on `127.0.0.1:17134` and printer ports 17135 through 17137. It has
+its own password and session. Use `lab.sh stop practice` to discard only that
+workshop. The launchers never start a job.
 
 For just the three printers and controls, run `node web/test/moonraker-sim/farm.mjs`
 and stop with Ctrl+C. The lab returns the upload receipt directly and honors
@@ -92,3 +105,22 @@ on `127.0.0.1`. See [CI, Daily loop](../../../docs/development/ci.md#daily-loop)
 
 `npm --prefix web run test:moonraker-sim` runs its tests. They are part of
 `npm --prefix web test`.
+
+## Repeat the recovery tests
+
+On Linux, set `PP_BINARY` to the Next executable, `PP_CHROME` to Chromium
+and `NODE_PATH` to the directory containing Playwright. From the repository
+root, run `web/test/moonraker-sim/verify-recovery.sh` with bubblewrap installed.
+Set `PP_EVIDENCE` to a writable directory to save screenshots.
+
+Each run creates a temporary workshop and a private network. The browser
+registers a printer, queues a comment-only file, confirms the simulated bed
+is clear and holds to start. The simulator accepts the file and drops the
+reply. The test restarts Next while the job runs, checks that a duplicate
+send fails, then records that the printer received the file.
+
+- After a successful print, only inspecting the linked copy changes the
+  verified count. A second restart must preserve the inspection.
+- After a failed print, the copy starts unchecked. Requeue creates a new
+  upload-only job. Restarting or cancelling the dialog must send nothing.
+  Confirming the new upload must leave the start count at one.

@@ -18,19 +18,34 @@ function machine(sim, profile) {
   const { name, size, nozzle, state, progress, filename } = profile;
   const endpoint = `http://${host}:${printerPort}`;
   Object.assign(p, { state, progress, filename });
-  let beforeOutage;
+  let beforeOutage, timer;
+  function stopTimer() {
+    clearInterval(timer);
+    timer = undefined;
+  }
+  function advance(points) {
+    p.progress = Math.min(100, Math.round(p.progress * 100) + points) / 100;
+    if (p.progress === 1) {
+      stopTimer();
+      p.state = "complete";
+    }
+  }
+  function startTimer() {
+    timer = setInterval(() => {
+      if (p.state === "printing") advance(1);
+    }, 1000);
+  }
   function controls() {
     if (p.state === "offline") return { reconnect: () => (p.state = beforeOutage) };
     const actions = {};
     if (p.state === "printing" || p.state === "paused") {
       if (p.state === "printing") {
         actions.pause = () => (p.state = "paused");
-        actions.advance = () => {
-          p.progress = Math.min(1, Math.round(p.progress * 100 + 10) / 100);
-          if (p.progress === 1) p.state = "complete";
-        };
+        actions.advance = () => advance(10);
+        if (timer === undefined) actions.time = startTimer;
       } else actions.resume = () => (p.state = "printing");
-      actions.finish = () => Object.assign(p, { state: "complete", progress: 1 });
+      if (timer !== undefined) actions.manual = stopTimer;
+      actions.finish = () => advance(100);
       actions.fail = () => (p.state = "error");
       actions.cancel = () => (p.state = "cancelled");
     } else if (p.state === "standby") {
@@ -48,6 +63,7 @@ function machine(sim, profile) {
   }
 
   return {
+    stopTimer,
     snapshot: () => ({
       name,
       size,
@@ -56,6 +72,8 @@ function machine(sim, profile) {
       state: p.state,
       progress: p.progress,
       filename: p.filename,
+      timed: timer !== undefined,
+      lastUpload: p.lastUpload,
       uploads: p.counts.uploads,
       starts: p.counts.starts,
       armed: !!p.fault,
@@ -65,6 +83,7 @@ function machine(sim, profile) {
       const available = controls();
       if (!Object.hasOwn(available, action)) return false;
       available[action]();
+      if (p.state === "cancelled" || p.state === "error") stopTimer();
       return true;
     },
   };
@@ -100,6 +119,7 @@ export async function startFarm(port = 17124) {
     reply(200, snapshot());
   });
   const close = async () => {
+    for (const m of machines) m.stopTimer();
     if (dashboard.listening) {
       dashboard.close();
       dashboard.closeAllConnections();

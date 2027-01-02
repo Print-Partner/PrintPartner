@@ -3,6 +3,12 @@
 set -euo pipefail
 base=$(cd -- "$(dirname -- "$0")" && pwd -P)
 unit=printpartner-moonraker-lab
+mode=()
+case "${2:-}" in
+  '') ;;
+  practice) unit+=-practice; mode=(--practice) ;;
+  *) echo 'Usage: lab.sh [start|stop] [practice]' >&2; exit 2 ;;
+esac
 data="${XDG_RUNTIME_DIR:?Run from a Linux user session}/$unit/workshop"
 
 case "${1:-start}" in
@@ -20,11 +26,16 @@ case "${1:-start}" in
         --property="RuntimeDirectory=$unit" --property=RuntimeDirectoryMode=0700 \
         --property=UMask=0077 --property=NoNewPrivileges=yes \
         --property=KillMode=mixed --property=TimeoutStopSec=8s \
-        --setenv="PP_BINARY=$(realpath -- "$binary")" "$node" "$base/workshop.mjs"
+        --setenv="PP_BINARY=$(realpath -- "$binary")" "$node" "$base/workshop.mjs" "${mode[@]}"
     fi
     for ((i=0;i<150;i++)); do
       if [[ -f "$data/ready" ]]; then
-        printf 'Test workshop  http://127.0.0.2:17128/#farm\nControls       http://127.0.0.1:17124/\nPassword file  %s/login.txt\n' "$data"
+        if [[ -s "$data/ready" ]]; then
+          cat "$data/ready"
+        else
+          printf 'Test workshop  http://127.0.0.2:17128/#farm\nControls       http://127.0.0.1:17124/\n'
+        fi
+        printf 'Password file  %s/login.txt\n' "$data"
         exit 0
       fi
       systemctl --user --quiet is-active "$unit.service" || break
@@ -39,5 +50,5 @@ case "${1:-start}" in
     fi
     echo "Lab stopped."
     ;;
-  *) echo 'Usage: lab.sh [start|stop]' >&2; exit 2 ;;
+  *) echo 'Usage: lab.sh [start|stop] [practice]' >&2; exit 2 ;;
 esac

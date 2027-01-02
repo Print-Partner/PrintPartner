@@ -194,6 +194,59 @@ describe("local Moonraker lab", () => {
     assert.deepEqual(farm.snapshot()[0], aspen);
   });
 
+  it("runs one timer per print and freezes during pauses and outages without catching up", async (t) => {
+    t.mock.timers.enable({ apis: ["setInterval"] });
+    const farm = await startFarm(0);
+    t.after(farm.close);
+    const birch = () => farm.snapshot()[1];
+    const act = async (action, status = 200) => {
+      const r = await fetch(farm.url + "/api/printers/1/" + action, { method: "POST", headers: controls });
+      assert.equal(r.status, status, action);
+      await r.json();
+    };
+    const tick = (seconds) => t.mock.timers.tick(seconds * 1000);
+    tick(10);
+    assert.equal(birch().progress, 0.38);
+    await act("time");
+    await act("time", 409);
+    tick(2);
+    const report = await (await fetch(birch().endpoint + QUERY)).json();
+    assert.equal(report.result.status.display_status.progress, 0.4);
+    await act("pause");
+    tick(25);
+    assert.equal(birch().progress, 0.4);
+    await act("resume");
+    tick(1);
+    await act("offline");
+    tick(80);
+    await act("reconnect");
+    assert.equal(birch().progress, 0.41);
+    await act("advance");
+    tick(1);
+    assert.equal(birch().progress, 0.52);
+    await act("manual");
+    tick(100);
+    assert.equal(birch().progress, 0.52);
+    await act("time");
+    tick(48);
+    assert.equal(birch().state, "complete");
+    assert.equal(birch().progress, 1);
+    assert.equal(birch().timed, false);
+    for (const action of ["cancel", "fail", "finish"]) {
+      await act("clear");
+      await act("time", 409);
+      await act("sample");
+      tick(5);
+      assert.equal(birch().progress, 0);
+      await act("time");
+      await act(action);
+      assert.equal(birch().timed, false);
+    }
+    assert.equal(farm.snapshot()[2].progress, 0.64);
+    assert.equal(birch().uploads, 0);
+    assert.equal(birch().starts, 0);
+  });
+
   it("starts only on an explicit flag and counts a lost response exactly once", async (t) => {
     const farm = await startFarm(0);
     t.after(farm.close);
@@ -211,16 +264,19 @@ describe("local Moonraker lab", () => {
     const stored = await (await send("false")).json();
     assert.deepEqual(stored.item, { path: "part.gcode", root: "gcodes" });
     assert.equal(stored.print_started, false);
+    assert.deepEqual(aspen().lastUpload, { name: "part.gcode", started: false, dropped: false });
     assert.equal(aspen().state, "standby");
     const started = await (await send("true")).json();
     assert.equal(started.print_started, true);
     assert.equal(aspen().state, "printing");
     assert.equal((await send("true")).status, 409);
+    assert.deepEqual(aspen().lastUpload, { name: "part.gcode", started: true, dropped: false });
     assert.equal(aspen().uploads, 2);
     const act = (action) => fetch(farm.url + "/api/printers/0/" + action, { method: "POST", headers: controls });
     assert.equal((await act("cancel")).status, 200);
     assert.equal((await act("drop")).status, 200);
     await assert.rejects(send("true"), /fetch failed/);
+    assert.deepEqual(aspen().lastUpload, { name: "part.gcode", started: true, dropped: true });
     assert.equal(aspen().armed, false);
     assert.equal(aspen().uploads, 3);
     assert.equal(aspen().starts, 2);

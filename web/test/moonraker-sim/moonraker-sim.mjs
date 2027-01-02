@@ -122,7 +122,9 @@ async function upload(printer, request, response) {
   printer.counts.uploads += 1;
   if (part.start) beginPrint(printer, part.name);
   // The file is stored, as a printer whose answer was lost would have stored it.
-  if (takeFault(printer, "/server/files/upload", ["lose-upload"])) return response.socket.destroy();
+  const dropped = !!takeFault(printer, "/server/files/upload", ["lose-upload"]);
+  if (printer.lab) printer.lastUpload = { name: part.name, started: part.start, dropped };
+  if (dropped) return response.socket.destroy();
   const receipt = { item: { path: part.name, root: "gcodes" }, print_started: part.start, print_queued: false, action: "create_file" };
   json(response, 201, printer.lab ? receipt : { result: receipt });
 }
@@ -220,6 +222,7 @@ export async function startPrinter({
     state: "standby",
     progress: 0,
     filename: null,
+    lastUpload: null,
     files: new Map(),
     fault: null,
     log: [],

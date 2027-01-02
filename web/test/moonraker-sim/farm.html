@@ -26,6 +26,10 @@
   .job{min-height:83px;border-block:1px solid #e2e7ef;padding:14px 0;overflow-wrap:anywhere}
   .file{font-weight:600;min-width:0}
   progress{width:100%;height:10px;accent-color:#334ee0;margin:8px 0 0}
+  .timer,.receipt{display:block;overflow-wrap:anywhere}
+  .timer{margin-top:4px}
+  .receipt:not(:empty){padding:10px;margin-top:8px;border-radius:8px;background:#f4f6fa}
+  .receipt[data-dropped=true]{color:#754500;background:#fff0c9}
   button{padding:8px 12px;min-height:40px;font:inherit;font-size:14px;font-weight:600;border:1px solid #cfd7e7;color:#213359;background:#fff;border-radius:9px;cursor:pointer}
   button:hover{background:#edf1ff}
   button:focus-visible{outline:3px solid #405dee;outline-offset:2px}
@@ -33,14 +37,14 @@
   .controls button:first-child:hover{background:#243cb9}
   details{margin-top:auto;padding-top:9px}
   summary{cursor:pointer;color:#50607d;font-weight:600;font-size:14px}
-  details button{margin-top:10px}
+  .faults{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}
   footer{border-top:1px solid #d4dbea;padding-top:14px}
   [role=alert]:not(:empty),.warning{padding:9px;border-radius:8px;margin-top:10px}
 </style>
 <main>
   <header><div><svg width="24" height="28" viewBox="0 0 24 28" aria-hidden="true"><path fill="currentColor" d="M0 7 12 0l12 7-12 7ZM0 10l12 7 12-7v4l-12 7-12-7ZM0 17l12 7 12-7v4l-12 7-12-7Z"/></svg>Print Partner</div><span>Simulation only · Localhost</span></header>
   <h1>Moonraker lab</h1>
-  <p>Try a printer state here, then refresh that printer in Farm. Progress advances only when you change it.</p>
+  <p>Advance a print by hand or start its timer. Choose Refresh in Farm to see the latest reading.</p>
   <div role="alert" id="error"></div>
   <section id="farm" aria-label="Simulated printers"></section>
   <footer><span>Simulated jobs only. No hardware is connected. Uploads are never executed.</span><span id="live"></span></footer>
@@ -49,14 +53,22 @@
   <article>
     <div><div class="row"><h2></h2><b aria-live="polite"></b></div><small></small></div>
     <div class="row"><code></code><button type="button" class="copy">Copy</button></div>
-    <div class="job"><div class="row"><span class="file"></span><strong></strong></div><progress max="1" aria-label="Print progress"></progress></div>
+    <div class="job">
+      <div class="row"><span class="file"></span><strong></strong></div>
+      <progress max="1" aria-label="Print progress"></progress>
+      <small class="timer"></small>
+    </div>
     <div class="controls"></div>
     <details><summary>Connection tests</summary><div class="faults"></div></details>
-    <div class="counts"></div>
+    <div><div class="counts"></div><small class="receipt" aria-live="polite"></small></div>
   </article>
 </template>
 <script>
-const labels={sample:"Start sample",advance:"+10%",finish:"Finish",pause:"Pause",resume:"Resume",cancel:"Cancel job",fail:"Fail job",clear:"Return to standby",offline:"Go offline",reconnect:"Reconnect",drop:"Drop next upload reply",disarm:"Disarm dropped reply"}
+const labels={
+  sample:"Start sample",advance:"+10%",time:"Start timer",manual:"Stop timer",finish:"Finish",
+  pause:"Pause",resume:"Resume",cancel:"Cancel job",fail:"Fail job",clear:"Return to standby",
+  offline:"Go offline",reconnect:"Reconnect",drop:"Drop next upload reply",disarm:"Disarm dropped reply"
+}
 const farm=document.querySelector('#farm'), error=document.querySelector('#error'), live=document.querySelector('#live')
 function render(list) {
   list.forEach((p,i)=>{
@@ -83,6 +95,13 @@ function render(list) {
     el('.file').textContent=offline?'Connection interrupted':p.filename||'No active job'
     el('strong').textContent=p.filename&&!offline?Math.round(p.progress*100)+'%':''
     el('progress').value=offline?0:p.progress
+    el('.timer').textContent=p.timed?(p.state==='printing'?'Timer running · 1% per second':'Timer on hold')
+      :p.state==='printing'||p.state==='paused'?'Manual progress':''
+    const receipt=el('.receipt')
+    const upload=p.lastUpload
+    const note=upload?`Last upload · ${upload.name} · ${upload.started?'Started':'Stored only'}${upload.dropped?' · Reply dropped':''}`:''
+    if(receipt.textContent!==note)receipt.textContent=note
+    receipt.dataset.dropped=String(!!upload?.dropped)
     el('.counts').textContent=p.armed?'Next upload will lose its reply.':`Uploads ${p.uploads}  ·  Start requests ${p.starts}`
     el('.counts').className='counts '+(p.armed?'warning':'')
     if(card.dataset.actions===p.actions.join())return

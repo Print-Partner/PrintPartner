@@ -13,11 +13,14 @@ if (!process.env.PP_BINARY || !process.env.RUNTIME_DIRECTORY) {
 }
 process.umask(0o077);
 const data = join(resolve(process.env.RUNTIME_DIRECTORY), "workshop");
-const address = "127.0.0.2:17128"; // Keep the session cookie off the printer and normal desktop origins.
+// Cookies belong to a hostname, independent of the port. Use distinct loopback
+// hosts so the practice workshop never receives the other session's cookie.
+const practice = process.argv.includes("--practice");
+const address = practice ? "127.0.0.3:17138" : "127.0.0.2:17128";
 const origin = "http://" + address;
 const password = randomBytes(18).toString("base64url");
 const file = join(data, "login.txt");
-const farm = await startFarm();
+const farm = await startFarm(practice ? 17134 : 17124);
 let child;
 async function setup() {
   mkdirSync(data, { mode: 0o700 });
@@ -60,7 +63,10 @@ async function setup() {
     await api("status/" + id, {});
   }
   await api("logout", {});
-  writeFileSync(join(data, "ready"), "", { flag: "wx", mode: 0o600 });
+  writeFileSync(join(data, "ready"), `Test workshop  ${origin}/#farm\nControls       ${farm.url}/\n`, {
+    flag: "wx",
+    mode: 0o600,
+  });
   console.log("Simulated farm ready", origin + "/#farm", farm.url);
 }
 

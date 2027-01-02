@@ -247,6 +247,16 @@ run(async (p, { restart }) => {
     await send(b, m, false, 409)
     assert.equal((await state(p)).farm.queue.jobs[b].phase, 'unknown')
     assert.equal(uploads.length, 4)
+    const manual = await queue(caTarget.id, false)
+    await p.reload()
+    const entry = p.locator('[data-job="' + manual + '"]')
+    await entry.getByText(/Manual handoff/).waitFor()
+    assert.equal(await button(entry, 'Send now').count(), 0)
+    const [download] = await Promise.all([p.waitForEvent('download'), click(entry, 'Download file')])
+    assert.equal(download.suggestedFilename(), 'model.gcode')
+    assert.deepEqual(require('node:fs').readFileSync(await download.path()), code)
+    assert.equal((await state(p)).farm.queue.jobs[manual].phase, 'queued')
+    assert.equal(uploads.length, 4)
     console.log(
       'PASS simulated Moonraker drop, repeat and restart blocked, explicit reconciliation, successful upload-only, Prusa single start, evidence and undo. Uploads ' +
         uploads.length +

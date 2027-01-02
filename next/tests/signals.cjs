@@ -26,6 +26,7 @@ run(async (p, { restart }) => {
       return res.end(
         JSON.stringify({ printer: { state: printerState }, job: { id: 4, filename: 'test.gcode' } })
       )
+    if (req.url === '/api/v1/job' && typeof job === 'number') return res.writeHead(job).end()
     if (req.url === '/api/v1/job' && !job) return res.writeHead(503).end('{}')
     if (req.url === '/api/v1/job') return res.end(JSON.stringify({ id: 4, state: job }))
     if (!reading) {
@@ -174,11 +175,13 @@ run(async (p, { restart }) => {
     )
     assert.equal((await report()).ready, false)
     printerState = 'FINISHED'
-    job = null
-    const gap = await api('status/' + mini, {})
-    assert.equal(gap.can_check, false)
-    await api('bed/' + mini, { observed: gap.observed, clear: true }, 409)
-    assert.deepEqual(gap.signals, detail.signals)
+    for (job of [null, 204, 404, '', {}]) {
+      const gap = await api('status/' + mini, {})
+      assert.equal(gap.job_detail_unavailable, true)
+      assert.equal(gap.can_check, false)
+      await api('bed/' + mini, { observed: gap.observed, clear: true }, 409)
+      assert.deepEqual(gap.signals, detail.signals)
+    }
     assert.deepEqual(
       (await api('farm')).reviews.filter((r) => r.printer === mini),
       []

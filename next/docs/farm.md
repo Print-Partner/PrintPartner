@@ -8,6 +8,12 @@ Builds, Today, Overview and the assistant's `list_plans` use the same next step.
 
 Review finished prints individually or in a group. A grouped inspection starts with distinct exact matches checked. Uncheck anything you have not examined. A printer status, a snapshot and a clear bed each tell you something different. Only an explicit inspection can mark a copy good.
 
+## Hand off a sliced file
+
+Choose **Production → Add to queue**. Moonraker and PrusaLink offer upload only or an explicit start. For Bambu LAN, Home Assistant and manual profiles, choose **Download file** on the queued entry. Check the file, printer and bed before using the printer’s own controls. A download leaves the item queued. Remove it once you have handed it off. Use **Outside print** to record work if the printer does not report it.
+
+Switching the destination in the file picker to a manual profile clears any start choice. Returning to an upload-capable profile defaults to upload only. If a Prusa reports a job but its details are missing, wait for a complete reading before confirming bed clearance. An omitted Bambu HMS field leaves the last known warning in place.
+
 ## Arrange the workshop
 
 Use [discovery](discovery.md) or add manual profiles. In **Farm → Room layout**, use the pencil to name a room. Drag a printer onto a shelf in that room, or select **Move** and choose a position by keyboard or touch. An occupied position swaps the printers. Changing rooms leaves the printer unplaced in its new room. This changes neither the queue nor its destinations.

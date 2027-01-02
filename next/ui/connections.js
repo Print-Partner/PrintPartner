@@ -7,6 +7,7 @@ async function farmAction(action) {
   return receipt
 }
 const printers = () => entries(S.farm.printers).map(([k, p]) => [k, p.name])
+const supportsUpload = (id) => ['moonraker', 'prusa_link'].includes(S.farm.printers[id]?.driver)
 const jobs = () => S.farm.queue.order.map((k) => [k, S.farm.queue.jobs[k]])
 const printRecords = () => entries(S.farm.evidence).filter(([, e]) => !e.dismissed && !e.verified)
 const statusWord = {
@@ -86,6 +87,8 @@ function liveReading(d, id) {
     s.percent != null ? Math.round(s.percent) + '%' : '',
     s.file,
     s.job_detail_unavailable ? 'Job details unavailable' : '',
+    s.hms_reported === false ? 'HMS not reported' : '',
+    s.error_reported === false ? 'Print error status unavailable' : '',
     s.bed != null ? 'Bed ' + s.bed + ' °C' : '',
     s.nozzle != null ? 'Nozzle ' + s.nozzle + ' °C' : '',
   ].filter(Boolean)
@@ -138,13 +141,16 @@ function queueRow(id, j, full = false) {
   const name = accept(S.builds[j.build]).name,
     printer = S.farm.printers[j.printer]
   const pending = j.phase === 'queued'
+  const manual = pending && !supportsUpload(j.printer)
   const siblings = jobs().filter(([, job]) => job.printer === j.printer && job.phase === 'queued')
   const pos = siblings.findIndex(([k]) => k === id)
   const linked = benchData(S.builds[j.build])
   const warning = local.farm?.suggestions?.[id]
   const change = owner()
     ? pending
-      ? btn('dispatch ' + id, 'Send now', 'primary', 'arrow') +
+      ? (manual
+          ? btn('downloadJob ' + id, 'Download file', 'primary', 'download')
+          : btn('dispatch ' + id, 'Send now', 'primary', 'arrow')) +
         btn('moveJob ' + id, 'Move') +
         btn('targets ' + id, 'Compare') +
         btn('pinJob ' + id, j.locked ? 'Unpin' : 'Pin') +
@@ -157,7 +163,8 @@ function queueRow(id, j, full = false) {
           : btn('requeue ' + id, 'Requeue')
     : ''
   return `<article data-job="${id}" tabindex="0" class="entry" aria-label="${esc(j.file.path + ' · ' + statusWord[j.phase])}"><div class="row">${pending && full && owner() ? tick('moveJob', '', false, `value="${id}" aria-label="Select ${esc(j.file.path)}"`) : ''}
-    <div class="grow"><strong>${esc(j.file.path)}</strong><p>${esc(name)} · ${esc(printer.name)} · ${j.start ? 'Upload and start' : 'Upload only'}</p>
+    <div class="grow"><strong>${esc(j.file.path)}</strong><p>${esc(name)} · ${esc(printer.name)} · ${manual ? 'Manual handoff' : j.start ? 'Upload and start' : 'Upload only'}</p>
+    ${manual ? '<p class="small">Use the printer’s own controls. After handoff, remove this entry from the queue.</p>' : ''}
     <p class="small">${date(j.at)} · ${j.minutes} min · ${grams(j.grams)} · ${j.units.length === 1 ? '1 copy' : j.units.length + ' copies'} linked</p>
     ${j.reason ? `<p class="small">${esc(j.reason)}</p>` : ''}</div>
     ${badge(statusWord[j.phase], ['failed', 'unknown'].includes(j.phase) ? 'warn' : pending ? '' : 'ok')}</div>
@@ -286,7 +293,9 @@ pages.farm = () => {
     title(
       'Farm',
       owner()
-        ? (active.some(([, j]) => j.phase === 'queued') ? btn('sendReady', 'Send ready') : '') +
+        ? (active.some(([, j]) => j.phase === 'queued' && supportsUpload(j.printer))
+            ? btn('sendReady', 'Send ready')
+            : '') +
             btn('recordPrint new', 'Outside print') +
             btn('findPrinter all', 'Find all printers', 'outline', 'search') +
             btn('printer new', 'Add printer', 'primary', 'plus')
@@ -395,7 +404,7 @@ function stage(build, preferred) {
         ['upload', 'Upload only'],
         ['start', 'Upload and start print'],
       ]) +
-      '<div id="preview"></div><p>Adding a file only queues it. Each upload requires a separate confirmation.</p>',
+      '<div id="preview"></div><p id="queueHint" aria-live="polite"></p>',
     'Add to queue',
     async (d) => {
       if (!report || file !== input.files[0]) throw Error('Wait for the selected file preview.')
@@ -407,7 +416,7 @@ function stage(build, preferred) {
           ...meta,
           printer: d.printer,
           minutes: +d.minutes,
-          start: d.intent === 'start',
+          start: supportsUpload(d.printer) && d.intent === 'start',
           binding: report.binding,
         })
       )
@@ -424,8 +433,16 @@ function stage(build, preferred) {
     }
   )
   const target = $('dialog [name=printer]')
+  const intent = $('dialog [name=intent]')
   target.onchange = () => {
     $('#differentPrinter').hidden = !bed || target.value === bed
+    const manual = !supportsUpload(target.value)
+    intent.closest('label').hidden = manual
+    intent.disabled = manual
+    if (manual) intent.value = 'upload'
+    $('#queueHint').textContent = manual
+      ? 'Manual handoff. Download the queued file and use the printer’s own controls. Print Partner cannot send to this printer.'
+      : 'Adding a file only queues it. Each upload requires a separate confirmation.'
   }
   target.onchange()
   const input = $('dialog [name=file]'),
@@ -466,7 +483,7 @@ async function dispatch(id) {
   const info = await api('farm'),
     connection = info.devices[j.printer]
   if (!connection.enabled) throw Error('Enable Farm and configure this printer’s connection before sending.')
-  if (!['moonraker', 'prusa_link'].includes(p.driver)) throw Error('Use manual handoff for this printer.')
+  if (!supportsUpload(j.printer)) throw Error('Use manual handoff for this printer.')
   if (info.base !== S.version) throw Error('Reopen the queue to review the current file and printer.')
   if (j.start && !connection.status?.clear) {
     const current = await api('status/' + j.printer, {})
@@ -599,6 +616,11 @@ Object.assign(actions, {
   printer: (id) => printerEditor(id),
   stage,
   dispatch,
+  downloadJob: async (id) => {
+    const { file } = S.farm.queue.jobs[id]
+    const response = await api('file/' + file.hash, undefined, true)
+    downloadBlob(await response.blob(), file.path)
+  },
   reflow,
   match: reviewPrint,
   service: (name) => {
@@ -869,7 +891,7 @@ actions.sendReady = async () => {
       info.devices[j.printer].status.clear &&
       !p.maintenance &&
       !p.offline &&
-      ['moonraker', 'prusa_link'].includes(p.driver) &&
+      supportsUpload(j.printer) &&
       !jobs().some(
         ([, other]) =>
           other.printer === j.printer &&

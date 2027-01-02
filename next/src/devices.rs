@@ -444,13 +444,12 @@ fn prusa_file(job: &Value) -> Option<&str> {
     .find(|name| !name.trim().is_empty())
 }
 
-async fn prusa_job(c: &Connection, status: &Value) -> Result<Option<Value>> {
+async fn prusa_job(c: &Connection, status: &Value) -> Result<Value> {
     let path = "/api/v1/job";
     let req = client(5)?.get(format!("{}{path}", c.endpoint));
     let reply = prusa(req, c, path, None).await?.send().await?;
-    if matches!(reply.status().as_u16(), 204 | 404) {
-        return Ok(None);
-    }
+    // We only ask when status implies a job. A missing or empty response
+    // cannot confirm that a previous alert cleared or a print finished.
     let detail: Value = serde_json::from_slice(&limited(reply, 512 * 1024).await?)?;
     ensure(
         status["job"]["id"].is_null()
@@ -458,7 +457,7 @@ async fn prusa_job(c: &Connection, status: &Value) -> Result<Option<Value>> {
             || status["job"]["id"] == detail["id"],
         "The printer changed jobs during the status check.",
     )?;
-    Ok(Some(detail))
+    Ok(detail)
 }
 async fn read_status(p: &Printer, c: &Connection) -> Result<Value> {
     if p.driver == Driver::Bambu {
@@ -507,7 +506,8 @@ async fn read_status(p: &Printer, c: &Connection) -> Result<Value> {
         let mut file = prusa_file(&raw["job"]).map(str::to_owned);
         let mut unavailable = false;
         let mut job_state = raw["job"]["state"].clone();
-        if (file.is_none() || job_state.is_null())
+        let has_state = |v: &Value| v.as_str().is_some_and(|s| !s.trim().is_empty());
+        if (file.is_none() || !has_state(&job_state))
             && (raw["job"].is_object()
                 || matches!(
                     state
@@ -519,15 +519,15 @@ async fn read_status(p: &Printer, c: &Connection) -> Result<Value> {
                 ))
         {
             match prusa_job(c, &raw).await {
-                Ok(Some(job)) => {
-                    if !job["state"].is_null() {
+                Ok(job) => {
+                    if has_state(&job["state"]) {
                         job_state = job["state"].clone();
                     }
                     if file.is_none() {
                         file = prusa_file(&job).map(str::to_owned);
                     }
+                    unavailable = file.is_none() || !has_state(&job_state);
                 }
-                Ok(None) => {}
                 Err(Error::Conflict(message)) => return Err(Error::Conflict(message)),
                 Err(_) => unavailable = true,
             }

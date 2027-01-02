@@ -15,8 +15,14 @@ run(async (p, { restart }) => {
   await click(p, 'Notes')
   await click(p, 'Add note')
   await p.locator('dialog [name=text]').fill('Inspect the corners again.')
+  await p.keyboard.press('Control+k')
+  assert.equal(await p.locator('dialog [name=text]').inputValue(), 'Inspect the corners again.')
   await click(p, 'Save note')
   await p.getByText('Inspect the corners again.').waitFor()
+  await p.keyboard.press('Control+k')
+  await p.locator('dialog [name=find]').fill('Kestrel')
+  await click(p.locator('dialog'), 'Kestrel CoreXY')
+  await p.locator('dialog').waitFor({ state: 'hidden' })
   const faults = []
   async function verify(label, width) {
     const check = await p.evaluate(() => {
@@ -35,11 +41,21 @@ run(async (p, { restart }) => {
         title: !!main.querySelector('h1'),
       }
     })
-    if (check.width !== width || check.unnamed.length || !check.title) faults.push({ label, width, check })
+    if (check.width !== width || check.unnamed.length || check.excessive.length || !check.title)
+      faults.push({ label, width, check })
   }
-  for (const width of [320, 390, 768, 1280]) {
+  for (const width of [234, 320, 390, 768, 1280]) {
     await p.setViewportSize({ width, height: 900 })
-    for (const label of ['Plan', 'Overview', 'Batches', 'Production', 'Assembly', 'History', 'Notes', 'Bench']) {
+    for (const label of [
+      'Plan',
+      'Overview',
+      'Batches',
+      'Production',
+      'Assembly',
+      'History',
+      'Notes',
+      'Bench',
+    ]) {
       await p.locator('nav.tabs').getByRole('button', { name: label, exact: true }).click()
       await verify(label, width)
     }
@@ -55,6 +71,7 @@ run(async (p, { restart }) => {
         await verify('Workshop notes', width)
       }
       if (width === 390 && label === 'Builds') await shot(p, 'builds-mobile')
+      if (width === 234 && label === 'Builds') await shot(p, 'builds-narrow')
       if (width === 1280 && (label === 'Settings' || label === 'Library')) await shot(p, label.toLowerCase())
     }
     await click(p, 'Kestrel CoreXY')
@@ -80,6 +97,6 @@ run(async (p, { restart }) => {
   p = await restart()
   await p.getByText('11 of 24 verified').waitFor()
   console.log(
-    'PASS 64 screen and width checks, button labels, keyboard navigation, on-device draft inspection, restart'
+    'PASS 80 screen and width checks, button labels, protected note, Quick find, draft inspection, restart'
   )
 })

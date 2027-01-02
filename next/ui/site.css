@@ -69,7 +69,6 @@ fieldset {
   margin: 0;
 }
 body {
-  min-width: 300px;
   padding-bottom: 48px;
 }
 [hidden] {

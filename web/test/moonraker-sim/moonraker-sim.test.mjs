@@ -10,6 +10,7 @@ import process from "node:process";
 import { after, before, describe, it } from "node:test";
 import { setTimeout } from "node:timers";
 import { URL, fileURLToPath } from "node:url";
+import { startFarm } from "./farm.mjs";
 import { filePart, startSimulator } from "./moonraker-sim.mjs";
 
 const KEY = "sim-key-canary-5b1e";
@@ -150,12 +151,81 @@ describe("moonraker simulator upload limit", () => {
 });
 
 describe("filePart", () => {
-  it("finds the file part and ignores the other fields", () => {
+  it("finds the file part and ignores the other fields", async () => {
     const { body, type } = multipart("a b.gcode", GCODE);
-    const part = filePart(body, type);
+    const part = await filePart(body, type);
     assert.equal(part.name, "a b.gcode");
     assert.deepEqual(part.bytes, GCODE);
-    assert.equal(filePart(body, "multipart/form-data"), null);
+    assert.equal(await filePart(body, "multipart/form-data"), null);
+  });
+});
+
+describe("local Moonraker lab", () => {
+  const controls = { "x-pp-simulator": "1" };
+
+  it("keeps three profiles independent and rejects foreign, stale and offline commands", async (t) => {
+    const farm = await startFarm(0);
+    t.after(farm.close);
+    const url = farm.url + "/api/printers";
+    const act = (suffix, headers = controls) => fetch(url + suffix, { method: "POST", headers });
+    const initial = await (await fetch(url, { headers: controls })).json();
+    assert.deepEqual(initial.map((m) => [m.name, m.state, m.progress]), [
+      ["Sim Aspen", "standby", 0], ["Sim Birch", "printing", 0.38], ["Sim Cedar", "paused", 0.64],
+    ]);
+    const [aspen, birch, cedar] = initial;
+    const foreign = { origin: "https://example.invalid" };
+    assert.equal((await act("/0/sample", {})).status, 403);
+    assert.equal((await act("/0/sample", { ...controls, ...foreign })).status, 403);
+    assert.equal((await fetch(aspen.endpoint + QUERY, { headers: foreign })).status, 403);
+    assert.equal((await act("/0/pause")).status, 409);
+    assert.equal((await act("/2/offline")).status, 200);
+    await assert.rejects(call(Number(new URL(cedar.endpoint).port), "GET", QUERY), { code: "ECONNRESET" });
+    assert.equal((await act("/2/resume")).status, 409);
+    assert.equal((await act("/2/reconnect")).status, 200);
+    assert.deepEqual(farm.snapshot(), initial);
+    const read = async (p, path) => (await (await fetch(p.endpoint + path)).json()).result;
+    assert.equal((await read(cedar, "/printer/info")).hostname, "sim-cedar");
+    assert.equal((await read(cedar, QUERY)).status.configfile.settings.extruder.nozzle_diameter, 0.6);
+    for (let i = 0; i < 7; i++) assert.equal((await act("/1/advance")).status, 200);
+    const finished = (await read(birch, QUERY)).status;
+    assert.equal(finished.display_status.progress, 1);
+    assert.equal(finished.print_stats.state, "complete");
+    assert.equal((await act("/1/advance")).status, 409);
+    assert.deepEqual(farm.snapshot()[0], aspen);
+  });
+
+  it("starts only on an explicit flag and counts a lost response exactly once", async (t) => {
+    const farm = await startFarm(0);
+    t.after(farm.close);
+    const aspen = () => farm.snapshot()[0];
+    const send = (...flags) => {
+      const body = new FormData();
+      body.set("root", "gcodes");
+      body.set("file", new Blob(['; name="print"\r\n\r\ntrue\r\n; contents-canary']), "part.gcode");
+      for (const flag of flags) body.append("print", flag);
+      return fetch(aspen().endpoint + "/server/files/upload", { method: "POST", body });
+    };
+    assert.equal((await send("false", "true")).status, 400);
+    assert.equal((await send("maybe")).status, 400);
+    assert.equal(aspen().uploads, 0);
+    const stored = await (await send("false")).json();
+    assert.deepEqual(stored.item, { path: "part.gcode", root: "gcodes" });
+    assert.equal(stored.print_started, false);
+    assert.equal(aspen().state, "standby");
+    const started = await (await send("true")).json();
+    assert.equal(started.print_started, true);
+    assert.equal(aspen().state, "printing");
+    assert.equal((await send("true")).status, 409);
+    assert.equal(aspen().uploads, 2);
+    const act = (action) => fetch(farm.url + "/api/printers/0/" + action, { method: "POST", headers: controls });
+    assert.equal((await act("cancel")).status, 200);
+    assert.equal((await act("drop")).status, 200);
+    await assert.rejects(send("true"), /fetch failed/);
+    assert.equal(aspen().armed, false);
+    assert.equal(aspen().uploads, 3);
+    assert.equal(aspen().starts, 2);
+    assert.equal(aspen().state, "printing");
+    assert.doesNotMatch(JSON.stringify(farm.snapshot()), /contents-canary/);
   });
 });
 

@@ -1,0 +1,120 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Moonraker lab · Print Partner</title>
+<style>
+  *{box-sizing:border-box}
+  body{margin:0;background:#f4f6fa;color:#17213a;font:15px/1.5 -apple-system,BlinkMacSystemFont,'Adwaita Sans','Segoe UI',sans-serif}
+  main{max-width:1200px;margin:auto;padding:clamp(16px,4vw,48px)}
+  header,.row,footer,.controls{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+  header,.row,footer{justify-content:space-between}
+  header{border-bottom:1px solid #d4dbea;padding-bottom:18px;font-weight:700}
+  header span{font-size:12px;letter-spacing:1px;color:#445473;text-transform:uppercase}
+  svg{color:#334ee0;vertical-align:middle;margin-right:6px}
+  h1{margin:30px 0 4px;font-size:clamp(27px,4vw,36px);line-height:1.2;letter-spacing:-.04em}
+  h2{margin:0;font-size:21px;letter-spacing:-.035em}
+  p{color:#50607d;margin:4px 0}
+  #farm{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,306px),1fr));gap:16px;margin:26px 0}
+  article{background:white;min-width:0;border:1px solid #d7dfec;border-radius:16px;padding:20px;display:flex;flex-direction:column;gap:14px}
+  small,footer{color:#546480;font-size:13px}
+  b{border-radius:7px;padding:3px 9px;font-size:13px;color:#24564b;background:#dff6eb;text-transform:capitalize}
+  [data-state=printing] b{color:#243fb9;background:#e6ecff}
+  [data-state=paused] b{color:#754500;background:#fff0c9}
+  [data-state=offline] b,[data-state=error] b,[role=alert]:not(:empty),.warning{color:#96202a;background:#fff1f1}
+  code{font-size:13px;white-space:normal;overflow-wrap:anywhere;user-select:all}
+  .job{min-height:83px;border-block:1px solid #e2e7ef;padding:14px 0;overflow-wrap:anywhere}
+  .file{font-weight:600;min-width:0}
+  progress{width:100%;height:10px;accent-color:#334ee0;margin:8px 0 0}
+  button{padding:8px 12px;min-height:40px;font:inherit;font-size:14px;font-weight:600;border:1px solid #cfd7e7;color:#213359;background:#fff;border-radius:9px;cursor:pointer}
+  button:hover{background:#edf1ff}
+  button:focus-visible{outline:3px solid #405dee;outline-offset:2px}
+  .controls button:first-child{background:#334ee0;color:white;border-color:#334ee0}
+  .controls button:first-child:hover{background:#243cb9}
+  details{margin-top:auto;padding-top:9px}
+  summary{cursor:pointer;color:#50607d;font-weight:600;font-size:14px}
+  details button{margin-top:10px}
+  footer{border-top:1px solid #d4dbea;padding-top:14px}
+  [role=alert]:not(:empty),.warning{padding:9px;border-radius:8px;margin-top:10px}
+</style>
+<main>
+  <header><div><svg width="24" height="28" viewBox="0 0 24 28" aria-hidden="true"><path fill="currentColor" d="M0 7 12 0l12 7-12 7ZM0 10l12 7 12-7v4l-12 7-12-7ZM0 17l12 7 12-7v4l-12 7-12-7Z"/></svg>Print Partner</div><span>Simulation only · Localhost</span></header>
+  <h1>Moonraker lab</h1>
+  <p>Try a printer state here, then refresh that printer in Farm. Progress advances only when you change it.</p>
+  <div role="alert" id="error"></div>
+  <section id="farm" aria-label="Simulated printers"></section>
+  <footer><span>Simulated jobs only. No hardware is connected. Uploads are never executed.</span><span id="live"></span></footer>
+</main>
+<template>
+  <article>
+    <div><div class="row"><h2></h2><b aria-live="polite"></b></div><small></small></div>
+    <div class="row"><code></code><button type="button" class="copy">Copy</button></div>
+    <div class="job"><div class="row"><span class="file"></span><strong></strong></div><progress max="1" aria-label="Print progress"></progress></div>
+    <div class="controls"></div>
+    <details><summary>Connection tests</summary><div class="faults"></div></details>
+    <div class="counts"></div>
+  </article>
+</template>
+<script>
+const labels={sample:"Start sample",advance:"+10%",finish:"Finish",pause:"Pause",resume:"Resume",cancel:"Cancel job",fail:"Fail job",clear:"Return to standby",offline:"Go offline",reconnect:"Reconnect",drop:"Drop next upload reply",disarm:"Disarm dropped reply"}
+const farm=document.querySelector('#farm'), error=document.querySelector('#error'), live=document.querySelector('#live')
+function render(list) {
+  list.forEach((p,i)=>{
+    let card=farm.children[i]
+    if(!card){
+      card=document.querySelector('template').content.firstElementChild.cloneNode(true)
+      card.querySelector('h2').id='printer-'+i
+      card.setAttribute('aria-labelledby','printer-'+i)
+      card.querySelector('h2').textContent=p.name
+      card.querySelector('small').textContent=`${p.size} mm cube · ${p.nozzle} mm nozzle`
+      card.querySelector('code').textContent=p.endpoint
+      const copy=card.querySelector('.copy')
+      copy.setAttribute('aria-label','Copy address for '+p.name)
+      copy.onclick=async()=>{
+        try{await navigator.clipboard.writeText(p.endpoint);copy.textContent='Copied';setTimeout(()=>copy.textContent='Copy',1600)}
+        catch{error.textContent='Select the address to copy it manually.'}
+      }
+      farm.append(card)
+    }
+    const el=selector=>card.querySelector(selector)
+    const offline=p.state==='offline'
+    card.dataset.state=p.state
+    if(el('b').textContent!==p.state)el('b').textContent=p.state
+    el('.file').textContent=offline?'Connection interrupted':p.filename||'No active job'
+    el('strong').textContent=p.filename&&!offline?Math.round(p.progress*100)+'%':''
+    el('progress').value=offline?0:p.progress
+    el('.counts').textContent=p.armed?'Next upload will lose its reply.':`Uploads ${p.uploads}  ·  Start requests ${p.starts}`
+    el('.counts').className='counts '+(p.armed?'warning':'')
+    if(card.dataset.actions===p.actions.join())return
+    card.dataset.actions=p.actions.join()
+    for(const section of ['.controls','.faults'])el(section).replaceChildren()
+    for(const action of p.actions){
+      const btn=document.createElement('button')
+      btn.textContent=labels[action]
+      btn.onclick=()=>refresh('/'+i+'/'+action)
+      el(['drop','offline','disarm'].includes(action)?'.faults':'.controls').append(btn)
+    }
+    el('details').hidden=offline
+  })
+}
+let pending=Promise.resolve()
+function refresh(path=''){
+  pending=pending.then(()=>request(path))
+}
+async function request(path){
+  try{
+    const response=await fetch('/api/printers'+path,{method:path?'POST':'GET',headers:{'x-pp-simulator':'1'},signal:AbortSignal.timeout(2500)})
+    const result=await response.json()
+    if(!response.ok)throw Error(result)
+    render(result)
+    if(path||live.textContent==='Refresh failed')error.textContent=''
+    live.textContent='Controls connected'
+  }catch(e){
+    live.textContent=path?'Action failed':'Refresh failed'
+    error.textContent='Check the lab before trying again. '+e.message
+  }
+}
+refresh()
+setInterval(()=>refresh(),3000)
+</script>
+</html>

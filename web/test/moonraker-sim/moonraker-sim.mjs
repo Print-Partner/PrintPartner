@@ -47,23 +47,21 @@ async function readBody(request, limit) {
   return size > limit ? null : Buffer.concat(chunks);
 }
 
-/** The `file` part of a multipart body: its file name and bytes, or null. */
-export function filePart(body, contentType) {
-  const boundary = /boundary=(?:"([^"]+)"|([^;]+))/i.exec(contentType ?? "");
-  if (!boundary) return null;
-  const marker = Buffer.from(`--${boundary[1] ?? boundary[2]}`);
-  let start = body.indexOf(marker);
-  while (start !== -1) {
-    const next = body.indexOf(marker, start + marker.length);
-    if (next === -1) return null;
-    const part = body.subarray(start + marker.length + 2, next - 2);
-    const split = part.indexOf("\r\n\r\n");
-    const head = split === -1 ? "" : part.subarray(0, split).toString("latin1");
-    const name = /filename="([^"]*)"/i.exec(head);
-    if (/name="file"/i.test(head) && name) return { name: name[1], bytes: part.subarray(split + 4) };
-    start = next;
+// G-code contents must never be interpreted as a print flag.
+export async function filePart(body, contentType) {
+  if (!/^multipart\/form-data\s*;/i.test(contentType ?? "")) return null;
+  let form;
+  try {
+    form = await new Response(body, { headers: { "content-type": contentType } }).formData();
+  } catch (error) {
+    if (error instanceof TypeError) return null;
+    throw error;
   }
-  return null;
+  const [file, duplicate] = form.getAll("file");
+  const [print = "false", extra] = form.getAll("print");
+  if (!(file instanceof File) || duplicate !== undefined || extra !== undefined || !["true", "false"].includes(print)) return null;
+  if (!file.name || file.name.length > 255 || /[\\/\x00-\x1f\x7f]/.test(file.name)) return null;
+  return { name: file.name, bytes: Buffer.from(await file.arrayBuffer()), start: print === "true" };
 }
 
 function statusBody(printer) {
@@ -72,6 +70,7 @@ function statusBody(printer) {
     result: {
       eventtime: (Date.now() - printer.startedAt) / 1000,
       status: {
+        configfile: { settings: { extruder: { nozzle_diameter: printer.nozzle } } },
         print_stats: { state: printer.state, filename: printer.filename ?? "" },
         virtual_sdcard: { progress: printer.progress, is_active: printer.state === "printing" },
         display_status: { progress: printer.progress, message: null },
@@ -87,6 +86,7 @@ const fileItems = (printer) =>
 
 const READS = {
   "/server/info": () => ({ result: { klippy_connected: true, klippy_state: "ready", moonraker_version: "v0.9.3-sim", components: [] } }),
+  "/printer/info": (printer) => ({ result: { state: "ready", hostname: printer.hostname, software_version: "v0.13.0-sim" } }),
   "/printer/objects/query": statusBody,
   "/server/files/list": (printer) => ({ result: fileItems(printer) }),
   "/server/files/directory": (printer) => ({
@@ -112,23 +112,31 @@ function takeFault(printer, path, kinds) {
 async function upload(printer, request, response) {
   const body = await readBody(request, printer.maxUpload);
   if (!body) return failure(response, 413, "Upload too large");
-  const part = filePart(body, request.headers["content-type"]);
-  if (!part || !part.name) return failure(response, 400, "No file part in the upload");
+  const part = await filePart(body, request.headers["content-type"]);
+  if (!part) return failure(response, 400, "Invalid file or print flag");
+  if (printer.state === "offline") return response.socket.destroy();
+  if (part.start && !IDLE.has(printer.state)) return failure(response, 409, "Printer is busy");
   const sha256 = createHash("sha256").update(part.bytes).digest("hex");
   const known = printer.files.get(part.name);
   printer.files.set(part.name, { size: part.bytes.length, sha256, modified: Date.now() / 1000, uploads: (known?.uploads ?? 0) + 1 });
   printer.counts.uploads += 1;
+  if (part.start) beginPrint(printer, part.name);
   // The file is stored, as a printer whose answer was lost would have stored it.
   if (takeFault(printer, "/server/files/upload", ["lose-upload"])) return response.socket.destroy();
-  json(response, 201, { result: { item: { path: part.name, root: "gcodes" }, print_started: false, print_queued: false, action: "create_file" } });
+  const receipt = { item: { path: part.name, root: "gcodes" }, print_started: part.start, print_queued: false, action: "create_file" };
+  json(response, 201, printer.lab ? receipt : { result: receipt });
+}
+
+function beginPrint(printer, name) {
+  Object.assign(printer, { state: "printing", progress: 0, filename: name });
+  printer.counts.starts += 1;
 }
 
 function start(printer, url, response) {
   const name = url.searchParams.get("filename") ?? "";
   if (!printer.files.has(name)) return failure(response, 400, `File not found: ${name}`);
   if (!IDLE.has(printer.state)) return failure(response, 400, `Printer is busy: ${printer.state}`);
-  Object.assign(printer, { state: "printing", progress: 0, filename: name });
-  printer.counts.starts += 1;
+  beginPrint(printer, name);
   if (takeFault(printer, "/printer/print/start", ["lose-start"])) return response.socket.destroy();
   json(response, 200, { result: "ok" });
 }
@@ -198,14 +206,17 @@ const listen = (server, port, host) =>
     server.listen(port, host, () => resolve(server.address().port));
   });
 
-/**
- * Starts the printer and control servers. `apiKey` null accepts every request. Returns
- * the two origins and `close()`. Nothing here connects out.
- */
-export async function startSimulator({ apiKey = null, host = "127.0.0.1", port = 0, controlHost = "127.0.0.1", controlPort = 0, maxUpload = MAX_UPLOAD } = {}) {
+// The interactive lab and the automated harness share the same printer.
+export async function startPrinter({
+  apiKey = null, host = "127.0.0.1", port = 0, maxUpload = MAX_UPLOAD, hostname = "moonraker-sim", nozzle = 0.4, lab = false,
+} = {}) {
+  if (lab && host !== "127.0.0.1") throw Error("Lab printers require loopback");
   const printer = {
     apiKey,
     maxUpload,
+    hostname,
+    nozzle,
+    lab,
     state: "standby",
     progress: 0,
     filename: null,
@@ -216,22 +227,41 @@ export async function startSimulator({ apiKey = null, host = "127.0.0.1", port =
     startedAt: Date.now(),
   };
   const printerServer = createServer((request, response) => {
+    if (lab && (request.headers.origin || request.headers["sec-fetch-site"] === "cross-site" ||
+        request.headers.host !== `${host}:${request.socket.localPort}`)) {
+      return failure(response, 403, "Use a local printer client");
+    }
     answer(printer, request, response).catch(() => response.socket?.destroy());
   });
   // Offline: every connection is closed before a byte is read.
   printerServer.on("connection", (socket) => printer.state === "offline" && socket.destroy());
-  const controlServer = createServer((request, response) => {
-    control(printer, request, response).catch(() => response.socket?.destroy());
-  });
   const printerPort = await listen(printerServer, port, host);
-  const boundControl = await listen(controlServer, controlPort, controlHost);
-  const close = async () => {
-    for (const server of [printerServer, controlServer]) {
-      server.closeAllConnections();
-      await new Promise((resolve) => server.close(resolve));
-    }
-  };
-  return { printerPort, controlPort: boundControl, close };
+  return { printer, printerPort, close: () => shutdown(printerServer) };
+}
+
+async function shutdown(server) {
+  const closed = new Promise((resolve) => server.close(resolve));
+  server.closeAllConnections();
+  await closed;
+}
+
+/**
+ * Starts the printer and control servers. `apiKey` null accepts every request. Returns
+ * the two origins and `close()`. Nothing here connects out.
+ */
+export async function startSimulator({ apiKey = null, host = "127.0.0.1", port = 0, controlHost = "127.0.0.1", controlPort = 0, maxUpload = MAX_UPLOAD } = {}) {
+  const sim = await startPrinter({ apiKey, host, port, maxUpload });
+  const controlServer = createServer((request, response) => {
+    control(sim.printer, request, response).catch(() => response.socket?.destroy());
+  });
+  try {
+    const boundControl = await listen(controlServer, controlPort, controlHost);
+    const close = () => Promise.all([sim.close(), shutdown(controlServer)]);
+    return { printerPort: sim.printerPort, controlPort: boundControl, close };
+  } catch (error) {
+    await sim.close();
+    throw error;
+  }
 }
 
 async function main() {

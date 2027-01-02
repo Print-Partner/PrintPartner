@@ -1,17 +1,19 @@
 const layerFiles = (l) => S.sources[l.source].versions.find((v) => v.id === l.version).files
-const slotName = (f) =>
+const modelName = (f) =>
   f.path
     .split('/')
     .at(-1)
     .replace(/\.stl$/i, '')
     .replace(/[_-]+/g, ' ')
-    .trim()
-    .slice(0, 160) || 'Model'
+    .trim() || 'Model'
+const slotName = (f) => modelName(f).slice(0, 160)
 const inside = (l, f) => !l.exclude?.some((x) => f.path === x || f.path.startsWith(x + '/'))
+const roleColor = (role) => (role === 'Accent' ? '#e75427' : '#465778')
+const copySuffix = (file) => modelName(file).match(/\bx(\d{1,3})(?: (\d+(?:\.\d+)?mm))?$/i)
 function addPart(l, f) {
   const name = slotName(f)
-  const quantity = Number(name.match(/\bx(\d{1,3})$/i)?.[1]) || 1
-  const accent = /^\[a\]/i.test(name)
+  const quantity = Number(copySuffix(f)?.[1]) || 1
+  const role = /^\[a\]/i.test(name) ? 'Accent' : 'Body'
   return {
     key: uid(),
     name,
@@ -20,8 +22,8 @@ function addPart(l, f) {
     path: f.path,
     hash: f.hash,
     quantity,
-    role: accent ? 'Accent' : 'Body',
-    color: accent ? '#e75427' : '#465778',
+    role,
+    color: roleColor(role),
     material: '',
     orientation: 0,
   }
@@ -39,7 +41,11 @@ function addLayer(p, source, role, all = true, root = '') {
 }
 const counts = (p) => p.parts.reduce((n, x) => n + x.quantity, 0)
 function partCard(p, i, conflict = false) {
-  return `<article class="partrow ${conflict ? 'conflict' : ''}">${model(p)}<div class="grow"><strong>${esc(p.name)}</strong><p class="small">${esc(S.sources[p.source].name)} / ${esc(p.path)}</p><p class="small"><i class="dot" style="background:${p.color}"></i> ${esc([p.role, p.material, S.stock.spools[p.spool]?.label].filter(Boolean).join(' · '))}</p></div>
+  const hint = copySuffix(p)
+  const verify = hint?.[2] && Number(hint[1]) === p.quantity
+    ? `<p class="small">Check x${hint[1]} for the ${hint[2]} variant against your kit list.</p>`
+    : ''
+  return `<article class="partrow ${conflict ? 'conflict' : ''}">${model(p)}<div class="grow"><strong>${esc(p.name)}</strong><p class="small">${esc(S.sources[p.source].name)} / ${esc(p.path)}</p><p class="small"><i class="dot" style="background:${p.color}"></i> ${esc([p.role, p.material, S.stock.spools[p.spool]?.label].filter(Boolean).join(' · '))}</p>${verify}</div>
   ${conflict ? btn('keep ' + i, 'Keep this', 'primary') : ''}${field('quantity-' + i, 'Copies', p.quantity, 'number', `min="1" max="10000" required data-qty="${i}" aria-label="${esc(p.name)} quantity"`)}${tool('part ' + i, 'Edit ' + p.name, 'pen')}${tool('dropPart ' + i, 'Exclude ' + p.name, 'x')}</article>`
 }
 function planRows(p, q = '') {
@@ -53,7 +59,7 @@ function planRows(p, q = '') {
   const page = Math.min(Math.max(0, Math.ceil(list.length / 60) - 1), local.planPage || 0)
   return (
     (list.some((x) => x[2])
-      ? '<p class="strip warn">These files share a slot. Keep one or edit the slot for each part you need.</p>'
+      ? '<p class="strip warn">These files share a slot. Keep one or edit a part to give it a separate slot.</p>'
       : '') +
     (list
       .slice(page * 60, page * 60 + 60)
@@ -94,7 +100,7 @@ sections.plan = (b, p) => {
         `<div class="fields">${field('kit', 'Kit', p.kit) + field('size', 'Frame size', p.size) + field('variant', 'Variant', p.variant)}</div>
     <details ${!p.parts.length ? 'open' : ''}><summary>Brief and choices</summary><div class="flow">${S.settings.orders ? area('request', 'Customer request', p.order.request) + tick('hold', 'On hold', p.order.hold) : ''}${area('brief', 'Private build brief', p.brief) + area('pending', 'Decide later, one per line', p.pending.join('\n')) + area('options', 'Options, one name = value per line', optionsText(p))}</div></details>`
     )}
-    ${block('Parts', `<div class="row">${field('filter', 'Filter parts', local.planFilter || '', 'search')}<span class="grow"></span>${btn('bulkParts', 'Edit group', 'outline', 'sliders')}</div><div id="parts">${planRows(p, local.planFilter)}</div>`, badge(plural(p.parts.length, 'part') + ' · ' + plural(counts(p), 'piece')))}
+    ${block('Parts', `<div class="row">${field('filter', 'Filter parts', local.planFilter || '', 'search')}${p.parts.length ? btn('compareSheet', 'Compare sheet', 'outline', 'list') : ''}${btn('bulkParts', 'Edit group', 'outline', 'sliders')}</div><div id="parts">${planRows(p, local.planFilter)}</div>`, badge(plural(p.parts.length, 'part') + ' · ' + plural(counts(p), 'piece')))}
   </div>
   <div class="flow">${block('Source layers', planLayers(p) + `<div class="row">${btn('addSource', 'From Library', 'outline', 'shelves')}${btn('upload', 'Add files', 'outline', 'plus')}</div>`)}
   ${requirementPanel(p)}
@@ -212,9 +218,14 @@ function editPart(i) {
         .map((f) => ({ f, l }))
     )
     const selected = sources.findIndex(({ f, l }) => l.source === a.source && f.path === a.path)
+    const separate =
+      a.path.length <= 512 &&
+      p.parts.some((x) => x !== a && x.slot.trim().toLowerCase() === a.slot.trim().toLowerCase()) &&
+      !p.parts.some((x) => x.slot.trim().toLowerCase() === a.path.trim().toLowerCase())
     modal(
       'Edit part',
-      `<div class="fields">${field('name', 'Part name', a.name, 'text', 'required') + field('slot', 'Slot', a.slot, 'text', 'required')}</div>${select(
+      `<div class="fields">${field('name', 'Part name', a.name, 'text', 'required') + field('slot', 'Slot', a.slot, 'text', 'required')}</div>
+      ${separate ? '<button type="button" id="splitSlot" class="link">Use file path as a separate slot</button>' : ''}${select(
         'file',
         'Model',
         sources.map(({ f, l }, i) => [i, S.sources[l.source].name + ' / ' + f.path]),
@@ -246,6 +257,12 @@ function editPart(i) {
           })
         })
     )
+    if (separate)
+      $('#splitSlot').onclick = () => {
+        const slot = $('dialog [name=slot]')
+        slot.value = sources[+$('dialog [name=file]').value].f.path
+        slot.focus()
+      }
   })
 }
 

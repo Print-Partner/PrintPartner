@@ -17,6 +17,7 @@ pub mod launcher;
 pub mod legacy;
 pub mod machine;
 pub mod monitor;
+mod parts_list;
 pub mod planning;
 pub mod production;
 pub mod profiles;

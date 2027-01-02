@@ -71,6 +71,7 @@ async fn access_local_only_and_private() {
         .unwrap();
     assert_eq!(state["state"]["version"], 0);
     for (path, input) in [
+        ("parts-list/test", json!({})),
         ("nearby/test", json!({"hostname":"studio"})),
         ("nearby/by-driver/bambu", json!({})),
         ("nearby/by-driver/moonraker", json!({})),

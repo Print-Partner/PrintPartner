@@ -828,6 +828,12 @@ dialog {
 dialog.wide {
   width: min(740px, 94%);
 }
+.sheetSummary {
+  margin-bottom: 0;
+}
+.sheetSummary .grow {
+  flex-basis: 155px;
+}
 @media (max-width: 600px) {
   dialog:has(.printerGroup) footer.row {
     position: static;

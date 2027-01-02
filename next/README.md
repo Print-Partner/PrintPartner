@@ -40,6 +40,24 @@ Connected mode remembers the address and keeps a separate browser profile per or
 
 Use Ctrl or Command + K for search, G then B for Builds, G then T for Today, G then N for all build notes, G then comma for Settings, and N for a new build. Under **History → All build notes**, search for a build or phrase. Select a build name to focus that exact note. In Bench, F fills a part, a digit picks a quantity, P opens the plate picker and Shift-click selects a range. **Help and shortcuts** is available from the header.
 
+## Check a plan against Google Sheets
+
+1. Add the models to **Plan**. A filename ending in `_x4` or `_x4_6mm` suggests four copies. Check the kit list before accepting. Kits can use different counts for the same STL.
+2. Choose **Compare sheet**. Paste cells or choose a UTF-8 CSV or TSV file. Include **Part** and **Quantity**. Optionally include **Folder** and **Color**. Without headers, use the filename, count and optional role in that order. For example, paste the following rows.
+
+   ```csv
+   Part,Quantity,Color
+   Frame/clip.stl,4,Primary
+   [a]_idler_x4_6mm.stl,1,Alternate
+   ```
+
+3. Choose **Compare parts**. Check the rows individually, even if the total stays the same. Combined counts for repeated files start unchecked. **Edit rows** lets you correct the input. Missing or ambiguous rows stay out of the proposed changes.
+4. Choose **Apply selected** to save a draft. Use **Review plan** to check the impact on completed copies before accepting. Comparing a sheet never checks off parts or adds files.
+
+Include a folder when two models share a filename. Matching ignores case and accepts names without the STL extension. If you need both variants in one build, edit one part and choose **Use file path as a separate slot**. If you only need one, choose **Keep this** for that part.
+
+Primary means Body and Alternate means Accent. A blank role keeps the current choice. A role change updates the default color and preserves a custom color or an assigned spool. Use up to 4,096 rows and 64 columns in a file of at most 1 MiB. The workshop compares the supplied cells without signing into Google or storing the sheet.
+
 ## Plan across builds
 
 Open **All production** to see work across the workshop. Filter by printer or choose **Needs attention**. To start there each time, set **Settings → Preferences → Start page**. A printer report offers a match for review. Check the physical copies in Bench before counting them.

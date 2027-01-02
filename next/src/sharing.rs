@@ -27,6 +27,8 @@ use tokio::{
 use tokio_rustls::{TlsAcceptor, rustls::ServerConfig};
 
 pub struct Desktop {
+    pub codex_port: Option<u16>,
+    pub(crate) codex: std::sync::Mutex<Option<crate::codex::Connection>>,
     listener: Mutex<Option<Active>>,
     tls: Option<TlsAcceptor>,
     local_trust: Vec<reqwest::Certificate>,
@@ -100,6 +102,8 @@ impl Desktop {
             None
         };
         Ok(Self {
+            codex_port: None,
+            codex: Default::default(),
             local_trust,
             tls,
             root: Default::default(),

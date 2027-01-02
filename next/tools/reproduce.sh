@@ -25,10 +25,10 @@ for build in first second; do
         cargo build --locked --offline --release --bins
         "$CARGO_TARGET_DIR/release/printpartner-next" --identity > "$dir/identity.json"
         cd "$CARGO_TARGET_DIR/release"
-        sha256sum printpartner-next pp-slicer > "$dir/SHA256SUMS"
+        sha256sum printpartner-next pp-slicer pp-codex > "$dir/SHA256SUMS"
     )
 done
-for name in identity.json SHA256SUMS target/release/printpartner-next target/release/pp-slicer; do
+for name in identity.json SHA256SUMS target/release/printpartner-next target/release/pp-slicer target/release/pp-codex; do
     cmp "$out/first/$name" "$out/second/$name"
 done
 cat "$out/first/SHA256SUMS"

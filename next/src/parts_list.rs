@@ -8,7 +8,7 @@ use axum::{
 };
 use csv::StringRecord;
 use serde::Serialize;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Serialize, Default)]
 pub(crate) struct Comparison {
@@ -24,6 +24,7 @@ struct Change {
     rows: Vec<usize>,
     quantity: u32,
     role: Option<&'static str>,
+    color: Option<&'static str>,
 }
 
 struct Columns {
@@ -81,6 +82,7 @@ fn columns(first: &StringRecord) -> Result<(Columns, bool)> {
 }
 
 fn compare(plan: &Plan, raw: &[u8], base: u64) -> Result<Comparison> {
+    require(raw.len() <= 1024 * 1024, "Use a parts list up to 1 MiB.")?;
     let input = std::str::from_utf8(raw)
         .map_err(|_| Error::Invalid("Choose a UTF-8 CSV or TSV file.".into()))?
         .trim_start_matches('\u{feff}');
@@ -185,6 +187,7 @@ fn compare(plan: &Plan, raw: &[u8], base: u64) -> Result<Comparison> {
             rows: Vec::new(),
             quantity: 0,
             role: None,
+            color: None,
         });
         require(
             role.is_none() || request.role.is_none() || request.role == role,
@@ -204,14 +207,101 @@ fn compare(plan: &Plan, raw: &[u8], base: u64) -> Result<Comparison> {
         "Include at least one part and its quantity.",
     )?;
     for part in &plan.parts {
-        if let Some(change) = requests.remove(&part.key)
+        if let Some(mut change) = requests.remove(&part.key)
             && (change.quantity != part.quantity || change.role.is_some_and(|r| r != part.role))
         {
+            // Recolor only a default swatch. Physical assignments and custom colors win.
+            if part.spool.is_none() {
+                change.color = match (part.role.as_str(), change.role) {
+                    ("Body", Some("Accent")) if part.color.eq_ignore_ascii_case("#465778") => {
+                        Some("#e75427")
+                    }
+                    ("Accent", Some("Body")) if part.color.eq_ignore_ascii_case("#e75427") => {
+                        Some("#465778")
+                    }
+                    _ => None,
+                };
+            }
             result.changes.push(change)
         }
     }
     result.changes.sort_by_key(|c| c.rows[0]);
     Ok(result)
+}
+
+pub(crate) struct Review<'a> {
+    plan: &'a Plan,
+    token: String,
+    comparison: Comparison,
+}
+
+pub(crate) fn review<'a>(
+    build: &str,
+    plan: &'a Plan,
+    base: u64,
+    sheet: &str,
+) -> Result<Review<'a>> {
+    let comparison = compare(plan, sheet.as_bytes(), base)?;
+    let token = crate::storage::hash(&serde_json::to_vec(&(build, base, plan, sheet))?);
+    Ok(Review {
+        plan,
+        token,
+        comparison,
+    })
+}
+
+impl Review<'_> {
+    pub(crate) fn summary(&self) -> serde_json::Value {
+        use serde_json::json;
+        let parts: BTreeMap<_, _> = self.plan.parts.iter().map(|p| (&p.key, p)).collect();
+        let changes: Vec<_> = self.comparison.changes.iter().map(|c| {
+            let p = parts[&c.part];
+            json!({
+                "path":p.path, "rows":c.rows,
+                "from":{"quantity":p.quantity,"role":p.role,"color":p.color},
+                "to":{"quantity":c.quantity,"role":c.role.unwrap_or(&p.role),"color":c.color.unwrap_or(&p.color)}
+            })
+        }).collect();
+        json!({"review":self.token,"matched":self.comparison.matched,"changes":changes,"skipped":self.comparison.skipped})
+    }
+
+    pub(crate) fn selected(self, token: &str, rows: Vec<usize>) -> Result<Plan> {
+        ensure(
+            token == self.token,
+            "The sheet or workshop changed. Compare the parts again.",
+        )?;
+        let count = rows.len();
+        let mut rows: BTreeSet<_> = rows.into_iter().collect();
+        require(
+            count != 0 && rows.len() == count,
+            "Select distinct rows from the comparison.",
+        )?;
+        let mut plan = self.plan.clone();
+        let mut parts: Map<_> = plan.parts.iter_mut().map(|p| (p.key.clone(), p)).collect();
+        for c in self.comparison.changes {
+            let taken = c.rows.iter().filter(|n| rows.remove(n)).count();
+            if taken == 0 {
+                continue;
+            }
+            require(
+                taken == c.rows.len(),
+                "Select every row of a combined count or leave it out.",
+            )?;
+            let part = parts.get_mut(&c.part).ok_or(Error::Interrupted)?;
+            part.quantity = c.quantity;
+            if let Some(role) = c.role {
+                part.role = role.into();
+            }
+            if let Some(color) = c.color {
+                part.color = color.into();
+            }
+        }
+        require(
+            rows.is_empty(),
+            "Select only changed rows from the comparison.",
+        )?;
+        Ok(plan)
+    }
 }
 
 pub(crate) async fn preview(
@@ -257,8 +347,8 @@ mod tests {
             serde_json::json!({
                 "base":42, "matched":2, "skipped":[],
                 "changes":[
-                    {"part":"p0","rows":[2,3],"quantity":4,"role":"Body"},
-                    {"part":"p1","rows":[4],"quantity":1,"role":"Accent"}
+                    {"part":"p0","rows":[2,3],"quantity":4,"role":"Body","color":null},
+                    {"part":"p1","rows":[4],"quantity":1,"role":"Accent","color":null}
                 ]
             })
         );
@@ -280,9 +370,48 @@ mod tests {
                     "Row 2 · clip matches several parts. Include the folder or edit the part directly.",
                     "Row 3 · C/clip.stl is not selected in this plan."
                 ],
-                "changes":[{"part":"p2","rows":[1],"quantity":2,"role":null}]
+                "changes":[{"part":"p2","rows":[1],"quantity":2,"role":null,"color":null}]
             })
         );
+    }
+
+    #[test]
+    fn selection_is_tied_to_the_sheet_and_plan_and_preserves_spools() {
+        let mut p = plan();
+        for part in &mut p.parts {
+            part.color = "#465778".into();
+        }
+        p.parts[1].spool = Some("assigned".into());
+        let sheet = "Part,Qty,Role\nA/clip,3,Accent\nA/clip,1,\nBA/clip,2,Alternate";
+        let check = review("kit", &p, 4, sheet).unwrap();
+        let token = check.token.clone();
+        for (build, base, input) in [
+            ("kit", 5, sheet),
+            ("second", 4, sheet),
+            ("kit", 4, "A/clip,4,Body"),
+        ] {
+            assert!(
+                review(build, &p, base, input)
+                    .unwrap()
+                    .selected(&token, vec![2, 3, 4])
+                    .is_err()
+            );
+        }
+        let mut alternate = p.clone();
+        alternate.parts[0].quantity = 2;
+        assert!(
+            review("kit", &alternate, 4, sheet)
+                .unwrap()
+                .selected(&token, vec![2, 3])
+                .is_err()
+        );
+        let actual = check.selected(&token, vec![2, 3, 4]).unwrap();
+        p.parts[0].quantity = 4;
+        p.parts[0].role = "Accent".into();
+        p.parts[0].color = "#e75427".into();
+        p.parts[1].quantity = 2;
+        p.parts[1].role = "Accent".into();
+        assert_eq!(actual, p);
     }
 
     #[test]

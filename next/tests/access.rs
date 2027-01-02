@@ -70,7 +70,18 @@ async fn access_local_only_and_private() {
         .await
         .unwrap();
     assert_eq!(state["state"]["version"], 0);
+    assert_eq!(
+        post("codex")
+            .header("cookie", &owner)
+            .json(&json!({"enabled": true}))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        403
+    );
     for (path, input) in [
+        ("codex", json!({"enabled":true})),
         ("parts-list/test", json!({})),
         ("nearby/test", json!({"hostname":"studio"})),
         ("nearby/by-driver/bambu", json!({})),

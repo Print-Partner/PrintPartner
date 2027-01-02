@@ -5,7 +5,7 @@ pages.settings = () =>
   ${owner() ? block('Backup and transfer', `<p>Full backups include your private build history and files. Light transfers require matching source files on the other workshop. Sign-in credentials stay on this device.</p><div class="row"><a class="button outline" href="/api/backup/full" download>Full backup</a><a class="button outline" href="/api/backup/light" download>Light transfer</a>${btn('restore', 'Inspect backup') + btn('sync', 'Sync copies') + btn('legacy', 'Import previous workshop')}</div>`) : ''}
   ${owner() && typeof connectionSettings === 'function' ? connectionSettings() : ''}</div>
   <div class="flow">${block('Using the workshop', `<p>Each revision keeps a record of what was accepted. A new draft stays separate until you review it.</p>${btn('help', 'Workflow and keys', 'link', 'help') + (owner() ? btn('demo', 'Add example build', 'link', 'cube') : '')}`)}
-  ${owner() ? block('Assistant access', `<p>Generate an access key for an authenticated assistant on this host. Review proposed edits before applying them. Revoke the key in Paired devices.</p>${btn('assistant', 'Issue assistant key') + btn('proposals', 'Review proposals')}`) : ''}</div></div>`
+  ${owner() ? block('Assistant access', `<p>Generate an access key for an authenticated assistant on this host. Review proposed edits before applying them. Revoke the key in Paired devices.</p><div class="row">${local.desktop && local.release.platform === 'linux' ? btn('codex', 'Codex', 'outline') : ''}${btn('assistant', 'Issue assistant key') + btn('proposals', 'Review proposals')}</div>`) : ''}</div></div>`
 const toolsShown = ['hardware', 'machine', 'quotes', 'slicing', 'schedule']
 Object.assign(actions, {
   preferences: () => {
@@ -99,6 +99,22 @@ Object.assign(actions, {
     await api('revoke/' + k, {})
     await actions.devices()
   },
+  codex: async () => {
+    const { enabled } = await api('codex')
+    modal(
+      'Codex on this desktop',
+      enabled
+        ? '<p class="strip">Connected for this sign-in</p><p>Disconnect to stop new requests. You can still review or dismiss pending proposals.</p>'
+        : '<p>Allow the local Print Partner plugin to read build records, orders, stock, saved printers and the queue. It can compare sheets and propose edits. Only you can apply its proposals here.</p>' +
+          '<p class="small">Any process running as your Linux user can use this access. Codex may send requested data to its model. Disconnect here, sign out of this session or quit Print Partner to stop access.</p>',
+      enabled ? 'Disconnect Codex' : 'Connect Codex',
+      async () => {
+        const result = await api('codex', { enabled: !enabled })
+        closeModal()
+        notice(result.enabled ? 'Codex connected for this sign-in.' : 'Codex disconnected.')
+      }
+    )
+  },
   assistant: async () => {
     const { key } = await api('assistant-key', {})
     modal(
@@ -160,6 +176,30 @@ Object.assign(actions, {
     ),
 })
 
+function proposalSummary(cmd) {
+  if (!S.builds[cmd.build]) return ''
+  const current = working(S.builds[cmd.build])
+  if (cmd.op === 'note') return `<div class="text">${esc(current.name)}<p>${esc(cmd.text)}</p></div>`
+  if (cmd.op === 'add_tasks')
+    return `<div class="text">${esc(current.name)}<ul>${cmd.items.map((t) => '<li>' + esc(t) + '</li>').join('')}</ul></div>`
+  if (cmd.op !== 'draft') return ''
+  const old = new Map(current.parts.map((p) => [p.key, p]))
+  const rows = []
+  for (const part of cmd.plan.parts) {
+    const before = old.get(part.key)
+    if (!before) continue
+    const edits = []
+    if (part.quantity !== before.quantity) edits.push(`Copies ${before.quantity} → ${part.quantity}`)
+    if (part.role !== before.role) edits.push(`${esc(before.role)} → ${esc(part.role)}`)
+    if (part.color !== before.color) edits.push(`${esc(before.color)} → ${esc(part.color)}`)
+    if (edits.length)
+      rows.push(`<p class="text entry"><strong>${esc(part.path)}</strong><br>${edits.join(' · ')}</p>`)
+  }
+  return rows.length
+    ? `<div class="strip"><strong>${esc(current.name)} · ${counts(current)} → ${counts(cmd.plan)} copies</strong><div class="scroll">${rows.join('')}</div></div>`
+    : ''
+}
+
 actions.proposals = async () => {
   const items = await api('proposals')
   local.proposals = items
@@ -174,8 +214,9 @@ actions.proposals = async () => {
           cmd.op === 'header'
             ? 'Rename ' + (accept(S.builds[cmd.build])?.name || 'build') + ' to ' + cmd.name
             : p.summary
-        return `<article class="entry"><strong>${esc(title)}</strong><p>${date(p.at)} · ${esc(nice(p.request.command.op))}</p>
-    ${stale ? '<p class="warn">The workshop changed. Ask for a new proposal.</p>' : ''}
+        return `<article class="entry flow"><div class="row"><strong class="grow">${esc(title)}</strong>${p.owner_only ? badge('Codex') : ''}</div>
+    <p class="small">${date(p.at)} · Awaiting review</p>
+    ${stale ? '<p class="warn">The workshop changed. Ask for a new proposal.</p>' : proposalSummary(cmd)}
     <details><summary>Exact changes</summary><pre class="text">${esc(JSON.stringify(p.request.command, null, 2))}</pre></details>
     <div class="row">${stale ? '' : btn('decide ' + id + ' apply', 'Review and apply', 'primary')}${btn('decide ' + id + ' dismiss', 'Dismiss', 'plain')}</div></article>`
       })
@@ -187,12 +228,12 @@ actions.proposals = async () => {
 }
 actions.decide = (id, choice) => {
   const request = local.proposals.find((p) => p.request.request === id).request
-  const rename = request.command.op === 'header'
+  const draft = ['header', 'draft'].includes(request.command.op)
   const apply = async () => {
     const result = await api('proposals/' + id + '/' + choice, {})
     await snapshot()
     closeModal()
-    if (result.applied && rename && S.version === request.base + 1) {
+    if (result.applied && draft && S.version === request.base + 1) {
       await go('build', request.command.build, 'plan')
       await reviewPlan()
       return
@@ -203,8 +244,8 @@ actions.decide = (id, choice) => {
   if (choice === 'apply')
     ask(
       'Apply this proposal?',
-      rename
-        ? 'Save the proposed name in a draft and review the plan before accepting it.'
+      draft
+        ? 'Save the proposed changes in a draft and review the plan before accepting it.'
         : 'Only this reviewed proposal will be applied. A stale proposal is refused.',
       'Apply proposal',
       apply

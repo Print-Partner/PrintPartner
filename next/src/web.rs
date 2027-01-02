@@ -188,6 +188,10 @@ pub fn router(host: Host) -> Router {
         .route("/api/revoke/{id}", post(revoke))
         .route("/api/pair", post(pair))
         .route("/api/assistant-key", post(assistant_key))
+        .route(
+            "/api/codex",
+            get(crate::codex::status).post(crate::codex::change),
+        )
         .route("/api/state", get(state))
         .route("/api/changes", get(stream))
         .route(
@@ -431,11 +435,13 @@ async fn change_password(
     tokio::task::spawn_blocking(move || db.store()?.change_password(&h, change))
         .await
         .map_err(|_| Error::Interrupted)??;
+    crate::codex::signed_out(&host)?;
     Ok(signed_out(&host))
 }
 async fn logout(App(host): App<Host>, h: HeaderMap) -> Result<Response> {
     let me = host.reader(&h)?;
     host.store()?.revoke(&me.id)?;
+    crate::codex::signed_out(&host)?;
     Ok(signed_out(&host))
 }
 fn signed_out(host: &Host) -> Response {
@@ -456,6 +462,7 @@ async fn devices(App(host): App<Host>, h: HeaderMap) -> Result<Json<Vec<Device>>
 async fn revoke(App(host): App<Host>, h: HeaderMap, Path(id): Path<String>) -> Result<StatusCode> {
     host.owner(&h)?;
     host.store()?.revoke(&id)?;
+    crate::codex::signed_out(&host)?;
     host.changes.send_modify(|_| {});
     Ok(StatusCode::NO_CONTENT)
 }

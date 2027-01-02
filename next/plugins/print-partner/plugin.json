@@ -1,0 +1,28 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "print-partner",
+  "version": "0.1.0",
+  "description": "Review local Print Partner builds, compare kit sheets and stage changes for the workshop owner.",
+  "author": { "name": "Print Partner" },
+  "extensions": {
+    "com.openai": {
+      "interface": {
+        "displayName": "Print Partner",
+        "shortDescription": "Review builds and kit sheets",
+        "longDescription": "Connect to a signed-in Print Partner desktop on Linux. Check remaining pieces, compare CSV or TSV quantities, and send selected edits to the workshop for review.",
+        "developerName": "Print Partner",
+        "category": "Productivity",
+        "capabilities": ["Interactive"],
+        "logo": "./assets/mark.svg",
+        "composerIcon": "./assets/mark.svg",
+        "brandColor": "#334ee0",
+        "brandColorDark": "#a8b5ff",
+        "defaultPrompt": [
+          "Which builds need attention, and what should I check next?",
+          "Compare this kit sheet with my draft. Show skipped rows and repeated parts before proposing edits.",
+          "Review the remaining pieces and the recorded stock for my build."
+        ]
+      }
+    }
+  }
+}

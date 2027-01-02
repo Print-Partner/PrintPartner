@@ -1,0 +1,7 @@
+{
+  "name":"print-partner-local",
+  "interface":{"displayName":"Print Partner Local"},
+  "plugins":[
+    {"name":"print-partner","source":{"source":"local","path":"./plugins/print-partner"},"policy":{"installation":"AVAILABLE","authentication":"ON_INSTALL"},"category":"Productivity"}
+  ]
+}

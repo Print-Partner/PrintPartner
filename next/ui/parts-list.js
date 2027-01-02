@@ -25,18 +25,12 @@ function compareSheet(build, plan, version, previous = '') {
 
 function reviewSheet(build, plan, { base, matched, skipped, changes }, text) {
   const parts = new Map(plan.parts.map((part) => [part.key, part]))
-  const choices = changes.map(({ part, rows, quantity, role }, i) => {
+  const choices = changes.map(({ part, rows, quantity, role, color }, i) => {
     const old = parts.get(part)
-    const next = { quantity, role: role ?? old.role, color: old.color }
+    const next = { quantity, role: role ?? old.role, color: color ?? old.color }
     const details = []
     if (old.quantity !== quantity) details.push(`Copies <strong>${old.quantity} → ${quantity}</strong>`)
     if (next.role !== old.role) {
-      if (
-        !old.spool &&
-        ['Body', 'Accent'].includes(old.role) &&
-        old.color.toLowerCase() === roleColor(old.role)
-      )
-        next.color = roleColor(next.role)
       const style = (p) => `<i class="dot" style="background:${p.color}"></i>${esc(p.role || 'No role')}`
       details.push(`${style(old)} → ${style(next)}`)
       if (old.color === next.color)

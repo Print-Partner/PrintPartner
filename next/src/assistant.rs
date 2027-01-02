@@ -37,6 +37,16 @@ enum Tool {
     GetPlanReview {
         build: Id,
     },
+    ComparePartsList {
+        build: Id,
+        sheet: String,
+    },
+    ProposePartsList {
+        build: Id,
+        sheet: String,
+        review: String,
+        rows: Vec<usize>,
+    },
     GetRemaining {
         build: Id,
     },
@@ -204,7 +214,39 @@ enum Tool {
         text: String,
     },
 }
-fn tools() -> Value {
+// The same allowlist controls both discovery and dispatch for the local plugin.
+fn planner_description(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "list_plans" => "List builds, exact IDs, draft status, verified counts and next steps.",
+        "get_build_brief" => "Read the build brief, requirements, open decisions and checklist.",
+        "audit_build_coverage" => "Check the working plan against the build requirements.",
+        "get_remaining" => "List unverified physical copies by ID for an accepted build.",
+        "get_plan_review" => "Preview the working plan, affected copies and stock estimate.",
+        "list_stock" => "Read recorded filament stock and reservations.",
+        "list_printers" => "List saved printer profiles without contacting any machine.",
+        "get_queue" => "Read the saved print queue without dispatching any jobs.",
+        "compare_parts_list" => {
+            "Compare a CSV or TSV sheet with the working plan. Use Part, Quantity and optional Folder and Color columns. Returns changed rows, skipped rows and a review ID. Does not save."
+        }
+        "propose_parts_list" => {
+            "Stage selected changed rows for owner review using the identical sheet and review ID. Supply all row numbers of a repeated file only after explicit selection."
+        }
+        "propose_add_build_checklist_items" => {
+            "Stage checklist items for the owner to review in Print Partner."
+        }
+        "propose_add_note" => "Stage a build note for owner review. Does not add it directly.",
+        "propose_rename_plan" => "Stage a draft name for the owner to review in Print Partner.",
+        _ => return None,
+    })
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Scope {
+    Assistant,
+    Planner,
+}
+
+pub fn tools(scope: Scope) -> Value {
     let mut schema = schema_for!(Tool).to_value();
     let defs = schema["$defs"].take();
     let mut tools = vec![];
@@ -223,8 +265,11 @@ fn tools() -> Value {
         if input.to_string().contains("$ref") {
             input["$defs"] = defs.clone()
         }
-        let description = if name.starts_with("propose_")
-            || matches!(name, "archive_plan" | "duplicate_plan")
+        let description = if let Some(text) = planner_description(name) {
+            text
+        } else if scope == Scope::Planner {
+            continue;
+        } else if name.starts_with("propose_") || matches!(name, "archive_plan" | "duplicate_plan")
         {
             "Stage for explicit confirmation. No printer action. Use exact IDs and review the returned proposal."
         } else if name == "confirm_apply" {
@@ -240,13 +285,15 @@ fn tools() -> Value {
 }
 #[derive(Serialize, Deserialize)]
 struct Proposal {
+    #[serde(default)]
+    owner_only: bool,
     request: Request,
     title: String,
     at: i64,
     files: Map<String>,
 }
 fn public(p: &Proposal) -> Value {
-    json!({"request":p.request,"summary":p.title,"at":p.at})
+    json!({"request":p.request,"summary":p.title,"at":p.at,"owner_only":p.owner_only})
 }
 fn list(db: &Store) -> Result<Vec<Value>> {
     let mut query = db.db.prepare(
@@ -258,7 +305,7 @@ fn list(db: &Store) -> Result<Vec<Value>> {
     }
     Ok(items)
 }
-fn decide(db: &mut Store, id: &str, approve: bool) -> Result<Value> {
+fn decide(db: &mut Store, id: &str, approve: bool, reviewer: Access) -> Result<Value> {
     key(id)?;
     let k = format!("proposal/{id}");
     if let Some(known) = db.private(&format!("decision/{id}"))? {
@@ -268,6 +315,9 @@ fn decide(db: &mut Store, id: &str, approve: bool) -> Result<Value> {
         .private(&k)?
         .ok_or_else(|| Error::Missing("Unknown proposal.".into()))?;
     let p: Proposal = serde_json::from_str(&raw)?;
+    if p.owner_only && reviewer != Access::Owner {
+        return Err(Error::Forbidden);
+    }
     let result = if approve {
         let mut blobs = Blobs::new();
         for (k, v) in p.files {
@@ -286,7 +336,7 @@ fn decide(db: &mut Store, id: &str, approve: bool) -> Result<Value> {
     tx.commit()?;
     Ok(result)
 }
-fn stage(db: &Store, cmd: Command, files: Blobs) -> Result<Value> {
+fn stage(db: &Store, cmd: Command, files: Blobs, scope: Scope) -> Result<Value> {
     require(list(db)?.len() < 128, "Review pending proposals first.")?;
     let request = Request {
         request: Uuid::new_v4().to_string(),
@@ -300,17 +350,24 @@ fn stage(db: &Store, cmd: Command, files: Blobs) -> Result<Value> {
         at,
         input: request.clone(),
     })?;
-    let title = state
-        .history
-        .last()
-        .ok_or(Error::Interrupted)?
-        .message
-        .clone();
+    let title = match &request.command {
+        Command::Draft { .. } => "Proposed draft changes".into(),
+        Command::Header { name, .. } => format!("Rename to {name}"),
+        Command::AddTasks { items, .. } => format!("Proposed checklist items ({})", items.len()),
+        Command::Note { .. } => "Proposed build note".into(),
+        _ => state
+            .history
+            .last()
+            .ok_or(Error::Interrupted)?
+            .message
+            .clone(),
+    };
     let files = files
         .into_iter()
         .map(|(k, v)| (k, STANDARD.encode(v)))
         .collect();
     let proposal = Proposal {
+        owner_only: scope == Scope::Planner,
         request,
         title,
         at,
@@ -320,6 +377,11 @@ fn stage(db: &Store, cmd: Command, files: Blobs) -> Result<Value> {
         &format!("proposal/{}", proposal.request.request),
         &serde_json::to_string(&proposal)?,
     )?;
+    if proposal.owner_only {
+        return Ok(
+            json!({"proposal":proposal.request.request, "summary":proposal.title, "status":"pending"}),
+        );
+    }
     Ok(public(&proposal))
 }
 fn publish(
@@ -351,7 +413,10 @@ fn publish(
         files,
     ))
 }
-fn invoke(db: &mut Store, name: &str, mut args: Value) -> Result<Value> {
+fn invoke(db: &mut Store, scope: Scope, name: &str, mut args: Value) -> Result<Value> {
+    if scope == Scope::Planner && planner_description(name).is_none() {
+        return Err(Error::Forbidden);
+    }
     use Tool::*;
     let object = args
         .as_object_mut()
@@ -417,6 +482,23 @@ fn invoke(db: &mut Store, name: &str, mut args: Value) -> Result<Value> {
             return Ok(
                 json!({"diff":diff,"estimate":db.planning_stock()?.0.estimate(&p,&diff.units)}),
             );
+        }
+        ComparePartsList { build, sheet } => {
+            let p = state.build(&build)?.working()?;
+            return Ok(crate::parts_list::review(&build, p, state.version, &sheet)?.summary());
+        }
+        ProposePartsList {
+            build,
+            sheet,
+            review,
+            rows,
+        } => {
+            let p = state.build(&build)?.working()?;
+            let check = crate::parts_list::review(&build, p, state.version, &sheet)?;
+            Command::Draft {
+                build,
+                plan: check.selected(&review, rows)?,
+            }
         }
         GetRemaining { build } => {
             return Ok(json!(
@@ -494,9 +576,11 @@ fn invoke(db: &mut Store, name: &str, mut args: Value) -> Result<Value> {
         GetQueue {} => return Ok(json!(state.farm.queue)),
         ConfirmApply { proposal, confirm } => {
             require(confirm, "Confirm the reviewed proposal explicitly.")?;
-            return decide(db, &proposal, true);
+            return decide(db, &proposal, true, Access::Assistant);
         }
-        DismissProposedAction { proposal } => return decide(db, &proposal, false),
+        DismissProposedAction { proposal } => {
+            return decide(db, &proposal, false, Access::Assistant);
+        }
         ProposeCreateBuild { plan, preset } => Command::Create { plan, preset },
         DuplicatePlan { build, name } => Command::Duplicate { build, name },
         ArchivePlan { build, archived } => Command::Archive {
@@ -624,12 +708,12 @@ fn invoke(db: &mut Store, name: &str, mut args: Value) -> Result<Value> {
             files,
         } => {
             let (cmd, files) = publish(None, name, category, files)?;
-            return stage(db, cmd, files);
+            return stage(db, cmd, files, scope);
         }
         ProposeImportSourceFiles { source, files } => {
             let s = src(&source)?;
             let (cmd, files) = publish(Some(source), s.name.clone(), s.category.clone(), files)?;
-            return stage(db, cmd, files);
+            return stage(db, cmd, files, scope);
         }
         ProposeUpdateSource {
             source,
@@ -671,7 +755,7 @@ fn invoke(db: &mut Store, name: &str, mut args: Value) -> Result<Value> {
         },
         ProposeAddNote { build, text } => Command::Note { build, text },
     };
-    stage(db, cmd, Blobs::new())
+    stage(db, cmd, Blobs::new(), scope)
 }
 
 pub async fn pending(App(host): App<Host>, h: HeaderMap) -> Result<Json<Vec<Value>>> {
@@ -690,15 +774,24 @@ pub async fn respond(
         matches!(decision.as_str(), "apply" | "dismiss"),
         "Choose apply or dismiss.",
     )?;
-    let result = decide(&mut db, &id, decision == "apply")?;
+    let result = decide(&mut db, &id, decision == "apply", Access::Owner)?;
     host.signal(db.read().version);
     Ok(Json(result))
 }
 pub async fn rpc(App(host): App<Host>, h: HeaderMap, Json(raw): Json<Value>) -> Result<Response> {
     let mut db = host.store()?;
-    if !h.contains_key("authorization") || db.device(&h)?.access != Access::Assistant {
+    let token = h
+        .get("authorization")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.strip_prefix("Bearer "))
+        .ok_or(Error::Unauthorized)?;
+    let scope = if crate::codex::authorized(&host, &db, token)? {
+        Scope::Planner
+    } else if db.device(&h)?.access == Access::Assistant {
+        Scope::Assistant
+    } else {
         return Err(Error::Unauthorized);
-    }
+    };
     let id = &raw["id"];
     let result = match raw["method"].as_str() {
         Some("notifications/initialized" | "notifications/cancelled") => {
@@ -708,13 +801,13 @@ pub async fn rpc(App(host): App<Host>, h: HeaderMap, Json(raw): Json<Value>) -> 
             json!({"protocolVersion":"2025-06-18","capabilities":{"tools":{"listChanged":false}},"serverInfo":{"name":"print-partner-next","version":env!("CARGO_PKG_VERSION")}})
         }
         Some("ping") => json!({}),
-        Some("tools/list") => tools(),
+        Some("tools/list") => tools(scope),
         Some("tools/call") => {
             let params = &raw["params"];
             let name = params["name"].as_str().unwrap_or("");
             let args = params.get("arguments").cloned().unwrap_or(json!({}));
             let before = db.read().version;
-            let result = invoke(&mut db, name, args);
+            let result = invoke(&mut db, scope, name, args);
             if before != db.read().version {
                 host.signal(db.read().version)
             }
@@ -736,7 +829,7 @@ pub async fn rpc(App(host): App<Host>, h: HeaderMap, Json(raw): Json<Value>) -> 
 }
 #[test]
 fn schemas_reject_extra_fields_and_confirmation_is_replay_safe() {
-    let catalog = tools();
+    let catalog = tools(Scope::Assistant);
     let rows = catalog["tools"].as_array().unwrap();
     assert!(rows.len() > 40, "{} tools", rows.len());
     let dir = tempfile::tempdir().unwrap();
@@ -745,17 +838,21 @@ fn schemas_reject_extra_fields_and_confirmation_is_replay_safe() {
         let schema = &t["inputSchema"];
         let name = t["name"].as_str().unwrap();
         assert_eq!(schema["additionalProperties"], false);
-        assert!(invoke(&mut db, name, json!({"extra":1})).is_err(), "{name}");
+        assert!(
+            invoke(&mut db, Scope::Assistant, name, json!({"extra":1})).is_err(),
+            "{name}"
+        );
     }
     let args = json!({"plan":{"name":"First"}});
-    let pending = invoke(&mut db, "propose_create_build", args).unwrap();
+    let pending = invoke(&mut db, Scope::Assistant, "propose_create_build", args).unwrap();
     let k = pending["request"]["request"].as_str().unwrap();
     assert!(db.read().builds.is_empty());
-    let result = decide(&mut db, k, true).unwrap();
-    assert_eq!(decide(&mut db, k, true).unwrap(), result);
+    let result = decide(&mut db, k, true, Access::Owner).unwrap();
+    assert_eq!(decide(&mut db, k, true, Access::Owner).unwrap(), result);
     assert_eq!(db.read().version, 1);
     let v = invoke(
         &mut db,
+        Scope::Assistant,
         "propose_update_build_brief",
         json!({"build":k,"brief":"Private","unknown":"invalid"}),
     );
@@ -763,22 +860,31 @@ fn schemas_reject_extra_fields_and_confirmation_is_replay_safe() {
     assert!(list(&db).unwrap().is_empty());
     let v = invoke(
         &mut db,
+        Scope::Assistant,
         "propose_update_build_brief",
         json!({"build":k,"brief":"decision","pending":["Frame size"]}),
     )
     .unwrap();
     let second = invoke(
         &mut db,
+        Scope::Assistant,
         "propose_update_build_brief",
         json!({"build":k,"brief":"stale"}),
     )
     .unwrap();
-    decide(&mut db, v["request"]["request"].as_str().unwrap(), true).unwrap();
+    decide(
+        &mut db,
+        v["request"]["request"].as_str().unwrap(),
+        true,
+        Access::Owner,
+    )
+    .unwrap();
     assert!(
         decide(
             &mut db,
             second["request"]["request"].as_str().unwrap(),
-            true
+            true,
+            Access::Owner
         )
         .is_err()
     );

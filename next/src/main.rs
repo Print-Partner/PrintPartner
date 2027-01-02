@@ -387,6 +387,10 @@ async fn run(opts: Options) -> Done<()> {
         }
         let tls = opts.lan_cert.as_deref().zip(opts.lan_key.as_deref());
         let mut settings = printpartner_next::sharing::Desktop::new(tls)?;
+        let bound = tcp.local_addr()?;
+        if bound.ip() == std::net::Ipv4Addr::LOCALHOST && origin == format!("http://{bound}") {
+            settings.codex_port = Some(bound.port());
+        }
         settings.root = dir.clone();
         for (flag, value) in [
             ("--cad", &opts.cad),

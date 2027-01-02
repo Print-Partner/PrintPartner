@@ -1,0 +1,11 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json",
+  "mcpServers": {
+    "print-partner": {
+      "type": "stdio",
+      "command": "./bin/pp-codex",
+      "args": [],
+      "cwd": "${PLUGIN_ROOT}"
+    }
+  }
+}

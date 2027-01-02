@@ -3,6 +3,7 @@ pub mod auth;
 pub mod backup;
 pub mod brief;
 pub mod checkoff;
+pub mod codex;
 pub mod command;
 pub mod devices;
 pub mod domain;

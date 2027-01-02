@@ -181,6 +181,10 @@ async function main() {
   }
   await click(p, 'Try the example')
   await p.getByText('8 of 24 verified').waitFor()
+  if (process.env.PP_TEST_CODEX) {
+    await require('./codex.cjs')(p, click)
+    return close()
+  }
   if (process.env.PP_EVIDENCE)
     await p.screenshot({ path: path.join(process.env.PP_EVIDENCE, remote ? 'connected.png' : 'desktop.png') })
   if (process.env.PP_TEST_LIFECYCLE) {
